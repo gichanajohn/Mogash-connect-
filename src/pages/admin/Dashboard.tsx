@@ -18,6 +18,7 @@ import {
   Target,
   UserPlus,
   Users,
+  Video,
   Zap,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react';
@@ -29,6 +30,7 @@ import type { AdminStats } from '../../lib/types';
 
 export type AdminDashboardTabJump =
   | 'dashboard'
+  | 'live'
   | 'content'
   | 'users'
   | 'community'
@@ -333,6 +335,30 @@ export function AdminDashboard({
           <span>{pullOffset > 20 ? 'Release…' : 'Refresh'}</span>
         </button>
       </div>
+
+      {/* Tournament Live Studio Box */}
+      <button
+        type="button"
+        onClick={() => onJumpTab('live')}
+        className="w-full flex items-center justify-between gap-3 rounded-3xl border border-[#EC4899]/35 bg-gradient-to-r from-[#1A0E24] via-[#151522] to-[#11192B] p-3.5 text-left text-white shadow-lg hover:brightness-110 transition-all cursor-pointer"
+      >
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#EC4899]/20 border border-[#EC4899]/40">
+            <Video size={20} className="text-[#EC4899]" />
+          </div>
+          <div className="min-w-0">
+            <p className="font-display text-sm font-extrabold truncate">
+              Tournament Live Studio
+            </p>
+            <p className="text-[11px] text-white/75 truncate">
+              2 player face cams + challenge screen · compressed recorder
+            </p>
+          </div>
+        </div>
+        <span className="shrink-0 rounded-full bg-[#EC4899] px-3 py-1 text-[10.5px] font-extrabold uppercase tracking-wider">
+          Open
+        </span>
+      </button>
 
       {/* Quick Control Shortcuts */}
       <div className="grid grid-cols-3 gap-2">

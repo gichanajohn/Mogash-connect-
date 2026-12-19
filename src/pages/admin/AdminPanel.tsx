@@ -10,6 +10,7 @@ import {
   ScrollText,
   Shield,
   Users,
+  Video,
 } from 'lucide-react';
 import { useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
@@ -21,12 +22,14 @@ import { AdminDashboard, type AdminDashboardTabJump } from './Dashboard';
 import { AdminLog } from './Log';
 import { AdminReports } from './Reports';
 import { AdminSeedUsers } from './SeedUsers';
+import { AdminTournamentLive } from './TournamentLive';
 import { AdminUsers } from './Users';
 
 type AdminTab = AdminDashboardTabJump;
 
 const VALID_TABS: AdminTab[] = [
   'dashboard',
+  'live',
   'content',
   'users',
   'community',
@@ -116,6 +119,7 @@ export function AdminPanel() {
             {(
               [
                 { id: 'dashboard', label: 'Stats', Icon: LayoutDashboard },
+                { id: 'live', label: 'Live Cam', Icon: Video },
                 { id: 'content', label: 'Content', Icon: Layers },
                 { id: 'users', label: 'Users', Icon: Users },
                 { id: 'community', label: 'Community', Icon: Globe },
@@ -157,6 +161,7 @@ export function AdminPanel() {
               onJumpTab={selectTab}
             />
           )}
+          {tab === 'live' && <AdminTournamentLive />}
           {tab === 'content' && <AdminContent />}
           {tab === 'users' && <AdminUsers />}
           {tab === 'community' && <AdminCommunity />}

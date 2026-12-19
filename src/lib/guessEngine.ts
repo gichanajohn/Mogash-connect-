@@ -779,36 +779,58 @@ export function calculateRoundPoints(params: {
 /**
  * Builds a deterministic verified deck for a multiplayer Super Tournament round
  * so every competitor gets the same category questions in the exact same order.
+ * Resolves images concurrently for fast 20-question deck creation while sorting
+ * results back into the exact seeded order.
  */
 export async function buildSeededRoundDeck(
   pool: GuessItem[],
   seed: string,
   targetCount: number,
-  options?: { preferLogo?: boolean }
+  options?: {
+    preferLogo?: boolean;
+    onProgress?: (resolved: number, target: number) => void;
+  }
 ): Promise<ResolvedGuessItem[]> {
   const ordered = seededShuffle(pool, seed);
-  const shortlist = ordered.slice(0, Math.min(ordered.length, Math.max(targetCount * 2, 24)));
+  const effectiveTarget = Math.min(targetCount, ordered.length);
+  const shortlist = ordered.slice(0, Math.min(ordered.length, Math.max(effectiveTarget * 2, 48)));
   const preferLogo = Boolean(options?.preferLogo);
 
   const prefetchedWiki = await resolveShortlistWikiCandidates(shortlist, preferLogo);
   const cache = readImageCache();
-  const resolved: ResolvedGuessItem[] = [];
+  const hits: Array<{ idx: number; item: ResolvedGuessItem }> = [];
+  let cursor = 0;
+  let resolvedCount = 0;
+  const concurrency = Math.min(6, Math.max(1, shortlist.length));
 
-  for (const item of shortlist) {
-    if (resolved.length >= targetCount) break;
-    const candidateUrls = await resolveItemImageCandidates(item, prefetchedWiki);
-    for (const candidateUrl of candidateUrls) {
-      const ok = await preloadImage(candidateUrl);
-      if (ok) {
-        if (item.source === 'wikipedia' && cache[item.id] !== candidateUrl) {
-          cache[item.id] = candidateUrl;
-          writeImageCache(cache);
+  const worker = async () => {
+    while (cursor < shortlist.length && resolvedCount < effectiveTarget) {
+      const idx = cursor;
+      cursor += 1;
+      const item = shortlist[idx];
+      if (!item) continue;
+      const candidateUrls = await resolveItemImageCandidates(item, prefetchedWiki);
+      for (const candidateUrl of candidateUrls) {
+        if (resolvedCount >= effectiveTarget) break;
+        const ok = await preloadImage(candidateUrl);
+        if (ok) {
+          if (item.source === 'wikipedia' && cache[item.id] !== candidateUrl) {
+            cache[item.id] = candidateUrl;
+            writeImageCache(cache);
+          }
+          if (hits.length < effectiveTarget) {
+            hits.push({ idx, item: { ...item, imageUrl: candidateUrl } });
+            resolvedCount = hits.length;
+            options?.onProgress?.(Math.min(resolvedCount, effectiveTarget), effectiveTarget);
+          }
+          break;
         }
-        resolved.push({ ...item, imageUrl: candidateUrl });
-        break;
       }
     }
-  }
+  };
 
-  return resolved;
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+  hits.sort((a, b) => a.idx - b.idx);
+  return hits.slice(0, effectiveTarget).map((h) => h.item);
 }

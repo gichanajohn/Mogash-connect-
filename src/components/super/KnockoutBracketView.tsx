@@ -42,18 +42,10 @@ export function KnockoutBracketView({
       : currentRound === 0
         ? players.length === 2
           ? 'Head-to-Head Lobby'
-          : 'Knockout Lobby'
-        : alive.length <= 2
-          ? 'Championship Final'
-          : alive.length <= 4
-            ? 'Semifinals'
-            : alive.length <= 8
-              ? 'Quarterfinals'
-              : alive.length <= 16
-                ? 'Round of 16'
-                : alive.length <= 24
-                  ? 'Round of 24'
-                  : 'Round of 48';
+          : 'Tournament Lobby'
+        : currentRound >= 6
+          ? 'Championship Final (R6/6)'
+          : `Round ${currentRound} of 6`;
 
   return (
     <div className="space-y-3 rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4">
