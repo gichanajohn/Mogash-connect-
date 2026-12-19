@@ -24,8 +24,8 @@ export interface TournamentLiveCamState {
 
 /**
  * Room-level live camera & optional mic controller.
- * Keeps the player's WebRTC stream alive seamlessly across Lobby → Countdown → Round → Spectator
- * instead of unmounting when entering/exiting a quiz screen.
+ * Keeps the player's WebRTC stream alive seamlessly across Lobby -> Countdown -> Round -> Intermission -> Spectator,
+ * queues early ICE candidates to avoid race drops, and filters targeted camera requests cleanly.
  */
 export function useTournamentLiveCam(params: {
   tournamentId: string | null;
@@ -47,7 +47,19 @@ export function useTournamentLiveCam(params: {
   const audioTrackRef = useRef<MediaStreamTrack | null>(null);
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const helloTimerRef = useRef<number | null>(null);
   const activeRef = useRef(false);
+
+  const refreshViewerConnectedState = useCallback(() => {
+    let anyConnected = false;
+    pcsRef.current.forEach((pc) => {
+      if (pc.connectionState === 'connected' || pc.iceConnectionState === 'connected') {
+        anyConnected = true;
+      }
+    });
+    setViewerConnected(anyConnected);
+  }, []);
 
   const stopCamera = useCallback(() => {
     activeRef.current = false;
@@ -55,6 +67,11 @@ export function useTournamentLiveCam(params: {
     setMicActive(false);
     setViewerConnected(false);
     setStreamState(null);
+
+    if (helloTimerRef.current !== null) {
+      window.clearInterval(helloTimerRef.current);
+      helloTimerRef.current = null;
+    }
 
     pcsRef.current.forEach((pc) => {
       try {
@@ -64,6 +81,7 @@ export function useTournamentLiveCam(params: {
       }
     });
     pcsRef.current.clear();
+    pendingIceRef.current.clear();
 
     if (audioTrackRef.current) {
       audioTrackRef.current.stop();
@@ -107,6 +125,7 @@ export function useTournamentLiveCam(params: {
         }
         pcsRef.current.delete(adminUserId);
       }
+      pendingIceRef.current.delete(adminUserId);
 
       const preset = getCompressionPreset(presetId);
       const pc = new RTCPeerConnection(TOURNAMENT_RTC_CONFIG);
@@ -127,14 +146,14 @@ export function useTournamentLiveCam(params: {
       };
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'connected') {
-          setViewerConnected(true);
-        } else if (
-          pc.connectionState === 'disconnected' ||
-          pc.connectionState === 'failed' ||
-          pc.connectionState === 'closed'
-        ) {
-          setViewerConnected(false);
+        refreshViewerConnectedState();
+        if (pc.connectionState === 'failed' && activeRef.current) {
+          // Retry peer connection cleanly on transient network drop
+          window.setTimeout(() => {
+            if (activeRef.current && pcsRef.current.get(adminUserId) === pc) {
+              void sendOfferToAdmin(adminUserId);
+            }
+          }, 1200);
         }
       };
 
@@ -149,7 +168,7 @@ export function useTournamentLiveCam(params: {
       };
       await channel.send({ type: 'broadcast', event: 'rtc:offer', payload });
     },
-    [presetId, userId]
+    [presetId, refreshViewerConnectedState, userId]
   );
 
   const startCamera = useCallback(async () => {
@@ -183,12 +202,25 @@ export function useTournamentLiveCam(params: {
       });
       channelRef.current = channel;
 
+      const emitHello = () => {
+        if (!activeRef.current || !channelRef.current) return;
+        const hello: LiveCamHelloPayload = {
+          userId,
+          displayName,
+          avatarUrl,
+          presetId,
+        };
+        void channelRef.current.send({ type: 'broadcast', event: 'cam:hello', payload: hello });
+      };
+
       channel
         .on('broadcast', { event: 'admin:request-cam' }, (msg) => {
-          const adminId = String((msg.payload as { adminUserId?: string })?.adminUserId ?? '');
-          if (adminId) {
-            void sendOfferToAdmin(adminId);
-          }
+          const data = msg.payload as { adminUserId?: string; targetUserId?: string } | undefined;
+          const adminId = String(data?.adminUserId ?? '');
+          const targetId = String(data?.targetUserId ?? '');
+          if (!adminId) return;
+          if (targetId && targetId !== userId) return;
+          void sendOfferToAdmin(adminId);
         })
         .on('broadcast', { event: 'rtc:answer' }, async (msg) => {
           const data = msg.payload as LiveRtcSignalPayload;
@@ -198,6 +230,16 @@ export function useTournamentLiveCam(params: {
           try {
             await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
             await applyCompressedSenderParams(pc, getCompressionPreset(presetId));
+            // Flush any ICE candidates that arrived before SDP answer completed
+            const queued = pendingIceRef.current.get(data.fromUserId) ?? [];
+            pendingIceRef.current.delete(data.fromUserId);
+            for (const c of queued) {
+              try {
+                await pc.addIceCandidate(new RTCIceCandidate(c));
+              } catch {
+                // ignore
+              }
+            }
           } catch {
             // ignore stale SDP
           }
@@ -206,7 +248,12 @@ export function useTournamentLiveCam(params: {
           const data = msg.payload as LiveRtcSignalPayload;
           if (!data || data.toUserId !== userId || !data.candidate) return;
           const pc = pcsRef.current.get(data.fromUserId);
-          if (!pc) return;
+          if (!pc || !pc.remoteDescription) {
+            const list = pendingIceRef.current.get(data.fromUserId) ?? [];
+            list.push(data.candidate);
+            pendingIceRef.current.set(data.fromUserId, list);
+            return;
+          }
           try {
             await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
           } catch {
@@ -216,15 +263,17 @@ export function useTournamentLiveCam(params: {
 
       await channel.subscribe((status) => {
         if (status === 'SUBSCRIBED') {
-          const hello: LiveCamHelloPayload = {
-            userId,
-            displayName,
-            avatarUrl,
-            presetId,
-          };
-          void channel.send({ type: 'broadcast', event: 'cam:hello', payload: hello });
+          emitHello();
         }
       });
+
+      // Keep announcing presence periodically while no viewer has connected yet
+      if (helloTimerRef.current !== null) window.clearInterval(helloTimerRef.current);
+      helloTimerRef.current = window.setInterval(() => {
+        if (activeRef.current && pcsRef.current.size === 0) {
+          emitHello();
+        }
+      }, 6000);
     } catch {
       setErrorText('Camera permission denied or unavailable.');
       stopCamera();
@@ -243,7 +292,6 @@ export function useTournamentLiveCam(params: {
       stream.removeTrack(audioTrackRef.current);
       audioTrackRef.current = null;
       setMicActive(false);
-      // Renegotiate with connected hosts
       pcsRef.current.forEach((_pc, adminId) => {
         void sendOfferToAdmin(adminId);
       });

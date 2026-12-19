@@ -13,7 +13,7 @@ export interface BracketPlayerItem {
 }
 
 interface KnockoutBracketViewProps {
-  status: 'lobby' | 'countdown' | 'active' | 'finished' | 'cancelled';
+  status: 'lobby' | 'countdown' | 'active' | 'intermission' | 'finished' | 'cancelled';
   currentRound: number;
   players: BracketPlayerItem[];
 }
@@ -39,13 +39,15 @@ export function KnockoutBracketView({
   const stageLabel =
     status === 'finished'
       ? 'Final Podium'
-      : currentRound === 0
-        ? players.length === 2
-          ? 'Head-to-Head Lobby'
-          : 'Tournament Lobby'
-        : currentRound >= 6
-          ? 'Championship Final (R6/6)'
-          : `Round ${currentRound} of 6`;
+      : status === 'intermission'
+        ? `1-Min Break · Next R${currentRound}/6`
+        : currentRound === 0
+          ? players.length === 2
+            ? 'Head-to-Head Lobby'
+            : 'Tournament Lobby'
+          : currentRound >= 6
+            ? 'Championship Final (R6/6)'
+            : `Round ${currentRound} of 6`;
 
   return (
     <div className="space-y-3 rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4">

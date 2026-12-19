@@ -38,6 +38,7 @@ import { PlayerLiveCamControl } from '../../components/games/PlayerLiveCamContro
 import { KnockoutBracketView } from '../../components/super/KnockoutBracketView';
 import { LiveSpectatorBar } from '../../components/super/LiveSpectatorBar';
 import { SuperVaultTab } from '../../components/super/SuperVaultTab';
+import { TournamentScorecardPanel } from '../../components/super/TournamentScorecardPanel';
 import { AdminTournamentLive } from '../admin/TournamentLive';
 import { useAuth } from '../../hooks/useAuth';
 import { useTournamentLiveCam } from '../../hooks/useTournamentLiveCam';
@@ -73,6 +74,12 @@ import {
   type LiveChallengeSnapshot,
   type LiveTabSwitchAlertPayload,
 } from '../../lib/tournamentLive';
+import {
+  loadScorecardEntries,
+  purgeScorecardEntries,
+  saveScorecardEntries,
+  type QuestionScoreEntry,
+} from '../../lib/tournamentScorecard';
 
 type MainTab = 'arena' | 'host' | 'vault';
 
@@ -87,10 +94,12 @@ interface SuperTournamentRow {
   categories: GuessCategoryId[];
   max_players: number;
   round_duration_sec: number;
-  status: 'lobby' | 'countdown' | 'active' | 'finished' | 'cancelled';
+  status: 'lobby' | 'countdown' | 'active' | 'intermission' | 'finished' | 'cancelled';
   current_round: number;
   countdown_ends_at: string | null;
+  round_started_at: string | null;
   round_ends_at: string | null;
+  intermission_ends_at: string | null;
   round_seed: string;
   winner_id: string | null;
   created_at: string;
@@ -131,6 +140,9 @@ interface RoundHistoryRow {
 
 const QUESTIONS_PER_KNOCKOUT = 20;
 const QUESTION_SECONDS = 15;
+const REVEAL_SECONDS = 3;
+const SLOT_SECONDS = QUESTION_SECONDS + REVEAL_SECONDS; // 18s per question
+const SYNC_ROUND_TOTAL_SEC = QUESTIONS_PER_KNOCKOUT * SLOT_SECONDS; // 360s = 6:00 exact
 
 function getSupabaseErrorMessage(err: unknown): string {
   if (!err) return '';
@@ -230,10 +242,33 @@ export function SuperTournament() {
   const [liveStudioOpen, setLiveStudioOpen] = useState(false);
   const [roundHistory, setRoundHistory] = useState<RoundHistoryRow[]>([]);
   const [rematchBusy, setRematchBusy] = useState(false);
+  const [qImageError, setQImageError] = useState(false);
+  const [lockedChoice, setLockedChoice] = useState<{
+    slot: number;
+    choice: string;
+    correct: boolean;
+    pts: number;
+  } | null>(null);
+  const [scorecardEntries, setScorecardEntries] = useState<QuestionScoreEntry[]>([]);
+  const slotResultsRef = useRef<
+    Record<
+      number,
+      { choice: string; correct: boolean; pts: number; responseSec: number; streakAtQ: number }
+    >
+  >({});
+  const autoSubmittedRoundRef = useRef<string>('');
   const roundStartedAtRef = useRef<number>(0);
   const nextQTimerRef = useRef<number | null>(null);
   const celebratedRef = useRef<string | null>(null);
   const autoLaunchedKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!activeId || !user?.id) {
+      setScorecardEntries([]);
+      return;
+    }
+    setScorecardEntries(loadScorecardEntries(activeId, user.id));
+  }, [activeId, user?.id]);
 
   useEffect(() => {
     return () => {
@@ -245,7 +280,7 @@ export function SuperTournament() {
   }, []);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 500);
+    const id = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
   }, []);
 
@@ -269,11 +304,13 @@ export function SuperTournament() {
       ? (r.categories.map(String) as GuessCategoryId[])
       : [],
     max_players: Number(r.max_players ?? 16),
-    round_duration_sec: Number(r.round_duration_sec ?? 360),
+    round_duration_sec: Number(r.round_duration_sec ?? SYNC_ROUND_TOTAL_SEC),
     status: String(r.status ?? 'lobby') as SuperTournamentRow['status'],
     current_round: Number(r.current_round ?? 0),
     countdown_ends_at: r.countdown_ends_at ? String(r.countdown_ends_at) : null,
+    round_started_at: r.round_started_at ? String(r.round_started_at) : null,
     round_ends_at: r.round_ends_at ? String(r.round_ends_at) : null,
+    intermission_ends_at: r.intermission_ends_at ? String(r.intermission_ends_at) : null,
     round_seed: String(r.round_seed ?? 'seed'),
     winner_id: r.winner_id ? String(r.winner_id) : null,
     created_at: String(r.created_at ?? ''),
@@ -289,7 +326,7 @@ export function SuperTournament() {
       const { data, error } = await supabase
         .from('super_tournaments')
         .select('*')
-        .in('status', ['lobby', 'countdown', 'active', 'finished'])
+        .in('status', ['lobby', 'countdown', 'active', 'intermission', 'finished'])
         .order('created_at', { ascending: false })
         .limit(30);
 
@@ -475,7 +512,7 @@ export function SuperTournament() {
     };
   }, [activeId, loadActiveRoom]);
 
-  // Server-authoritative state advancement when countdown or round clock reaches 0
+  // Server-authoritative state advancement when countdown, intermission, or round clock reaches 0
   useEffect(() => {
     if (!room || !isSupabaseConfigured) return;
 
@@ -484,13 +521,18 @@ export function SuperTournament() {
       room.countdown_ends_at &&
       nowMs >= new Date(room.countdown_ends_at).getTime();
 
+    const intermissionDue =
+      room.status === 'intermission' &&
+      room.intermission_ends_at &&
+      nowMs >= new Date(room.intermission_ends_at).getTime();
+
     const roundDue =
       room.status === 'active' &&
       room.round_ends_at &&
       nowMs >= new Date(room.round_ends_at).getTime();
 
-    if (countdownDue || roundDue) {
-      const key = `${room.id}:${room.status}:${room.current_round}`;
+    if (countdownDue || intermissionDue || roundDue) {
+      const key = `${room.id}:${room.status}:${room.current_round}:${room.intermission_ends_at ?? room.round_ends_at ?? ''}`;
       if (advanceCalledRef.current !== key) {
         advanceCalledRef.current = key;
         void supabase
@@ -508,6 +550,8 @@ export function SuperTournament() {
   const isModerator = Boolean(room && user && room.moderator_id && room.moderator_id === user.id);
   const canManageRoom = isCreator || isModerator || isFounder;
   const canAssignMod = isCreator || isFounder;
+  // Every playing participant + hosts/co-hosts/admins can open the Live Studio & recording tools
+  const canAccessStudio = Boolean(myPlayer || canManageRoom);
   const moderatorPlayer = useMemo(
     () =>
       room?.moderator_id ? players.find((p) => p.user_id === room.moderator_id) ?? null : null,
@@ -517,6 +561,17 @@ export function SuperTournament() {
     () => players.filter((p) => p.status === 'joined' || p.status === 'playing').length,
     [players]
   );
+  const myRank = useMemo(() => {
+    if (!user?.id || players.length === 0) return null;
+    const sorted = [...players].sort((a, b) => {
+      if (a.status === 'winner' && b.status !== 'winner') return -1;
+      if (b.status === 'winner' && a.status !== 'winner') return 1;
+      if (b.total_points !== a.total_points) return b.total_points - a.total_points;
+      return a.current_round_time_ms - b.current_round_time_ms;
+    });
+    const idx = sorted.findIndex((p) => p.user_id === user.id);
+    return idx >= 0 ? idx + 1 : null;
+  }, [players, user?.id]);
 
   // Room-level persistent camera & optional mic stream (survives Lobby -> Round -> Spectator)
   const myLiveDisplayName =
@@ -529,7 +584,7 @@ export function SuperTournament() {
     avatarUrl: myPlayer?.avatar_url,
   });
 
-  // Start playing current knockout round
+  // Start playing current synchronized round (exact same 20 questions on every device)
   const beginKnockoutRound = useCallback(async () => {
     if (!room || room.status !== 'active' || !myPlayer || myPlayer.status !== 'playing') return;
     if (myPlayer.current_round_submitted_at) return;
@@ -541,6 +596,10 @@ export function SuperTournament() {
     setPlayingRoundNum(room.current_round);
     setRoundLoading(true);
     setDeckLoadProgress({ loaded: 0, target: QUESTIONS_PER_KNOCKOUT });
+    slotResultsRef.current = {};
+    setLockedChoice(null);
+    setQImageError(false);
+    autoSubmittedRoundRef.current = '';
     try {
       const meta = getCategoryMeta(catId);
       const pool = await loadCategoryItems(catId);
@@ -550,6 +609,7 @@ export function SuperTournament() {
         QUESTIONS_PER_KNOCKOUT,
         {
           preferLogo: meta.imageKind === 'crest' || meta.imageKind === 'logo',
+          strictOrder: true,
           onProgress: (loaded, target) => setDeckLoadProgress({ loaded, target }),
         }
       );
@@ -562,7 +622,11 @@ export function SuperTournament() {
       setQFeedback(null);
       setQImageLoaded(false);
       setQTimeLeft(QUESTION_SECONDS);
-      roundStartedAtRef.current = Date.now();
+      roundStartedAtRef.current = room.round_started_at
+        ? new Date(room.round_started_at).getTime()
+        : room.round_ends_at
+          ? new Date(room.round_ends_at).getTime() - SYNC_ROUND_TOTAL_SEC * 1000
+          : Date.now();
     } catch {
       showToast('Could not load round photos. Tap Play Round to retry.', 'error');
       autoLaunchedKeyRef.current = '';
@@ -596,14 +660,50 @@ export function SuperTournament() {
     }
   }, [myPlayer?.eliminated_round, myPlayer?.status, playingRoundNum, room?.current_round, showToast]);
 
-  // If the server already advanced to the next round (or finished), smoothly close any stale round screen
+  const syncScorecardFromDeck = useCallback(
+    (roundNum: number, upToCount: number) => {
+      if (!room || !user || roundDeck.length === 0) return;
+      const catIdx = Math.max(0, Math.min(5, roundNum - 1));
+      const catMeta = getCategoryMeta(room.categories[catIdx]);
+      const count = Math.max(0, Math.min(roundDeck.length, upToCount));
+      const roundEntries: QuestionScoreEntry[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const q = roundDeck[i];
+        const res = slotResultsRef.current[i];
+        roundEntries.push({
+          round: roundNum,
+          categoryTitle: catMeta?.shortTitle ?? `Round ${roundNum}`,
+          categoryEmoji: catMeta?.emoji ?? '🎯',
+          qIndex: i + 1,
+          promptAnswer: q.answer,
+          pickedChoice: res?.choice ?? null,
+          correct: Boolean(res?.correct),
+          points: res?.pts ?? 0,
+          responseSec: res ? res.responseSec : null,
+          streakAtQ: res?.streakAtQ ?? 0,
+        });
+      }
+      setScorecardEntries((prev) => {
+        const others = prev.filter((e) => e.round !== roundNum);
+        const merged = [...others, ...roundEntries].sort((a, b) =>
+          a.round !== b.round ? a.round - b.round : a.qIndex - b.qIndex
+        );
+        saveScorecardEntries(room.id, user.id, merged);
+        return merged;
+      });
+    },
+    [room, roundDeck, user]
+  );
+
+  // If the server already moved to intermission / next round / finished, close stale round screen immediately
   useEffect(() => {
     if (playingRoundNum === null || !room) return;
-    if (room.status === 'finished') {
+    if (room.status === 'finished' || room.status === 'intermission') {
       if (nextQTimerRef.current !== null) {
         window.clearTimeout(nextQTimerRef.current);
         nextQTimerRef.current = null;
       }
+      syncScorecardFromDeck(playingRoundNum, roundDeck.length);
       setPlayingRoundNum(null);
       return;
     }
@@ -612,10 +712,11 @@ export function SuperTournament() {
         window.clearTimeout(nextQTimerRef.current);
         nextQTimerRef.current = null;
       }
+      syncScorecardFromDeck(playingRoundNum, roundDeck.length);
       setPlayingRoundNum(null);
       showToast(`Round ${playingRoundNum} ended! Launching Round ${room.current_round} of 6…`, 'info');
     }
-  }, [playingRoundNum, room, showToast]);
+  }, [playingRoundNum, room, roundDeck.length, showToast, syncScorecardFromDeck]);
 
   // Preload the next question image while the player answers so 20-question rounds feel instant
   useEffect(() => {
@@ -625,27 +726,6 @@ export function SuperTournament() {
     const img = new Image();
     img.src = nextItem.imageUrl;
   }, [playingRoundNum, qIdx, roundDeck, roundLoading]);
-
-  // Question countdown inside active knockout round
-  useEffect(() => {
-    if (playingRoundNum === null || roundLoading || !qImageLoaded || qFeedback) return;
-    const currentQ = roundDeck[qIdx];
-    if (!currentQ) return;
-
-    const startedAt = Date.now();
-    const initial = qTimeLeft;
-    const iv = window.setInterval(() => {
-      const left = Math.max(0, initial - (Date.now() - startedAt) / 1000);
-      setQTimeLeft(left);
-      if (left <= 0) {
-        window.clearInterval(iv);
-        handleSelectChoice(null);
-      }
-    }, 100);
-
-    return () => window.clearInterval(iv);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playingRoundNum, roundLoading, qImageLoaded, qIdx, Boolean(qFeedback)]);
 
   const submitRoundToServer = useCallback(
     async (finalScore: number, finalCorrect: number) => {
@@ -668,8 +748,8 @@ export function SuperTournament() {
         const ptsGain = Number((data as Record<string, unknown> | null)?.points_earned ?? 0);
         showToast(
           ptsGain > 0
-            ? `Round locked in! +${ptsGain} Super Points earned 🔥`
-            : 'Round score locked in!',
+            ? `Round ${playingRoundNum} locked in! +${ptsGain} Super Points earned 🔥`
+            : `Round ${playingRoundNum} score locked in!`,
           'success'
         );
         void loadActiveRoom(room.id);
@@ -684,11 +764,77 @@ export function SuperTournament() {
     [isFounder, loadActiveRoom, playingRoundNum, room, roundDeck.length, showToast, user]
   );
 
+  // Server-synchronized question clock: EVERY player sees the EXACT same question # and countdown together!
+  const syncRoundStartMs = useMemo(() => {
+    if (!room || room.status !== 'active') return 0;
+    if (room.round_started_at) return new Date(room.round_started_at).getTime();
+    if (room.round_ends_at) {
+      return new Date(room.round_ends_at).getTime() - SYNC_ROUND_TOTAL_SEC * 1000;
+    }
+    return roundStartedAtRef.current;
+  }, [room]);
+
+  useEffect(() => {
+    if (playingRoundNum === null || roundLoading || roundDeck.length === 0 || !room) return;
+    if (!syncRoundStartMs) return;
+
+    const elapsedSec = Math.max(0, (nowMs - syncRoundStartMs) / 1000);
+    const totalSlots = roundDeck.length;
+    const rawSlotIdx = Math.floor(elapsedSec / SLOT_SECONDS);
+
+    if (rawSlotIdx >= totalSlots) {
+      const submitKey = `${room.id}:r${playingRoundNum}`;
+      if (autoSubmittedRoundRef.current !== submitKey) {
+        autoSubmittedRoundRef.current = submitKey;
+        syncScorecardFromDeck(playingRoundNum, totalSlots);
+        const results = Object.values(slotResultsRef.current);
+        const finalScore = results.reduce((sum, r) => sum + r.pts, 0);
+        const finalCorrect = results.reduce((sum, r) => sum + (r.correct ? 1 : 0), 0);
+        void submitRoundToServer(finalScore, finalCorrect);
+      }
+      return;
+    }
+
+    const inSlotSec = elapsedSec - rawSlotIdx * SLOT_SECONDS;
+    const revealNow = inSlotSec >= QUESTION_SECONDS;
+    const remaining = revealNow
+      ? Math.max(0, SLOT_SECONDS - inSlotSec)
+      : Math.max(0, QUESTION_SECONDS - inSlotSec);
+
+    if (rawSlotIdx !== qIdx) {
+      setQIdx(rawSlotIdx);
+      setQFeedback(null);
+      setLockedChoice(null);
+      setQImageLoaded(false);
+      setQImageError(false);
+    }
+    setQTimeLeft(remaining);
+
+    if (revealNow) {
+      const q = roundDeck[rawSlotIdx];
+      if (q && !qFeedback) {
+        syncScorecardFromDeck(playingRoundNum, rawSlotIdx + 1);
+        const picked = slotResultsRef.current[rawSlotIdx];
+        const results = Object.values(slotResultsRef.current);
+        setRoundScore(results.reduce((sum, r) => sum + r.pts, 0));
+        setRoundCorrect(results.reduce((sum, r) => sum + (r.correct ? 1 : 0), 0));
+        setQFeedback({
+          correct: Boolean(picked?.correct),
+          answer: q.answer,
+          choice: picked?.choice,
+          pts: picked?.pts ?? 0,
+        });
+      }
+    } else if (qFeedback) {
+      setQFeedback(null);
+    }
+  }, [nowMs, playingRoundNum, qFeedback, qIdx, room, roundDeck, roundLoading, submitRoundToServer, syncRoundStartMs, syncScorecardFromDeck]);
+
   const handleSelectChoice = (choice: string | null) => {
     const currentQ = roundDeck[qIdx];
-    if (!currentQ || qFeedback) return;
+    if (!currentQ || qFeedback || lockedChoice?.slot === qIdx || !choice) return;
 
-    const isCorrect = choice !== null && choice === currentQ.answer;
+    const isCorrect = choice === currentQ.answer;
     const nextStreak = isCorrect ? roundStreak + 1 : 0;
     const pts = isCorrect
       ? calculateRoundPoints({
@@ -699,33 +845,17 @@ export function SuperTournament() {
           hintsUsed: 0,
         })
       : 0;
+    const responseSec = Number(Math.max(0.1, QUESTION_SECONDS - qTimeLeft).toFixed(1));
 
-    const nextScore = roundScore + pts;
-    const nextCorrect = roundCorrect + (isCorrect ? 1 : 0);
-    setRoundScore(nextScore);
-    setRoundCorrect(nextCorrect);
-    setRoundStreak(nextStreak);
-    setQFeedback({
+    slotResultsRef.current[qIdx] = {
+      choice,
       correct: isCorrect,
-      answer: currentQ.answer,
-      choice: choice ?? undefined,
       pts,
-    });
-
-    if (nextQTimerRef.current !== null) {
-      window.clearTimeout(nextQTimerRef.current);
-    }
-    nextQTimerRef.current = window.setTimeout(() => {
-      nextQTimerRef.current = null;
-      if (qIdx + 1 >= roundDeck.length) {
-        void submitRoundToServer(nextScore, nextCorrect);
-      } else {
-        setQIdx((i) => i + 1);
-        setQFeedback(null);
-        setQImageLoaded(false);
-        setQTimeLeft(QUESTION_SECONDS);
-      }
-    }, 1050);
+      responseSec,
+      streakAtQ: nextStreak,
+    };
+    setRoundStreak(nextStreak);
+    setLockedChoice({ slot: qIdx, choice, correct: isCorrect, pts });
   };
 
   const currentQ = roundDeck[qIdx] ?? null;
@@ -1167,6 +1297,7 @@ export function SuperTournament() {
       if (!newId) throw new Error('Could not create rematch room.');
       setPlayingRoundNum(null);
       setRoundHistory([]);
+      setScorecardEntries([]);
       setActiveId(newId);
       setSearchParams({ id: newId });
       showToast('Rematch lobby created! Share the code to play again.', 'success');
@@ -1187,6 +1318,11 @@ export function SuperTournament() {
   const countdownSecLeft =
     room?.status === 'countdown' && room.countdown_ends_at
       ? Math.max(0, Math.ceil((new Date(room.countdown_ends_at).getTime() - nowMs) / 1000))
+      : 0;
+
+  const intermissionSecLeft =
+    room?.status === 'intermission' && room.intermission_ends_at
+      ? Math.max(0, Math.ceil((new Date(room.intermission_ends_at).getTime() - nowMs) / 1000))
       : 0;
 
   const roundSecLeft =
@@ -1282,54 +1418,95 @@ export function SuperTournament() {
               </div>
             ) : currentQ ? (
               <div className="flex flex-1 flex-col space-y-3.5 pb-4">
-                <div className="flex items-center justify-between text-xs font-bold tabular-nums">
+                <div className="flex items-center justify-between gap-2 text-xs font-bold tabular-nums">
                   <span className="rounded-full bg-black/6 dark:bg-white/10 px-3 py-1">
                     R{playingRoundNum}/6 · Q{qIdx + 1}/{roundDeck.length}
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-3 py-1 text-rose-500">
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full px-3 py-1 ${
+                      qFeedback
+                        ? 'bg-emerald-500/15 text-emerald-500'
+                        : 'bg-rose-500/15 text-rose-500'
+                    }`}
+                  >
                     <Clock size={12} />
-                    {Math.ceil(qTimeLeft)}s
+                    {qFeedback
+                      ? `Next in ${Math.ceil(qTimeLeft)}s`
+                      : `${Math.ceil(qTimeLeft)}s`}
                   </span>
                   <span className="text-[#F59E0B] font-extrabold">{roundScore} pts</span>
                 </div>
 
-                {user && <PlayerLiveCamControl compact cam={liveCam} />}
+                <div className="flex items-center gap-2">
+                  {user && (
+                    <div className="flex-1 min-w-0">
+                      <PlayerLiveCamControl compact cam={liveCam} />
+                    </div>
+                  )}
+                  {canAccessStudio && (
+                    <button
+                      type="button"
+                      onClick={() => setLiveStudioOpen(true)}
+                      className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-2xl border border-[#EC4899]/40 bg-[#EC4899]/12 px-3 text-[11px] font-extrabold text-[#EC4899] cursor-pointer hover:bg-[#EC4899]/20"
+                    >
+                      <Video size={14} />
+                      <span>Studio</span>
+                    </button>
+                  )}
+                </div>
 
                 {(() => {
                   const activeMaskMode =
                     !qFeedback && currentQ
                       ? currentQ.maskMode ?? activeCategoryMeta.defaultMask ?? 'none'
                       : 'none';
+                  const hasValidImage = Boolean(currentQ.imageUrl) && !qImageError;
                   return (
                     <div className="relative mx-auto w-full max-w-[320px] overflow-hidden rounded-[28px] bg-white shadow-xl border border-black/6 dark:border-white/10">
                       <div className="relative aspect-[4/5] w-full flex items-center justify-center bg-white overflow-hidden">
-                        {!qImageLoaded && (
-                          <Loader2 size={24} className="animate-spin text-[#7C3AED]" />
+                        {hasValidImage ? (
+                          <>
+                            {!qImageLoaded && (
+                              <Loader2 size={24} className="animate-spin text-[#7C3AED]" />
+                            )}
+                            <img
+                              key={currentQ.id}
+                              src={currentQ.imageUrl}
+                              alt="Tournament photo"
+                              referrerPolicy="no-referrer"
+                              onLoad={() => setQImageLoaded(true)}
+                              onError={() => {
+                                setQImageError(true);
+                                setQImageLoaded(true);
+                              }}
+                              className={`h-full w-full transition-all duration-300 ${
+                                activeCategoryMeta.imageKind === 'face'
+                                  ? 'object-cover object-top'
+                                  : activeCategoryMeta.imageKind === 'landmark' ||
+                                      activeCategoryMeta.imageKind === 'animal'
+                                    ? 'object-cover object-center'
+                                    : 'object-contain p-8'
+                              } ${activeMaskMode === 'zoom-center' ? 'scale-[1.45]' : ''} ${
+                                qImageLoaded ? 'opacity-100' : 'opacity-0'
+                              }`}
+                            />
+                          </>
+                        ) : (
+                          <div className="flex flex-col items-center justify-center gap-2 p-6 text-center text-[#111118]">
+                            <span className="text-5xl">{activeCategoryMeta.emoji}</span>
+                            <p className="text-xs font-extrabold">{activeCategoryMeta.title}</p>
+                            <p className="text-[11px] text-[#76768C] leading-snug">
+                              {currentQ.clue}
+                            </p>
+                          </div>
                         )}
-                        <img
-                          key={currentQ.id}
-                          src={currentQ.imageUrl}
-                          alt="Tournament photo"
-                          referrerPolicy="no-referrer"
-                          onLoad={() => setQImageLoaded(true)}
-                          className={`h-full w-full transition-all duration-300 ${
-                            activeCategoryMeta.imageKind === 'face'
-                              ? 'object-cover object-top'
-                              : activeCategoryMeta.imageKind === 'landmark' ||
-                                  activeCategoryMeta.imageKind === 'animal'
-                                ? 'object-cover object-center'
-                                : 'object-contain p-8'
-                          } ${activeMaskMode === 'zoom-center' ? 'scale-[1.45]' : ''} ${
-                            qImageLoaded ? 'opacity-100' : 'opacity-0'
-                          }`}
-                        />
 
                         {/* Opaque logo/crest text masker so club & brand names never leak */}
-                        {qImageLoaded && activeMaskMode !== 'none' && (
+                        {hasValidImage && qImageLoaded && activeMaskMode !== 'none' && (
                           <LogoMaskOverlay mode={activeMaskMode} revealed={Boolean(qFeedback)} />
                         )}
 
-                        {!qFeedback && activeMaskMode !== 'none' && (
+                        {hasValidImage && !qFeedback && activeMaskMode !== 'none' && (
                           <span className="absolute left-3 top-3 z-20 inline-flex items-center gap-1 rounded-full bg-black/70 px-2.5 py-1 text-[10px] font-bold text-white backdrop-blur-md">
                             <EyeOff size={11} />
                             <span>Name hidden</span>
@@ -1338,20 +1515,25 @@ export function SuperTournament() {
 
                         <AnimatePresence>
                           {qFeedback && (
-                        <motion.div
-                          initial={{ opacity: 0 }}
-                          animate={{ opacity: 1 }}
-                          exit={{ opacity: 0 }}
-                          className={`absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 p-5 text-center text-white ${
-                            qFeedback.correct ? 'bg-emerald-600/88' : 'bg-rose-600/88'
-                          }`}
-                        >
-                          {qFeedback.correct ? <CheckCircle2 size={44} /> : <XCircle size={44} />}
-                          <p className="font-display text-xl font-extrabold">{qFeedback.answer}</p>
-                          <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-bold tabular-nums">
-                            {qFeedback.pts > 0 ? `+${qFeedback.pts} pts` : '0 pts'}
-                          </span>
-                        </motion.div>
+                            <motion.div
+                              initial={{ opacity: 0 }}
+                              animate={{ opacity: 1 }}
+                              exit={{ opacity: 0 }}
+                              className={`absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 p-5 text-center text-white ${
+                                qFeedback.correct ? 'bg-emerald-600/88' : 'bg-rose-600/88'
+                              }`}
+                            >
+                              {qFeedback.correct ? <CheckCircle2 size={44} /> : <XCircle size={44} />}
+                              <p className="font-display text-xl font-extrabold">{qFeedback.answer}</p>
+                              <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-bold tabular-nums">
+                                {qFeedback.pts > 0 ? `+${qFeedback.pts} pts` : '0 pts'}
+                              </span>
+                              <span className="text-[11px] font-semibold text-white/90">
+                                {qIdx + 1 >= roundDeck.length
+                                  ? 'Finishing round together…'
+                                  : `Next question together in ${Math.ceil(qTimeLeft)}s…`}
+                              </span>
+                            </motion.div>
                           )}
                         </AnimatePresence>
                       </div>
@@ -1359,24 +1541,36 @@ export function SuperTournament() {
                   );
                 })()}
 
+                {lockedChoice?.slot === qIdx && !qFeedback && (
+                  <p className="text-center text-[11px] font-bold text-[#7C3AED] dark:text-violet-300 tabular-nums">
+                    ✓ Answer locked in! Revealing together in {Math.ceil(qTimeLeft)}s…
+                  </p>
+                )}
+
                 <div className="grid grid-cols-1 gap-2">
-                  {currentQChoices.map((choice) => (
-                    <button
-                      key={choice}
-                      type="button"
-                      disabled={Boolean(qFeedback)}
-                      onClick={() => handleSelectChoice(choice)}
-                      className={`min-h-[48px] w-full rounded-2xl border px-4 text-left text-sm font-bold cursor-pointer transition-all ${
-                        qFeedback && choice === currentQ.answer
-                          ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : qFeedback && qFeedback.choice === choice && !qFeedback.correct
-                            ? 'border-rose-500 bg-rose-500/15 text-rose-500'
-                            : 'border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] hover:border-[#EC4899]/60'
-                      }`}
-                    >
-                      {choice}
-                    </button>
-                  ))}
+                  {currentQChoices.map((choice) => {
+                    const isLockedHere = lockedChoice?.slot === qIdx && lockedChoice.choice === choice;
+                    const disabled = Boolean(qFeedback) || lockedChoice?.slot === qIdx;
+                    return (
+                      <button
+                        key={choice}
+                        type="button"
+                        disabled={disabled}
+                        onClick={() => handleSelectChoice(choice)}
+                        className={`min-h-[48px] w-full rounded-2xl border px-4 text-left text-sm font-bold cursor-pointer transition-all ${
+                          qFeedback && choice === currentQ.answer
+                            ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : qFeedback && qFeedback.choice === choice && !qFeedback.correct
+                              ? 'border-rose-500 bg-rose-500/15 text-rose-500'
+                              : isLockedHere
+                                ? 'border-[#7C3AED] bg-[#7C3AED]/15 text-[#7C3AED] dark:text-violet-300'
+                                : 'border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] hover:border-[#EC4899]/60 disabled:opacity-75'
+                        }`}
+                      >
+                        {choice}
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             ) : null
@@ -1388,7 +1582,7 @@ export function SuperTournament() {
                 className={`rounded-3xl p-5 text-white shadow-xl space-y-3 ${
                   room.status === 'finished'
                     ? 'super-profile-royal-gold'
-                    : room.status === 'countdown'
+                    : room.status === 'countdown' || room.status === 'intermission'
                       ? 'super-profile-nebula-elite'
                       : 'bg-brand-gradient'
                 }`}
@@ -1399,9 +1593,11 @@ export function SuperTournament() {
                       ? 'Open Lobby'
                       : room.status === 'countdown'
                         ? 'Starting Together'
-                        : room.status === 'active'
-                          ? `Knockout Round ${room.current_round} / 6`
-                          : 'Cup Finished 🏆'}
+                        : room.status === 'intermission'
+                          ? `1-Min Break · Next R${room.current_round}/6`
+                          : room.status === 'active'
+                            ? `Round ${room.current_round} / 6 · Synced`
+                            : 'Cup Finished 🏆'}
                   </span>
                   <button
                     type="button"
@@ -1423,6 +1619,24 @@ export function SuperTournament() {
                     </p>
                     <p className="text-xs font-semibold text-white/90">
                       Everyone starts Round 1 simultaneously!
+                    </p>
+                  </div>
+                ) : room.status === 'intermission' ? (
+                  <div className="py-3 text-center space-y-1.5">
+                    <p className="text-xs font-bold uppercase tracking-wider text-amber-200">
+                      Next Round Starts Automatically
+                    </p>
+                    <p className="font-display text-6xl font-extrabold tabular-nums animate-pulse">
+                      00:{String(intermissionSecLeft).padStart(2, '0')}
+                    </p>
+                    {activeCategoryMeta && (
+                      <p className="text-sm font-extrabold">
+                        Round {room.current_round}/6: {activeCategoryMeta.emoji}{' '}
+                        {activeCategoryMeta.title}
+                      </p>
+                    )}
+                    <p className="text-[11px] text-white/85">
+                      Everyone receives the exact same 20 questions together when the timer hits 0!
                     </p>
                   </div>
                 ) : room.status === 'finished' && winnerPlayer ? (
@@ -1517,6 +1731,31 @@ export function SuperTournament() {
                 )}
               </div>
 
+              {/* Automatic Personal Question-by-Question Scorecard + PDF Export & Auto-Delete */}
+              {user && myPlayer && (
+                <TournamentScorecardPanel
+                  meta={{
+                    tournamentId: room.id,
+                    tournamentTitle: room.title,
+                    tournamentCode: room.code,
+                    playerName: myLiveDisplayName,
+                    playerRank: myRank,
+                    totalParticipants: players.length,
+                    statusLabel:
+                      room.status === 'finished'
+                        ? 'Final Match Scorecard'
+                        : room.status === 'intermission'
+                          ? `After Round ${room.current_round}`
+                          : `Live Round ${room.current_round}`,
+                  }}
+                  entries={scorecardEntries}
+                  onAutoDelete={() => {
+                    purgeScorecardEntries(room.id, user.id);
+                    setScorecardEntries([]);
+                  }}
+                />
+              )}
+
               {/* Round-by-Round Match Summary (Shown when finished) */}
               {room.status === 'finished' && roundHistory.length > 0 && (
                 <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4 space-y-2.5">
@@ -1582,15 +1821,18 @@ export function SuperTournament() {
                     const roundNo = idx + 1;
                     const done = room.status === 'finished' || room.current_round > roundNo;
                     const active = room.status === 'active' && room.current_round === roundNo;
+                    const upcoming = room.status === 'intermission' && room.current_round === roundNo;
                     return (
                       <div
                         key={cid}
                         className={`rounded-2xl border p-2.5 text-center space-y-0.5 ${
                           active
                             ? 'border-[#EC4899] bg-[#EC4899]/12'
-                            : done
-                              ? 'border-emerald-500/40 bg-emerald-500/10'
-                              : 'border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F]'
+                            : upcoming
+                              ? 'border-amber-500/60 bg-amber-500/12'
+                              : done
+                                ? 'border-emerald-500/40 bg-emerald-500/10'
+                                : 'border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F]'
                         }`}
                       >
                         <p className="text-xl leading-none">{meta.emoji}</p>
@@ -1673,31 +1915,6 @@ export function SuperTournament() {
                   )}
 
                   {canManageRoom && (
-                    <button
-                      type="button"
-                      onClick={() => setLiveStudioOpen(true)}
-                      className="w-full flex items-center justify-between gap-2.5 rounded-2xl border border-[#EC4899]/40 bg-gradient-to-r from-[#1A0E24] via-[#151522] to-[#11192B] px-3.5 py-3 text-left text-white shadow-md hover:brightness-110 transition-all cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EC4899]/20 border border-[#EC4899]/40">
-                          <Video size={17} className="text-[#EC4899]" />
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-xs font-extrabold truncate">
-                            Host Live Studio (Cams &amp; Screen)
-                          </p>
-                          <p className="text-[10.5px] text-white/75 truncate">
-                            Portrait/16:9 · Zoom · Monitor players · Record &amp; auto-delete
-                          </p>
-                        </div>
-                      </div>
-                      <span className="shrink-0 rounded-full bg-[#EC4899] px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider">
-                        Open
-                      </span>
-                    </button>
-                  )}
-
-                  {canManageRoom && (
                     <div className="flex items-center justify-between gap-2 rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 py-2.5">
                       <div className="min-w-0 text-[11px] text-[#76768C] dark:text-[#9898B0]">
                         <p className="font-bold text-[#111118] dark:text-white flex items-center gap-1">
@@ -1727,20 +1944,49 @@ export function SuperTournament() {
                 </div>
               )}
 
-              {/* Optional Opt-In Live Face Cam & Mic for Host/Admin Studio */}
+              {/* Live Studio & Video Recording — Visible to ALL Playing Participants & Hosts */}
+              {canAccessStudio && (
+                <button
+                  type="button"
+                  onClick={() => setLiveStudioOpen(true)}
+                  className="w-full flex items-center justify-between gap-2.5 rounded-2xl border border-[#EC4899]/40 bg-gradient-to-r from-[#1A0E24] via-[#151522] to-[#11192B] px-3.5 py-3 text-left text-white shadow-md hover:brightness-110 transition-all cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EC4899]/20 border border-[#EC4899]/40">
+                      <Video size={17} className="text-[#EC4899]" />
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-extrabold truncate">
+                        Live Studio &amp; Video Recording
+                      </p>
+                      <p className="text-[10.5px] text-white/75 truncate">
+                        Player cams · Whole screen · Portrait/16:9 · Zoom · Record &amp; auto-delete
+                      </p>
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-[#EC4899] px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider">
+                    Open
+                  </span>
+                </button>
+              )}
+
+              {/* Optional Opt-In Live Face Cam & Mic (stays live through breaks & all rounds) */}
               {user &&
                 myPlayer &&
-                (room.status === 'lobby' || room.status === 'countdown' || room.status === 'active') && (
+                (room.status === 'lobby' ||
+                  room.status === 'countdown' ||
+                  room.status === 'active' ||
+                  room.status === 'intermission') && (
                   <PlayerLiveCamControl cam={liveCam} />
                 )}
 
-              {/* Live Spectator Reactions, Chat & Host Announcement Banner */}
+              {/* Live Spectator Reactions, Chat & Live Banner */}
               {user && (
                 <LiveSpectatorBar
                   tournamentId={room.id}
                   userId={user.id}
                   displayName={myLiveDisplayName}
-                  canAnnounce={canManageRoom}
+                  canAnnounce={canAccessStudio}
                 />
               )}
 
@@ -2357,7 +2603,7 @@ export function SuperTournament() {
         )}
       </AnimatePresence>
 
-      {/* Host / Creator / Co-Host Live Studio Modal */}
+      {/* Live Studio & Video Recording Modal (Available to all playing participants & hosts) */}
       {liveStudioOpen && room && (
         <div className="fixed inset-0 z-50 flex justify-center bg-[#0B0B12]/90 backdrop-blur-sm overflow-y-auto p-3 sm:p-5">
           <div className="w-full max-w-[480px] rounded-3xl border border-black/10 dark:border-white/10 bg-[#F6F6FA] dark:bg-[#0B0B12] p-4 shadow-2xl my-auto">
@@ -2365,6 +2611,10 @@ export function SuperTournament() {
               lockedTournamentId={room.id}
               lockedTournamentTitle={room.title}
               lockedTournamentCode={room.code}
+              canControlRound={canManageRoom}
+              localPlayerStream={liveCam.camActive ? liveCam.stream : null}
+              localPlayerId={user?.id ?? null}
+              localPlayerName={myLiveDisplayName}
               onClose={() => setLiveStudioOpen(false)}
             />
           </div>

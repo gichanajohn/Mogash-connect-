@@ -788,14 +788,48 @@ export async function buildSeededRoundDeck(
   targetCount: number,
   options?: {
     preferLogo?: boolean;
+    strictOrder?: boolean;
     onProgress?: (resolved: number, target: number) => void;
   }
 ): Promise<ResolvedGuessItem[]> {
   const ordered = seededShuffle(pool, seed);
   const effectiveTarget = Math.min(targetCount, ordered.length);
-  const shortlist = ordered.slice(0, Math.min(ordered.length, Math.max(effectiveTarget * 2, 48)));
   const preferLogo = Boolean(options?.preferLogo);
 
+  // Strict synchronized mode: every device gets the exact same N items in the exact same slots,
+  // regardless of how fast each phone's internet resolves images.
+  if (options?.strictOrder) {
+    const exactItems = ordered.slice(0, effectiveTarget);
+    const prefetchedWiki = await resolveShortlistWikiCandidates(exactItems, preferLogo);
+    const cache = readImageCache();
+    const resolved: ResolvedGuessItem[] = new Array(exactItems.length);
+    let done = 0;
+
+    await Promise.all(
+      exactItems.map(async (item, idx) => {
+        const candidateUrls = await resolveItemImageCandidates(item, prefetchedWiki);
+        let chosenUrl = candidateUrls[0] ?? '';
+        for (const candidateUrl of candidateUrls) {
+          const ok = await preloadImage(candidateUrl, 3500);
+          if (ok) {
+            chosenUrl = candidateUrl;
+            if (item.source === 'wikipedia' && cache[item.id] !== candidateUrl) {
+              cache[item.id] = candidateUrl;
+              writeImageCache(cache);
+            }
+            break;
+          }
+        }
+        resolved[idx] = { ...item, imageUrl: chosenUrl };
+        done += 1;
+        options?.onProgress?.(done, effectiveTarget);
+      })
+    );
+
+    return resolved;
+  }
+
+  const shortlist = ordered.slice(0, Math.min(ordered.length, Math.max(effectiveTarget * 2, 48)));
   const prefetchedWiki = await resolveShortlistWikiCandidates(shortlist, preferLogo);
   const cache = readImageCache();
   const hits: Array<{ idx: number; item: ResolvedGuessItem }> = [];
