@@ -1,11 +1,31 @@
-<div align="center">
+# Theophilux Connect
 
-<img width="1200" height="475" alt="GHBanner" src="https://github.com/user-attachments/assets/0aa67016-6eaf-458a-adb2-6e31a0763ed6" />
+A mobile-first social, gaming, tournament, and community platform (v2.0.0) built as a pure client-side React + Vite + TypeScript single-page app powered by Supabase and hosted on Cloudflare Workers Static Assets.
 
-  <h1>Built with AI Studio</h2>
+## Full Project Documentation
 
-  <p>The fastest path from prompt to production with Gemini.</p>
+Read the complete docs directly inside the repository (no zip needed):
 
-  <a href="https://aistudio.google.com/apps">Start building</a>
+- **[Documentation Home](./docs/README.md)**
+- **[Architecture & Project Structure](./docs/ARCHITECTURE.md)**
+- **[Features & Routes](./docs/FEATURES.md)**
+- **[Database & Backend (Supabase)](./docs/DATABASE_AND_BACKEND.md)**
+- **[Deployment & Hosting](./docs/DEPLOYMENT.md)**
 
-</div>
+## Quick Start
+
+```bash
+npm install
+npm run dev      # http://localhost:3000
+npm run lint     # TypeScript check
+npm run build    # Production build -> dist/
+```
+
+## Deploy to Cloudflare (Workers Static Assets)
+
+```bash
+npx wrangler login
+npx wrangler deploy
+```
+
+See [docs/DEPLOYMENT.md](./docs/DEPLOYMENT.md) for Supabase Auth redirects, Cloudflare R2 CORS, and PWA verification.
