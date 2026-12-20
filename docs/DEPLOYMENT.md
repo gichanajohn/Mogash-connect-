@@ -1,9 +1,9 @@
 # Deployment & Hosting
 
-## 1. Cloudflare Workers Static Assets (Current Setup)
+## 1. Cloudflare Workers + Static Assets (Current Setup)
 
-This project is pre-configured for **Cloudflare Workers Static Assets** via:
-- `wrangler.jsonc` — deploys `./dist` with `"not_found_handling": "single-page-application"` so refreshing any route works seamlessly.
+This project is pre-configured for **Cloudflare Workers** via:
+- `wrangler.jsonc` — routes `/api/*` through `worker/index.ts` and serves `./dist` with `"not_found_handling": "single-page-application"` so refreshing any route works seamlessly.
 - `public/_headers` — sets security headers (`nosniff`, `strict-origin-when-cross-origin`, `Permissions-Policy`), immutable caching for `/assets/*`, and `no-cache` for `/sw.js` and `/manifest.webmanifest`.
 
 ### Deploy Steps
@@ -13,10 +13,20 @@ npm install
 npm run lint     # TypeScript check (tsc --noEmit)
 npm run build    # Produces ./dist
 npx wrangler login
+npx wrangler secret put METERED_DOMAIN
+npx wrangler secret put METERED_SECRET_KEY
 npx wrangler deploy
 ```
 
 > **Note on Supabase Keys:** `src/lib/supabase.ts` contains the public Project URL and `sb_publishable_` key as defaults, so deployment works without configuring Cloudflare environment variables. You can still override them via `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. **Never** put `sb_secret` or `service_role` keys in client code or frontend env vars.
+
+### Metered TURN Relay Secrets (WebRTC Live Tournament Cams)
+
+Never use `VITE_*` variables for Metered TURN credentials. Configure these server-only secrets in **any** of your active runtimes (`server.ts`, Cloudflare Worker secrets, or Supabase Edge Function `turn-credentials`):
+
+- `METERED_DOMAIN` — Your Metered app domain (e.g. `your-app.metered.live`)
+- `METERED_SECRET_KEY` — Metered secret key (mints temporary auto-expiring TURN credentials per signed-in session; or set `METERED_API_KEY` instead if using a scoped TURN API key server-side)
+- `TURN_CREDENTIAL_TTL_SEC` — Optional lifetime in seconds (default `3600`)
 
 ## 2. Post-Deploy Checklist
 
@@ -31,7 +41,8 @@ npx wrangler deploy
 
 ```bash
 npm install
-npm run dev      # Vite dev server on http://0.0.0.0:3000
+npm run dev      # Express + Vite server on http://0.0.0.0:3000
+npm run start    # Production Node server serving dist/ + /api/turn-credentials
 npm run preview  # Preview the production dist/ build locally
 npm run clean    # Remove dist/
 ```

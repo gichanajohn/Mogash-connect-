@@ -1,4 +1,5 @@
 import type { LogoMaskMode } from './guessData';
+import { isSupabaseConfigured, supabase } from './supabase';
 
 export type CompressionPresetId = 'ultra' | 'balanced' | 'clear';
 export type StudioLayoutMode = 'landscape' | 'portrait';
@@ -73,25 +74,133 @@ export function getCompressionPreset(id: CompressionPresetId): CompressionPreset
   return COMPRESSION_PRESETS.find((p) => p.id === id) ?? COMPRESSION_PRESETS[1];
 }
 
-function buildTournamentRtcConfig(): RTCConfiguration {
-  const iceServers: RTCIceServer[] = [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-  ];
-  const turnUrl = String(import.meta.env.VITE_TURN_URL ?? '').trim();
-  const turnUser = String(import.meta.env.VITE_TURN_USERNAME ?? '').trim();
-  const turnCred = String(import.meta.env.VITE_TURN_CREDENTIAL ?? '').trim();
-  if (turnUrl) {
-    iceServers.push({
-      urls: turnUrl.split(',').map((u) => u.trim()).filter(Boolean),
-      ...(turnUser ? { username: turnUser } : {}),
-      ...(turnCred ? { credential: turnCred } : {}),
-    });
-  }
-  return { iceServers };
+const DEFAULT_STUN_ICE_SERVERS: RTCIceServer[] = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+];
+
+export const TOURNAMENT_RTC_CONFIG: RTCConfiguration = {
+  iceServers: DEFAULT_STUN_ICE_SERVERS,
+};
+
+interface CachedRtcServers {
+  iceServers: RTCIceServer[];
+  expiresAtMs: number;
 }
 
-export const TOURNAMENT_RTC_CONFIG: RTCConfiguration = buildTournamentRtcConfig();
+let cachedRtcServers: CachedRtcServers | null = null;
+let inFlightRtcFetch: Promise<RTCConfiguration> | null = null;
+
+function normalizeClientIceServers(raw: unknown): RTCIceServer[] {
+  if (!Array.isArray(raw)) return [];
+  const valid: RTCIceServer[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const rawUrls = rec.urls;
+    const urls = Array.isArray(rawUrls)
+      ? rawUrls.map((u) => String(u ?? '').trim()).filter((u) => /^(stun|turns?):/i.test(u))
+      : typeof rawUrls === 'string' && /^(stun|turns?):/i.test(rawUrls.trim())
+        ? rawUrls.trim()
+        : '';
+    if (!urls || (Array.isArray(urls) && urls.length === 0)) continue;
+    const server: RTCIceServer = { urls };
+    if (typeof rec.username === 'string' && rec.username) server.username = rec.username;
+    if (typeof rec.credential === 'string' && rec.credential) server.credential = rec.credential;
+    valid.push(server);
+  }
+  return valid;
+}
+
+/**
+ * Fetches temporary Metered TURN + STUN ICE server credentials from the backend
+ * (`/api/turn-credentials` first, then Supabase Edge Function `turn-credentials`),
+ * keeping credentials strictly in memory until 90s before expiry. Falls back to public
+ * STUN seamlessly if backend TURN secrets have not been configured yet.
+ */
+export async function fetchTournamentRtcConfig(forceRefresh = false): Promise<RTCConfiguration> {
+  const now = Date.now();
+  if (!forceRefresh && cachedRtcServers && cachedRtcServers.expiresAtMs - now > 90_000) {
+    return { iceServers: cachedRtcServers.iceServers, iceCandidatePoolSize: 4 };
+  }
+
+  if (!forceRefresh && inFlightRtcFetch) {
+    return inFlightRtcFetch;
+  }
+
+  const run = async (): Promise<RTCConfiguration> => {
+    try {
+      if (!isSupabaseConfigured) {
+        return TOURNAMENT_RTC_CONFIG;
+      }
+
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const accessToken = session?.access_token;
+      if (!accessToken) {
+        return TOURNAMENT_RTC_CONFIG;
+      }
+
+      // 1. Primary backend route (Express server.ts in preview/Node or Cloudflare Worker)
+      try {
+        const res = await fetch('/api/turn-credentials', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({}),
+        });
+        if (res.ok) {
+          const payload = (await res.json()) as {
+            iceServers?: unknown;
+            ttlSeconds?: number;
+          };
+          const servers = normalizeClientIceServers(payload?.iceServers);
+          if (servers.length > 0) {
+            const ttlMs = Math.max(60, Math.min(14_400, Number(payload?.ttlSeconds) || 3600)) * 1000;
+            cachedRtcServers = {
+              iceServers: [...DEFAULT_STUN_ICE_SERVERS, ...servers],
+              expiresAtMs: Date.now() + ttlMs,
+            };
+            return { iceServers: cachedRtcServers.iceServers, iceCandidatePoolSize: 4 };
+          }
+        }
+      } catch {
+        // Ignore network/proxy errors and try Edge Function fallback next
+      }
+
+      // 2. Fallback: Supabase Edge Function (`turn-credentials`)
+      try {
+        const { data, error } = await supabase.functions.invoke('turn-credentials', {
+          body: {},
+        });
+        if (!error && data && typeof data === 'object') {
+          const payload = data as { iceServers?: unknown; ttlSeconds?: number };
+          const servers = normalizeClientIceServers(payload.iceServers);
+          if (servers.length > 0) {
+            const ttlMs = Math.max(60, Math.min(14_400, Number(payload.ttlSeconds) || 3600)) * 1000;
+            cachedRtcServers = {
+              iceServers: [...DEFAULT_STUN_ICE_SERVERS, ...servers],
+              expiresAtMs: Date.now() + ttlMs,
+            };
+            return { iceServers: cachedRtcServers.iceServers, iceCandidatePoolSize: 4 };
+          }
+        }
+      } catch {
+        // Safe fallback to STUN below
+      }
+
+      return TOURNAMENT_RTC_CONFIG;
+    } finally {
+      inFlightRtcFetch = null;
+    }
+  };
+
+  inFlightRtcFetch = run();
+  return inFlightRtcFetch;
+}
 
 export interface LiveTabSwitchAlertPayload {
   userId: string;
@@ -154,9 +263,18 @@ export interface LiveCamHelloPayload {
   presetId: CompressionPresetId;
 }
 
+export interface RemoteCamPeer {
+  userId: string;
+  displayName: string;
+  avatarUrl?: string | null;
+  stream: MediaStream | null;
+  connected: boolean;
+}
+
 export interface LiveRtcSignalPayload {
   fromUserId: string;
   toUserId: string;
+  forSide?: 'offerer' | 'answerer';
   sdp?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
 }
@@ -415,41 +533,83 @@ export function drawCompositeFrame(input: CompositeFrameInput): void {
     if (screenReady && screenVideo) {
       drawContainVideo(ctx, screenVideo, x, y, w, h, useZoom);
     } else if (challenge) {
-      const barH = Math.max(20, Math.round(h * 0.14));
+      const barH = Math.max(18, Math.min(28, Math.round(h * 0.14)));
+      const footH = Math.max(18, Math.min(26, Math.round(h * 0.13)));
+      const innerY = y + barH + 4;
+      const innerH = Math.max(24, h - barH - footH - 8);
+
       ctx.fillStyle = '#7C3AED';
       ctx.fillRect(x, y, w, barH);
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = `700 ${Math.max(9, Math.round(barH * 0.52))}px system-ui, sans-serif`;
+      ctx.font = `700 ${Math.max(9, Math.round(barH * 0.5))}px system-ui, sans-serif`;
       ctx.textAlign = 'left';
       ctx.fillText(
         `R${challenge.round} Q${challenge.qIdx + 1}/${challenge.totalQ} · ${challenge.categoryEmoji} ${challenge.categoryTitle}`.slice(
           0,
-          28
+          36
         ),
         x + 8,
         y + barH * 0.68
       );
 
-      const footH = Math.max(20, Math.round(h * 0.13));
+      // Left media box + Right choices grid when box is wide enough
+      const hasChoices = Array.isArray(challenge.choices) && challenge.choices.length > 0;
+      const splitInner = hasChoices && w >= 220;
+      const imgBoxW = splitInner ? Math.round(w * 0.44) : w - 12;
+
       if (challengeImg && challengeImg.complete && challengeImg.naturalWidth > 0) {
         try {
-          ctx.drawImage(challengeImg, x + 6, y + barH + 4, w - 12, h - barH - footH - 8);
+          ctx.drawImage(challengeImg, x + 6, innerY, imgBoxW, innerH);
         } catch {
           // Safe CORS fallback
         }
       } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.06)';
+        drawRoundedRect(ctx, x + 6, innerY, imgBoxW, innerH, 6);
+        ctx.fill();
         ctx.fillStyle = 'rgba(255,255,255,0.88)';
-        ctx.font = `700 ${Math.max(11, Math.round(h * 0.08))}px system-ui, sans-serif`;
+        ctx.font = `700 ${Math.max(11, Math.round(innerH * 0.14))}px system-ui, sans-serif`;
         ctx.textAlign = 'center';
-        ctx.fillText(`${challenge.categoryEmoji} ${challenge.categoryTitle}`, x + w / 2, y + h / 2 - 4);
+        ctx.fillText(
+          `${challenge.categoryEmoji} ${challenge.categoryTitle}`.slice(0, 22),
+          x + 6 + imgBoxW / 2,
+          innerY + innerH / 2 + 4
+        );
       }
 
-      ctx.fillStyle = 'rgba(0,0,0,0.82)';
+      if (splitInner) {
+        const rightX = x + 6 + imgBoxW + 8;
+        const rightW = w - (6 + imgBoxW + 14);
+        const choices = challenge.choices.slice(0, 4);
+        const btnGap = 4;
+        const btnH = Math.max(14, Math.floor((innerH - btnGap * 3) / 4));
+        ctx.font = `700 ${Math.max(8, Math.min(11, Math.round(btnH * 0.48)))}px system-ui, sans-serif`;
+        ctx.textAlign = 'left';
+        choices.forEach((choice, idx) => {
+          const by = innerY + idx * (btnH + btnGap);
+          const isAns = challenge.feedback && choice === challenge.feedback.answer;
+          const isWrong =
+            challenge.feedback &&
+            challenge.feedback.choice === choice &&
+            !challenge.feedback.correct;
+          ctx.fillStyle = isAns
+            ? 'rgba(16,185,129,0.38)'
+            : isWrong
+              ? 'rgba(244,63,94,0.38)'
+              : 'rgba(255,255,255,0.10)';
+          drawRoundedRect(ctx, rightX, by, rightW, btnH, 6);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillText(String(choice).slice(0, 22), rightX + 6, by + btnH * 0.66);
+        });
+      }
+
+      ctx.fillStyle = 'rgba(0,0,0,0.85)';
       ctx.fillRect(x, y + h - footH, w, footH);
       ctx.fillStyle = '#FFFFFF';
-      ctx.font = `700 ${Math.max(9, Math.round(footH * 0.52))}px system-ui, sans-serif`;
+      ctx.font = `700 ${Math.max(9, Math.round(footH * 0.5))}px system-ui, sans-serif`;
       ctx.textAlign = 'left';
-      ctx.fillText(challenge.playerName.slice(0, 16), x + 8, y + h - footH * 0.3);
+      ctx.fillText(challenge.playerName.slice(0, 18), x + 8, y + h - footH * 0.3);
       ctx.fillStyle = '#F59E0B';
       ctx.textAlign = 'right';
       ctx.fillText(
@@ -458,13 +618,13 @@ export function drawCompositeFrame(input: CompositeFrameInput): void {
         y + h - footH * 0.3
       );
     } else {
-      ctx.fillStyle = 'rgba(255,255,255,0.45)';
-      ctx.font = `700 ${Math.max(10, Math.round(h * 0.075))}px system-ui, sans-serif`;
+      ctx.fillStyle = 'rgba(255,255,255,0.48)';
+      ctx.font = `700 ${Math.max(10, Math.round(h * 0.08))}px system-ui, sans-serif`;
       ctx.textAlign = 'center';
       ctx.fillText('CHALLENGE / SCREEN STAGE', x + w / 2, y + h / 2 - 4);
-      ctx.fillStyle = 'rgba(255,255,255,0.28)';
-      ctx.font = `500 ${Math.max(9, Math.round(h * 0.055))}px system-ui, sans-serif`;
-      ctx.fillText('Waiting for live round or screen share', x + w / 2, y + h / 2 + 12);
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';
+      ctx.font = `500 ${Math.max(9, Math.round(h * 0.058))}px system-ui, sans-serif`;
+      ctx.fillText('Share Challenge Screen or start round', x + w / 2, y + h / 2 + 12);
     }
     ctx.restore();
 
@@ -475,7 +635,7 @@ export function drawCompositeFrame(input: CompositeFrameInput): void {
   };
 
   if (wholeScreenMode) {
-    // Whole-screen primary stage with two compact face cam PiP boxes overlaid
+    // Whole-screen primary stage with two compact face cam PiP boxes overlaid in corners
     drawChallengeBox(pad, bodyTop, width - pad * 2, bodyH, zoom);
     const pipW = Math.round(isPortrait ? (width - pad * 3) / 2 : width * 0.24);
     const pipH = Math.round(isPortrait ? height * 0.17 : height * 0.24);
@@ -492,7 +652,7 @@ export function drawCompositeFrame(input: CompositeFrameInput): void {
       1
     );
   } else if (isPortrait) {
-    // Portrait 9:16 stacked layout: 2 side-by-side face cams on top + large Challenge Screen below
+    // Portrait 9:16 3-box layout: 2 side-by-side face cams on top + unobstructed Challenge Screen below
     const camRowH = Math.round(bodyH * 0.36);
     const camW = (width - pad * 3) / 2;
     drawFaceBox(slot1Video, slot1Label, pad, bodyTop, camW, camRowH, '#EC4899', zoom);
@@ -500,16 +660,13 @@ export function drawCompositeFrame(input: CompositeFrameInput): void {
     const chalTop = bodyTop + camRowH + pad;
     drawChallengeBox(pad, chalTop, width - pad * 2, height - chalTop - pad, 1);
   } else {
-    // Landscape 16:9 split cams + small bottom-center Challenge PiP
+    // Landscape 16:9 unobstructed 3-box layout: 2 side-by-side face cams on top + dedicated Challenge Screen below
+    const camRowH = Math.round(bodyH * 0.44);
     const camW = (width - pad * 3) / 2;
-    drawFaceBox(slot1Video, slot1Label, pad, bodyTop, camW, bodyH, '#EC4899', zoom);
-    drawFaceBox(slot2Video, slot2Label, pad * 2 + camW, bodyTop, camW, bodyH, '#7C3AED', zoom);
-
-    const pipW = Math.round(width * 0.32);
-    const pipH = Math.round(height * 0.36);
-    const pipX = Math.round((width - pipW) / 2);
-    const pipY = height - pipH - pad - 4;
-    drawChallengeBox(pipX, pipY, pipW, pipH, 1);
+    drawFaceBox(slot1Video, slot1Label, pad, bodyTop, camW, camRowH, '#EC4899', zoom);
+    drawFaceBox(slot2Video, slot2Label, pad * 2 + camW, bodyTop, camW, camRowH, '#7C3AED', zoom);
+    const chalTop = bodyTop + camRowH + pad;
+    drawChallengeBox(pad, chalTop, width - pad * 2, height - chalTop - pad, zoom);
   }
 
   // Top Header Bar

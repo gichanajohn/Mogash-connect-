@@ -34,7 +34,7 @@ import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { LogoMaskOverlay } from '../../components/games/LogoMaskOverlay';
-import { PlayerLiveCamControl } from '../../components/games/PlayerLiveCamControl';
+import { DualFaceStreamStrip } from '../../components/games/DualFaceStreamStrip';
 import { KnockoutBracketView } from '../../components/super/KnockoutBracketView';
 import { LiveSpectatorBar } from '../../components/super/LiveSpectatorBar';
 import { SuperVaultTab } from '../../components/super/SuperVaultTab';
@@ -42,6 +42,7 @@ import { TournamentScorecardPanel } from '../../components/super/TournamentScore
 import { AdminTournamentLive } from '../admin/TournamentLive';
 import { useAuth } from '../../hooks/useAuth';
 import { useTournamentLiveCam } from '../../hooks/useTournamentLiveCam';
+import { useTournamentPeerReceivers } from '../../hooks/useTournamentPeerReceivers';
 import {
   isFounderIdentity,
   refreshSuperProgressForUser,
@@ -583,6 +584,10 @@ export function SuperTournament() {
     displayName: myLiveDisplayName,
     avatarUrl: myPlayer?.avatar_url,
   });
+  const peerRx = useTournamentPeerReceivers({
+    tournamentId: activeId && room ? room.id : null,
+    userId: user?.id ?? null,
+  });
 
   // Start playing current synchronized round (exact same 20 questions on every device)
   const beginKnockoutRound = useCallback(async () => {
@@ -866,6 +871,40 @@ export function SuperTournament() {
       seed: `${room.round_seed}-r${room.current_round}-q${qIdx}-${currentQ.id}`,
     });
   }, [currentQ, qIdx, room, roundDeck, roundPool]);
+
+  const localChallengeSnapshot = useMemo<LiveChallengeSnapshot | null>(() => {
+    if (!room || !user || playingRoundNum === null || !currentQ) return null;
+    const catId = room.categories[Math.max(0, Math.min(5, playingRoundNum - 1))];
+    const meta = catId ? getCategoryMeta(catId) : null;
+    return {
+      playerId: user.id,
+      playerName: myLiveDisplayName,
+      categoryTitle: meta?.title ?? 'Challenge',
+      categoryEmoji: meta?.emoji ?? '🎮',
+      round: playingRoundNum,
+      qIdx,
+      totalQ: roundDeck.length,
+      timeLeft: qTimeLeft,
+      score: roundScore,
+      imageUrl: currentQ.imageUrl,
+      maskMode: currentQ.maskMode ?? meta?.defaultMask ?? 'none',
+      choices: currentQChoices,
+      feedback: qFeedback ?? null,
+      updatedAt: Date.now(),
+    };
+  }, [
+    currentQ,
+    currentQChoices,
+    myLiveDisplayName,
+    playingRoundNum,
+    qFeedback,
+    qIdx,
+    qTimeLeft,
+    room,
+    roundDeck.length,
+    roundScore,
+    user,
+  ]);
 
   // Broadcast live challenge screen snapshot to Admin Tournament Live Studio (throttled ~1s)
   const liveChallengeChannelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
@@ -1437,23 +1476,18 @@ export function SuperTournament() {
                   <span className="text-[#F59E0B] font-extrabold">{roundScore} pts</span>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {user && (
-                    <div className="flex-1 min-w-0">
-                      <PlayerLiveCamControl compact cam={liveCam} />
-                    </div>
-                  )}
-                  {canAccessStudio && (
-                    <button
-                      type="button"
-                      onClick={() => setLiveStudioOpen(true)}
-                      className="inline-flex min-h-[42px] shrink-0 items-center gap-1.5 rounded-2xl border border-[#EC4899]/40 bg-[#EC4899]/12 px-3 text-[11px] font-extrabold text-[#EC4899] cursor-pointer hover:bg-[#EC4899]/20"
-                    >
-                      <Video size={14} />
-                      <span>Studio</span>
-                    </button>
-                  )}
-                </div>
+                {user && (
+                  <DualFaceStreamStrip
+                    compact
+                    myUserId={user.id}
+                    myDisplayName={myLiveDisplayName}
+                    creatorId={room.creator_id}
+                    cam={liveCam}
+                    remotePeers={peerRx.remotePeers}
+                    onRefreshPeers={peerRx.refreshPeers}
+                    onOpenStudio={canAccessStudio ? () => setLiveStudioOpen(true) : undefined}
+                  />
+                )}
 
                 {(() => {
                   const activeMaskMode =
@@ -1944,41 +1978,18 @@ export function SuperTournament() {
                 </div>
               )}
 
-              {/* Live Studio & Video Recording — Visible to ALL Playing Participants & Hosts */}
-              {canAccessStudio && (
-                <button
-                  type="button"
-                  onClick={() => setLiveStudioOpen(true)}
-                  className="w-full flex items-center justify-between gap-2.5 rounded-2xl border border-[#EC4899]/40 bg-gradient-to-r from-[#1A0E24] via-[#151522] to-[#11192B] px-3.5 py-3 text-left text-white shadow-md hover:brightness-110 transition-all cursor-pointer"
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#EC4899]/20 border border-[#EC4899]/40">
-                      <Video size={17} className="text-[#EC4899]" />
-                    </span>
-                    <div className="min-w-0">
-                      <p className="text-xs font-extrabold truncate">
-                        Live Studio &amp; Video Recording
-                      </p>
-                      <p className="text-[10.5px] text-white/75 truncate">
-                        Player cams · Whole screen · Portrait/16:9 · Zoom · Record &amp; auto-delete
-                      </p>
-                    </div>
-                  </div>
-                  <span className="shrink-0 rounded-full bg-[#EC4899] px-2.5 py-1 text-[10px] font-extrabold uppercase tracking-wider">
-                    Open
-                  </span>
-                </button>
+              {/* Symmetrical 2-Face Live Stream (Creator + Opponent faces & voices) + Recording Studio */}
+              {user && (
+                <DualFaceStreamStrip
+                  myUserId={user.id}
+                  myDisplayName={myLiveDisplayName}
+                  creatorId={room.creator_id}
+                  cam={liveCam}
+                  remotePeers={peerRx.remotePeers}
+                  onRefreshPeers={peerRx.refreshPeers}
+                  onOpenStudio={canAccessStudio ? () => setLiveStudioOpen(true) : undefined}
+                />
               )}
-
-              {/* Optional Opt-In Live Face Cam & Mic (stays live through breaks & all rounds) */}
-              {user &&
-                myPlayer &&
-                (room.status === 'lobby' ||
-                  room.status === 'countdown' ||
-                  room.status === 'active' ||
-                  room.status === 'intermission') && (
-                  <PlayerLiveCamControl cam={liveCam} />
-                )}
 
               {/* Live Spectator Reactions, Chat & Live Banner */}
               {user && (
@@ -2611,10 +2622,19 @@ export function SuperTournament() {
               lockedTournamentId={room.id}
               lockedTournamentTitle={room.title}
               lockedTournamentCode={room.code}
+              creatorId={room.creator_id}
               canControlRound={canManageRoom}
               localPlayerStream={liveCam.camActive ? liveCam.stream : null}
               localPlayerId={user?.id ?? null}
               localPlayerName={myLiveDisplayName}
+              localPlayerCamActive={liveCam.camActive}
+              localPlayerMicActive={liveCam.micActive}
+              onStartPlayerCam={liveCam.startCamera}
+              onStopPlayerCam={liveCam.stopCamera}
+              onTogglePlayerMic={liveCam.toggleMic}
+              externalPeers={peerRx.remotePeers}
+              onRequestRefreshPeers={peerRx.refreshPeers}
+              localChallengeSnapshot={localChallengeSnapshot}
               onClose={() => setLiveStudioOpen(false)}
             />
           </div>

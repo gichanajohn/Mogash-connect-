@@ -56,6 +56,13 @@ Required **Supabase Edge Function Secrets**:
 - R2 account ID, access key, secret key, bucket name
 - `R2_PUBLIC_BASE_URL` or `R2_PUBLIC_URL` (must be your public `https://pub-xxxx.r2.dev` or custom domain — **never** the private `r2.cloudflarestorage.com` S3 endpoint)
 
+### 3. `supabase/functions/turn-credentials/index.ts`
+Generates temporary Metered TURN credentials for authenticated tournament live camera streams (fallback when `/api/turn-credentials` is not running on Express or Cloudflare Workers).
+Required **Supabase Edge Function Secrets**:
+- `METERED_DOMAIN` (e.g. `your-app.metered.live`)
+- `METERED_SECRET_KEY` (or `METERED_API_KEY`)
+- `TURN_CREDENTIAL_TTL_SEC` (optional, default `3600`)
+
 ## Static Datasets (`public/assets/aistudio/`)
 
 Used directly by games and optional admin seeding:

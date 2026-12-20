@@ -3,6 +3,7 @@ import { AnimatePresence } from 'motion/react';
 import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApprovalCelebration } from './components/ApprovalCelebration';
+import { InstagramCallOverlay } from './components/chat/InstagramCallOverlay';
 import { CreatePost } from './components/CreatePost';
 import { DailyRewardHost } from './components/DailyRewardModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -18,6 +19,7 @@ import {
   type CelebrationPayload,
 } from './hooks/useAssignments';
 import { AuthProvider, useAuth } from './hooks/useAuth';
+import { ChatCallProvider } from './hooks/useChatCall';
 import { useConversations } from './hooks/useConversations';
 import { useMediaStatus } from './hooks/useMediaStatus';
 import { useMusicStatus } from './hooks/useMusicStatus';
@@ -255,6 +257,7 @@ function AppRoutes() {
       <OfflineBanner />
       <InstallPrompt />
       {user && <BadgeSync />}
+      {user && <InstagramCallOverlay />}
       {user && <NotificationGateModal />}
       {user && <DailyRewardHost />}
       {user && <WelcomeTour />}
@@ -597,9 +600,11 @@ export default function App() {
       <ThemeProvider>
         <ToastProvider>
           <AuthProvider>
-            <BrowserRouter>
-              <AppRoutes />
-            </BrowserRouter>
+            <ChatCallProvider>
+              <BrowserRouter>
+                <AppRoutes />
+              </BrowserRouter>
+            </ChatCallProvider>
           </AuthProvider>
         </ToastProvider>
       </ThemeProvider>

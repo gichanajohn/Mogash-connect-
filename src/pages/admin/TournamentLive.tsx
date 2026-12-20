@@ -20,6 +20,8 @@ import {
   Trophy,
   Users,
   Video,
+  Volume2,
+  VolumeX,
   X,
   ZoomIn,
   ZoomOut,
@@ -27,6 +29,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LogoMaskOverlay } from '../../components/games/LogoMaskOverlay';
 import { useAuth } from '../../hooks/useAuth';
+import { useTournamentPeerReceivers } from '../../hooks/useTournamentPeerReceivers';
 import { useToast } from '../../hooks/useToast';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import {
@@ -35,15 +38,12 @@ import {
   formatBytesCompact,
   formatDuration,
   getCompressionPreset,
-  getTournamentLiveChannelName,
   getTournamentLiveScreenChannelName,
   pickSupportedRecorderMime,
-  TOURNAMENT_RTC_CONFIG,
   type CompressionPresetId,
-  type LiveCamHelloPayload,
   type LiveChallengeSnapshot,
-  type LiveRtcSignalPayload,
   type LiveTabSwitchAlertPayload,
+  type RemoteCamPeer,
   type StudioLayoutMode,
 } from '../../lib/tournamentLive';
 
@@ -65,14 +65,6 @@ interface RosterPlayer {
   total_points: number;
 }
 
-interface RemoteCamPeer {
-  userId: string;
-  displayName: string;
-  avatarUrl?: string | null;
-  stream: MediaStream | null;
-  connected: boolean;
-}
-
 type FocusTarget = 'slot1' | 'slot2' | 'screen';
 
 interface AdminTournamentLiveProps {
@@ -80,10 +72,19 @@ interface AdminTournamentLiveProps {
   lockedTournamentId?: string;
   lockedTournamentTitle?: string;
   lockedTournamentCode?: string;
+  creatorId?: string | null;
   canControlRound?: boolean;
   localPlayerStream?: MediaStream | null;
   localPlayerId?: string | null;
   localPlayerName?: string;
+  localPlayerCamActive?: boolean;
+  localPlayerMicActive?: boolean;
+  onStartPlayerCam?: () => Promise<void>;
+  onStopPlayerCam?: () => void;
+  onTogglePlayerMic?: () => Promise<void>;
+  externalPeers?: Record<string, RemoteCamPeer>;
+  onRequestRefreshPeers?: () => void;
+  localChallengeSnapshot?: LiveChallengeSnapshot | null;
   onClose?: () => void;
 }
 
@@ -91,10 +92,19 @@ export function AdminTournamentLive({
   lockedTournamentId,
   lockedTournamentTitle,
   lockedTournamentCode,
+  creatorId = null,
   canControlRound = true,
   localPlayerStream = null,
   localPlayerId = null,
   localPlayerName = 'You',
+  localPlayerCamActive = false,
+  localPlayerMicActive = false,
+  onStartPlayerCam,
+  onStopPlayerCam,
+  onTogglePlayerMic,
+  externalPeers,
+  onRequestRefreshPeers,
+  localChallengeSnapshot = null,
   onClose,
 }: AdminTournamentLiveProps = {}) {
   const { user } = useAuth();
@@ -110,7 +120,6 @@ export function AdminTournamentLive({
   const [zoom, setZoom] = useState(1);
   const [focusModal, setFocusModal] = useState<FocusTarget | null>(null);
 
-  const [peers, setPeers] = useState<Record<string, RemoteCamPeer>>({});
   const [slot1UserId, setSlot1UserId] = useState<string>('');
   const [slot2UserId, setSlot2UserId] = useState<string>('');
 
@@ -121,7 +130,9 @@ export function AdminTournamentLive({
   const [watchedPlayerId, setWatchedPlayerId] = useState<string>('');
   const [screenActive, setScreenActive] = useState(false);
   const [adminLocalCamOn, setAdminLocalCamOn] = useState(false);
+  const [adminLocalStreamState, setAdminLocalStreamState] = useState<MediaStream | null>(null);
   const [hostMicOn, setHostMicOn] = useState(false);
+  const [liveAudioEnabled, setLiveAudioEnabled] = useState(true);
   const [recordAudio, setRecordAudio] = useState(true);
   const [timerBusy, setTimerBusy] = useState(false);
 
@@ -141,6 +152,9 @@ export function AdminTournamentLive({
   const adminCamStreamRef = useRef<MediaStream | null>(null);
   const hostMicStreamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const audioDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const keepAliveOscRef = useRef<OscillatorNode | null>(null);
+  const connectedAudioTrackIdsRef = useRef<Set<string>>(new Set());
   const recCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -149,9 +163,6 @@ export function AdminTournamentLive({
   const recTimerRef = useRef<number | null>(null);
   const recStartedAtRef = useRef<number>(0);
 
-  const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
-  const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
-  const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const challengeImgRef = useRef<HTMLImageElement | null>(null);
   const challengeImgSrcRef = useRef<string>('');
 
@@ -161,8 +172,45 @@ export function AdminTournamentLive({
   const wholeScreenRef = useRef<boolean>(false);
   const layoutRef = useRef<StudioLayoutMode>('landscape');
   const zoomRef = useRef<number>(1);
-  const slot1LabelRef = useRef<string>('Player 1');
-  const slot2LabelRef = useRef<string>('Player 2');
+  const slot1LabelRef = useRef<string>('Creator');
+  const slot2LabelRef = useRef<string>('Opponent');
+
+  const internalPeerRx = useTournamentPeerReceivers({
+    tournamentId: !externalPeers && selectedId ? selectedId : null,
+    userId: user?.id ?? null,
+    enabled: !externalPeers,
+  });
+
+  const peers = useMemo<Record<string, RemoteCamPeer>>(() => {
+    const base: Record<string, RemoteCamPeer> = {
+      ...(externalPeers ?? internalPeerRx.remotePeers),
+    };
+    if (localPlayerId && localPlayerStream) {
+      base[localPlayerId] = {
+        userId: localPlayerId,
+        displayName: `${localPlayerName} (You)`,
+        stream: localPlayerStream,
+        connected: true,
+      };
+    }
+    if (adminLocalCamOn && adminLocalStreamState) {
+      base['__admin_local__'] = {
+        userId: '__admin_local__',
+        displayName: 'Host Cam (Local)',
+        stream: adminLocalStreamState,
+        connected: true,
+      };
+    }
+    return base;
+  }, [
+    adminLocalCamOn,
+    adminLocalStreamState,
+    externalPeers,
+    internalPeerRx.remotePeers,
+    localPlayerId,
+    localPlayerName,
+    localPlayerStream,
+  ]);
 
   useEffect(() => {
     if (lockedTournamentId) {
@@ -189,9 +237,15 @@ export function AdminTournamentLive({
     if (watchedPlayerId && playerSnapshots[watchedPlayerId]) {
       return playerSnapshots[watchedPlayerId];
     }
+    if (watchedPlayerId && localChallengeSnapshot && watchedPlayerId === localChallengeSnapshot.playerId) {
+      return localChallengeSnapshot;
+    }
+    if (localChallengeSnapshot) {
+      return localChallengeSnapshot;
+    }
     const list = Object.values(playerSnapshots).sort((a, b) => b.updatedAt - a.updatedAt);
     return list[0] ?? null;
-  }, [playerSnapshots, watchedPlayerId]);
+  }, [localChallengeSnapshot, playerSnapshots, watchedPlayerId]);
 
   const loadTournaments = useCallback(async () => {
     if (lockedTournamentId || !isSupabaseConfigured) {
@@ -330,12 +384,8 @@ export function AdminTournamentLive({
       adminCamStreamRef.current.getTracks().forEach((t) => t.stop());
       adminCamStreamRef.current = null;
     }
+    setAdminLocalStreamState(null);
     setAdminLocalCamOn(false);
-    setPeers((prev) => {
-      const next: Record<string, RemoteCamPeer> = { ...prev };
-      delete next['__admin_local__'];
-      return next;
-    });
   }, []);
 
   const stopRecordingInternal = useCallback(() => {
@@ -359,174 +409,12 @@ export function AdminTournamentLive({
     setIsRecording(false);
   }, []);
 
-  // Connect Studio to dedicated Camera Signaling & Challenge Screen channels
+  // Connect Studio to Challenge Screen & Anti-Cheat Monitoring Channel (WebRTC cams run via room-level receiver/bus)
   useEffect(() => {
     if (!selectedId || !user || !isSupabaseConfigured) return;
 
-    const cleanupPeers = () => {
-      pcsRef.current.forEach((pc) => {
-        try {
-          pc.close();
-        } catch {
-          // ignore
-        }
-      });
-      pcsRef.current.clear();
-      pendingIceRef.current.clear();
-      setPeers((prev) => {
-        const next: Record<string, RemoteCamPeer> = {};
-        if (prev['__admin_local__']) next['__admin_local__'] = prev['__admin_local__'];
-        if (localPlayerId && prev[localPlayerId]) next[localPlayerId] = prev[localPlayerId];
-        return next;
-      });
-      setSlot1UserId((prev) =>
-        prev === '__admin_local__' || (localPlayerId && prev === localPlayerId) ? prev : ''
-      );
-      setSlot2UserId((prev) =>
-        prev === '__admin_local__' || (localPlayerId && prev === localPlayerId) ? prev : ''
-      );
-      setPlayerSnapshots({});
-      setWatchedPlayerId('');
-    };
-
-    const channel = supabase.channel(getTournamentLiveChannelName(selectedId), {
-      config: { broadcast: { self: false } },
-    });
-    channelRef.current = channel;
-
-    const requestCamFrom = (targetId?: string) => {
-      void channel.send({
-        type: 'broadcast',
-        event: 'admin:request-cam',
-        payload: { adminUserId: user.id, ...(targetId ? { targetUserId: targetId } : {}) },
-      });
-    };
-
-    channel
-      .on('broadcast', { event: 'cam:hello' }, (msg) => {
-        const hello = msg.payload as LiveCamHelloPayload;
-        if (!hello?.userId) return;
-        setPeers((prev) => ({
-          ...prev,
-          [hello.userId]: {
-            userId: hello.userId,
-            displayName: hello.displayName || 'Player',
-            avatarUrl: hello.avatarUrl,
-            stream: prev[hello.userId]?.stream ?? null,
-            connected: prev[hello.userId]?.connected ?? false,
-          },
-        }));
-        requestCamFrom(hello.userId);
-      })
-      .on('broadcast', { event: 'cam:leave' }, (msg) => {
-        const leftId = String((msg.payload as { userId?: string })?.userId ?? '');
-        if (!leftId) return;
-        const pc = pcsRef.current.get(leftId);
-        if (pc) {
-          try {
-            pc.close();
-          } catch {
-            // ignore
-          }
-          pcsRef.current.delete(leftId);
-        }
-        pendingIceRef.current.delete(leftId);
-        setPeers((prev) => {
-          const next: Record<string, RemoteCamPeer> = { ...prev };
-          delete next[leftId];
-          return next;
-        });
-      })
-      .on('broadcast', { event: 'rtc:offer' }, async (msg) => {
-        const data = msg.payload as LiveRtcSignalPayload;
-        if (!data || data.toUserId !== user.id || !data.sdp) return;
-
-        const existing = pcsRef.current.get(data.fromUserId);
-        if (existing) {
-          try {
-            existing.close();
-          } catch {
-            // ignore
-          }
-        }
-        pendingIceRef.current.delete(data.fromUserId);
-
-        const pc = new RTCPeerConnection(TOURNAMENT_RTC_CONFIG);
-        pcsRef.current.set(data.fromUserId, pc);
-
-        pc.ontrack = (ev) => {
-          const remoteStream = ev.streams[0] ?? new MediaStream([ev.track]);
-          setPeers((prev) => ({
-            ...prev,
-            [data.fromUserId]: {
-              userId: data.fromUserId,
-              displayName: prev[data.fromUserId]?.displayName ?? 'Player',
-              avatarUrl: prev[data.fromUserId]?.avatarUrl,
-              stream: remoteStream,
-              connected: true,
-            },
-          }));
-        };
-
-        pc.onicecandidate = (e) => {
-          if (!e.candidate) return;
-          const payload: LiveRtcSignalPayload = {
-            fromUserId: user.id,
-            toUserId: data.fromUserId,
-            candidate: e.candidate.toJSON(),
-          };
-          void channel.send({ type: 'broadcast', event: 'rtc:ice', payload });
-        };
-
-        pc.onconnectionstatechange = () => {
-          const connected =
-            pc.connectionState === 'connected' || pc.iceConnectionState === 'connected';
-          setPeers((prev) => {
-            const cur = prev[data.fromUserId];
-            if (!cur) return prev;
-            return { ...prev, [data.fromUserId]: { ...cur, connected } };
-          });
-        };
-
-        try {
-          await pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
-          const queued = pendingIceRef.current.get(data.fromUserId) ?? [];
-          pendingIceRef.current.delete(data.fromUserId);
-          for (const c of queued) {
-            try {
-              await pc.addIceCandidate(new RTCIceCandidate(c));
-            } catch {
-              // ignore
-            }
-          }
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          const payload: LiveRtcSignalPayload = {
-            fromUserId: user.id,
-            toUserId: data.fromUserId,
-            sdp: pc.localDescription?.toJSON() ?? answer,
-          };
-          await channel.send({ type: 'broadcast', event: 'rtc:answer', payload });
-        } catch {
-          // ignore malformed offer
-        }
-      })
-      .on('broadcast', { event: 'rtc:ice' }, async (msg) => {
-        const data = msg.payload as LiveRtcSignalPayload;
-        if (!data || data.toUserId !== user.id || !data.candidate) return;
-        const pc = pcsRef.current.get(data.fromUserId);
-        if (!pc || !pc.remoteDescription) {
-          const list = pendingIceRef.current.get(data.fromUserId) ?? [];
-          list.push(data.candidate);
-          pendingIceRef.current.set(data.fromUserId, list);
-          return;
-        }
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
-        } catch {
-          // ignore late candidate
-        }
-      });
+    setPlayerSnapshots({});
+    setWatchedPlayerId('');
 
     const screenChannel = supabase
       .channel(getTournamentLiveScreenChannelName(selectedId), {
@@ -549,70 +437,116 @@ export function AdminTournamentLive({
       });
     void screenChannel.subscribe();
 
-    void channel.subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
-        requestCamFrom();
-      }
-    });
-
     return () => {
-      cleanupPeers();
-      void supabase.removeChannel(channel);
       void supabase.removeChannel(screenChannel);
-      channelRef.current = null;
     };
-  }, [selectedId, user]);
+  }, [selectedId, showToast, user]);
 
-  // Mirror the player's own active room camera directly inside Studio without needing loopback WebRTC
-  useEffect(() => {
-    if (!localPlayerId) return;
-    setPeers((prev) => {
-      if (localPlayerStream) {
-        return {
-          ...prev,
-          [localPlayerId]: {
-            userId: localPlayerId,
-            displayName: `${localPlayerName} (You)`,
-            stream: localPlayerStream,
-            connected: true,
-          },
-        };
-      }
-      const next: Record<string, RemoteCamPeer> = { ...prev };
-      delete next[localPlayerId];
-      return next;
+  // Prioritize Creator in Slot 1 and Opponent in Slot 2 automatically
+  const peerList = useMemo(() => {
+    const list = Object.values(peers);
+    return list.sort((a, b) => {
+      const aCreator = creatorId && a.userId === creatorId ? 0 : 1;
+      const bCreator = creatorId && b.userId === creatorId ? 0 : 1;
+      if (aCreator !== bCreator) return aCreator - bCreator;
+      return a.displayName.localeCompare(b.displayName);
     });
-  }, [localPlayerId, localPlayerName, localPlayerStream]);
+  }, [creatorId, peers]);
 
-  // Auto-assign first two live cameras to Slot 1 & Slot 2
-  const peerList = useMemo(() => Object.values(peers), [peers]);
   useEffect(() => {
     if (peerList.length === 0) return;
-    if (!slot1UserId || !peers[slot1UserId]) {
-      setSlot1UserId(peerList[0].userId);
+    const creatorPeer = creatorId ? peers[creatorId] : undefined;
+    const preferredSlot1 =
+      slot1UserId && peers[slot1UserId]
+        ? slot1UserId
+        : creatorPeer
+          ? creatorPeer.userId
+          : peerList[0].userId;
+
+    if (preferredSlot1 !== slot1UserId) {
+      setSlot1UserId(preferredSlot1);
     }
-    if ((!slot2UserId || !peers[slot2UserId]) && peerList.length >= 2) {
-      const second = peerList.find((p) => p.userId !== (slot1UserId || peerList[0].userId));
-      if (second) setSlot2UserId(second.userId);
+
+    if (!slot2UserId || !peers[slot2UserId] || slot2UserId === preferredSlot1) {
+      const second = peerList.find((p) => p.userId !== preferredSlot1);
+      if (second) {
+        setSlot2UserId(second.userId);
+      } else if (slot2UserId) {
+        setSlot2UserId('');
+      }
     }
-  }, [peerList, peers, slot1UserId, slot2UserId]);
+  }, [creatorId, peerList, peers, slot1UserId, slot2UserId]);
 
   const slot1Peer = slot1UserId ? peers[slot1UserId] ?? null : null;
   const slot2Peer = slot2UserId ? peers[slot2UserId] ?? null : null;
+  const isSelfPeer = useCallback(
+    (peerId: string) =>
+      peerId === '__admin_local__' || (Boolean(localPlayerId) && peerId === localPlayerId),
+    [localPlayerId]
+  );
+
+  const attachAudioStreamToMix = useCallback((sourceStream: MediaStream | null | undefined) => {
+    const ctxAudio = audioCtxRef.current;
+    const dest = audioDestRef.current;
+    if (!ctxAudio || !dest || !sourceStream) return;
+    const tracks = sourceStream.getAudioTracks().filter((t) => t.readyState === 'live');
+    for (const track of tracks) {
+      if (connectedAudioTrackIdsRef.current.has(track.id)) continue;
+      try {
+        const single = new MediaStream([track]);
+        const src = ctxAudio.createMediaStreamSource(single);
+        src.connect(dest);
+        connectedAudioTrackIdsRef.current.add(track.id);
+      } catch {
+        // Ignore invalid/ended track
+      }
+    }
+  }, []);
+
+  // Automatically route any newly activated player/host/screen audio tracks into an active recording
+  useEffect(() => {
+    if (!isRecording) return;
+    peerList.forEach((p) => attachAudioStreamToMix(p.stream));
+    attachAudioStreamToMix(localPlayerStream);
+    attachAudioStreamToMix(hostMicStreamRef.current);
+    attachAudioStreamToMix(screenStreamRef.current);
+  }, [
+    attachAudioStreamToMix,
+    hostMicOn,
+    isRecording,
+    localPlayerStream,
+    peerList,
+    screenActive,
+  ]);
+
+  const attachVideoElement = useCallback(
+    (el: HTMLVideoElement | null, stream: MediaStream | null, shouldMute: boolean) => {
+      if (!el) return;
+      if (el.srcObject !== stream) {
+        el.srcObject = stream;
+      }
+      el.muted = shouldMute;
+      if (!stream) return;
+      el.play().catch(() => {
+        // If browser autoplay policy blocks unmuted remote audio before interaction, play muted cleanly
+        if (!el.muted) {
+          el.muted = true;
+          void el.play().catch(() => {});
+        }
+      });
+    },
+    []
+  );
 
   useEffect(() => {
-    const el = slot1VideoRef.current;
-    if (!el) return;
-    el.srcObject = slot1Peer?.stream ?? null;
-    if (slot1Peer?.stream) void el.play().catch(() => {});
-  }, [slot1Peer?.stream, wholeScreenMode, layoutMode]);
+    const shouldMute = !slot1Peer || isSelfPeer(slot1Peer.userId) || !liveAudioEnabled;
+    attachVideoElement(slot1VideoRef.current, slot1Peer?.stream ?? null, shouldMute);
+  }, [attachVideoElement, isSelfPeer, liveAudioEnabled, slot1Peer, wholeScreenMode, layoutMode]);
 
   useEffect(() => {
-    const el = slot2VideoRef.current;
-    if (!el) return;
-    el.srcObject = slot2Peer?.stream ?? null;
-    if (slot2Peer?.stream) void el.play().catch(() => {});
-  }, [slot2Peer?.stream, wholeScreenMode, layoutMode]);
+    const shouldMute = !slot2Peer || isSelfPeer(slot2Peer.userId) || !liveAudioEnabled;
+    attachVideoElement(slot2VideoRef.current, slot2Peer?.stream ?? null, shouldMute);
+  }, [attachVideoElement, isSelfPeer, liveAudioEnabled, slot2Peer, wholeScreenMode, layoutMode]);
 
   useEffect(() => {
     const el = screenVideoRef.current;
@@ -624,11 +558,16 @@ export function AdminTournamentLive({
   useEffect(() => {
     if (!focusModal || !focusVideoRef.current) return;
     const el = focusVideoRef.current;
-    if (focusModal === 'slot1') el.srcObject = slot1Peer?.stream ?? null;
-    else if (focusModal === 'slot2') el.srcObject = slot2Peer?.stream ?? null;
-    else el.srcObject = screenActive ? screenStreamRef.current : null;
-    if (el.srcObject) void el.play().catch(() => {});
-  }, [focusModal, screenActive, slot1Peer?.stream, slot2Peer?.stream]);
+    if (focusModal === 'slot1') {
+      const shouldMute = !slot1Peer || isSelfPeer(slot1Peer.userId) || !liveAudioEnabled;
+      attachVideoElement(el, slot1Peer?.stream ?? null, shouldMute);
+    } else if (focusModal === 'slot2') {
+      const shouldMute = !slot2Peer || isSelfPeer(slot2Peer.userId) || !liveAudioEnabled;
+      attachVideoElement(el, slot2Peer?.stream ?? null, shouldMute);
+    } else {
+      attachVideoElement(el, screenActive ? screenStreamRef.current : null, true);
+    }
+  }, [attachVideoElement, focusModal, isSelfPeer, liveAudioEnabled, screenActive, slot1Peer, slot2Peer]);
 
   // Keep refs fresh for composite MediaRecorder loop
   useEffect(() => {
@@ -647,8 +586,8 @@ export function AdminTournamentLive({
     zoomRef.current = zoom;
   }, [zoom]);
   useEffect(() => {
-    slot1LabelRef.current = slot1Peer?.displayName ?? 'Player 1';
-    slot2LabelRef.current = slot2Peer?.displayName ?? 'Player 2';
+    slot1LabelRef.current = slot1Peer?.displayName ?? 'Creator Face';
+    slot2LabelRef.current = slot2Peer?.displayName ?? 'Opponent Face';
   }, [slot1Peer?.displayName, slot2Peer?.displayName]);
 
   useEffect(() => {
@@ -730,7 +669,15 @@ export function AdminTournamentLive({
     }
   };
 
-  const toggleAdminLocalCam = async () => {
+  const toggleStudioCam = async () => {
+    if (onStartPlayerCam && onStopPlayerCam) {
+      if (localPlayerCamActive) {
+        onStopPlayerCam();
+      } else {
+        await onStartPlayerCam();
+      }
+      return;
+    }
     if (adminLocalCamOn) {
       stopAdminLocalCam();
       return;
@@ -750,16 +697,8 @@ export function AdminTournamentLive({
         audio: false,
       });
       adminCamStreamRef.current = stream;
+      setAdminLocalStreamState(stream);
       setAdminLocalCamOn(true);
-      setPeers((prev) => ({
-        ...prev,
-        __admin_local__: {
-          userId: '__admin_local__',
-          displayName: 'Host Cam (Local)',
-          stream,
-          connected: true,
-        },
-      }));
     } catch {
       showToast('Could not access device camera.', 'error');
     }
@@ -781,7 +720,7 @@ export function AdminTournamentLive({
           height: { ideal: 540, max: 720 },
           frameRate: { ideal: preset.fps, max: 15 },
         },
-        audio: false,
+        audio: true,
       });
       stream.getVideoTracks()[0]?.addEventListener('ended', () => {
         stopScreenShare();
@@ -855,32 +794,36 @@ export function AdminTournamentLive({
     try {
       const stream = canvas.captureStream(preset.fps);
 
-      // Mix any active player WebRTC audio tracks + optional Host Mic into recording
+      // Build unified audio mix so player voices, Host Mic, and screen audio record reliably (including late mic toggles)
       if (recordAudio && typeof AudioContext !== 'undefined') {
-        const audioStreams: MediaStream[] = [];
-        if (slot1Peer?.stream && slot1Peer.stream.getAudioTracks().length > 0) {
-          audioStreams.push(slot1Peer.stream);
-        }
-        if (slot2Peer?.stream && slot2Peer.stream.getAudioTracks().length > 0) {
-          audioStreams.push(slot2Peer.stream);
-        }
-        if (hostMicStreamRef.current && hostMicStreamRef.current.getAudioTracks().length > 0) {
-          audioStreams.push(hostMicStreamRef.current);
-        }
-        if (audioStreams.length > 0) {
-          try {
-            const ctxAudio = new AudioContext();
-            audioCtxRef.current = ctxAudio;
-            const dest = ctxAudio.createMediaStreamDestination();
-            for (const s of audioStreams) {
-              const src = ctxAudio.createMediaStreamSource(s);
-              src.connect(dest);
-            }
-            const mixedTrack = dest.stream.getAudioTracks()[0];
-            if (mixedTrack) stream.addTrack(mixedTrack);
-          } catch {
-            // Fall back cleanly to video-only recording
+        try {
+          const ctxAudio = new AudioContext();
+          if (ctxAudio.state === 'suspended') {
+            void ctxAudio.resume().catch(() => {});
           }
+          audioCtxRef.current = ctxAudio;
+          const dest = ctxAudio.createMediaStreamDestination();
+          audioDestRef.current = dest;
+          connectedAudioTrackIdsRef.current.clear();
+
+          // Near-silent keepalive keeps AudioContext clock advancing even before someone speaks
+          const osc = ctxAudio.createOscillator();
+          const silentGain = ctxAudio.createGain();
+          silentGain.gain.value = 0.00001;
+          osc.connect(silentGain);
+          silentGain.connect(dest);
+          osc.start();
+          keepAliveOscRef.current = osc;
+
+          peerList.forEach((p) => attachAudioStreamToMix(p.stream));
+          attachAudioStreamToMix(localPlayerStream);
+          attachAudioStreamToMix(hostMicStreamRef.current);
+          attachAudioStreamToMix(screenStreamRef.current);
+
+          const mixedTrack = dest.stream.getAudioTracks()[0];
+          if (mixedTrack) stream.addTrack(mixedTrack);
+        } catch {
+          // Fall back cleanly to video-only recording
         }
       }
 
@@ -902,6 +845,16 @@ export function AdminTournamentLive({
       };
 
       recorder.onstop = () => {
+        if (keepAliveOscRef.current) {
+          try {
+            keepAliveOscRef.current.stop();
+          } catch {
+            // ignore
+          }
+          keepAliveOscRef.current = null;
+        }
+        audioDestRef.current = null;
+        connectedAudioTrackIdsRef.current.clear();
         if (audioCtxRef.current) {
           void audioCtxRef.current.close().catch(() => {});
           audioCtxRef.current = null;
@@ -962,14 +915,13 @@ export function AdminTournamentLive({
   };
 
   const handleRefreshPeers = () => {
-    if (!channelRef.current || !user) return;
-    void channelRef.current.send({
-      type: 'broadcast',
-      event: 'admin:request-cam',
-      payload: { adminUserId: user.id },
-    });
+    if (onRequestRefreshPeers) {
+      onRequestRefreshPeers();
+    } else {
+      internalPeerRx.refreshPeers();
+    }
     void loadRoster();
-    showToast('Pinged live players & refreshed monitor.', 'info');
+    showToast('Pinged Creator & Opponent streams.', 'info');
   };
 
   const adjustZoom = (delta: number) => {
@@ -1248,13 +1200,28 @@ export function AdminTournamentLive({
               {layoutMode === 'portrait' ? '9:16' : '16:9'} · {preset.shortLabel}
             </span>
           </span>
-          <button
-            type="button"
-            onClick={handleRefreshPeers}
-            className="text-[10px] font-bold text-white/75 hover:text-white cursor-pointer"
-          >
-            Ping Players
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setLiveAudioEnabled((v) => !v)}
+              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold cursor-pointer ${
+                liveAudioEnabled
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-white/10 text-white/60'
+              }`}
+              aria-label={liveAudioEnabled ? 'Mute remote voices' : 'Hear remote voices'}
+            >
+              {liveAudioEnabled ? <Volume2 size={11} /> : <VolumeX size={11} />}
+              <span>{liveAudioEnabled ? 'Voice On' : 'Muted'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRefreshPeers}
+              className="text-[10px] font-bold text-white/75 hover:text-white cursor-pointer"
+            >
+              Ping Players
+            </button>
+          </div>
         </div>
 
         {/* Whole-Screen Stage Mode OR Portrait/Landscape Split Mode */}
@@ -1279,7 +1246,13 @@ export function AdminTournamentLive({
               {/* Floating Player 1 & 2 Face Cam Overlays */}
               <div className="absolute bottom-2 left-2 right-2 z-10 grid grid-cols-2 gap-2 pointer-events-none">
                 <div className="relative aspect-[4/3] max-h-24 overflow-hidden rounded-xl border border-white/30 bg-[#151522]/90 shadow-lg pointer-events-auto">
-                  <video ref={slot1VideoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
+                  <video
+                    ref={slot1VideoRef}
+                    autoPlay
+                    playsInline
+                    muted={!slot1Peer || isSelfPeer(slot1Peer.userId) || !liveAudioEnabled}
+                    className="h-full w-full object-cover"
+                  />
                   {!slot1Peer?.stream && (
                     <div className="absolute inset-0 flex items-center justify-center text-[9.5px] font-bold text-white/55">
                       P1 Off
@@ -1290,7 +1263,13 @@ export function AdminTournamentLive({
                   </span>
                 </div>
                 <div className="relative aspect-[4/3] max-h-24 overflow-hidden rounded-xl border border-white/30 bg-[#151522]/90 shadow-lg pointer-events-auto">
-                  <video ref={slot2VideoRef} autoPlay playsInline muted className="h-full w-full object-cover" />
+                  <video
+                    ref={slot2VideoRef}
+                    autoPlay
+                    playsInline
+                    muted={!slot2Peer || isSelfPeer(slot2Peer.userId) || !liveAudioEnabled}
+                    className="h-full w-full object-cover"
+                  />
                   {!slot2Peer?.stream && (
                     <div className="absolute inset-0 flex items-center justify-center text-[9.5px] font-bold text-white/55">
                       P2 Off
@@ -1312,21 +1291,21 @@ export function AdminTournamentLive({
                   ref={slot1VideoRef}
                   autoPlay
                   playsInline
-                  muted
+                  muted={!slot1Peer || isSelfPeer(slot1Peer.userId) || !liveAudioEnabled}
                   style={{ transform: `scale(${zoom})` }}
                   className="h-full w-full object-cover transition-transform duration-150"
                 />
                 {!slot1Peer?.stream && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center p-2 text-center">
                     <CameraOff size={20} className="text-white/35 mb-1" />
-                    <p className="text-[10.5px] font-bold text-white/70">Player 1 Face</p>
-                    <p className="text-[9.5px] text-white/40">Waiting for live cam</p>
+                    <p className="text-[10.5px] font-bold text-white/70">Creator Face</p>
+                    <p className="text-[9.5px] text-white/40">Tap Share My Face below</p>
                   </div>
                 )}
                 <button
                   type="button"
                   onClick={() => setFocusModal('slot1')}
-                  aria-label="Zoom Player 1 camera"
+                  aria-label="Zoom Creator camera"
                   className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white cursor-pointer"
                 >
                   <Maximize2 size={12} />
@@ -1337,7 +1316,7 @@ export function AdminTournamentLive({
                       slot1Peer?.connected ? 'bg-emerald-400' : 'bg-[#EC4899]'
                     }`}
                   />
-                  {slot1Peer?.displayName ?? 'Slot 1'}
+                  {slot1Peer?.displayName ?? 'Creator'}
                 </span>
               </div>
 
@@ -1346,21 +1325,21 @@ export function AdminTournamentLive({
                   ref={slot2VideoRef}
                   autoPlay
                   playsInline
-                  muted
+                  muted={!slot2Peer || isSelfPeer(slot2Peer.userId) || !liveAudioEnabled}
                   style={{ transform: `scale(${zoom})` }}
                   className="h-full w-full object-cover transition-transform duration-150"
                 />
                 {!slot2Peer?.stream && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center p-2 text-center">
                     <CameraOff size={20} className="text-white/35 mb-1" />
-                    <p className="text-[10.5px] font-bold text-white/70">Player 2 Face</p>
-                    <p className="text-[9.5px] text-white/40">Waiting for live cam</p>
+                    <p className="text-[10.5px] font-bold text-white/70">Opponent Face</p>
+                    <p className="text-[9.5px] text-white/40">Waiting for opponent cam</p>
                   </div>
                 )}
                 <button
                   type="button"
                   onClick={() => setFocusModal('slot2')}
-                  aria-label="Zoom Player 2 camera"
+                  aria-label="Zoom Opponent camera"
                   className="absolute right-1.5 top-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white cursor-pointer"
                 >
                   <Maximize2 size={12} />
@@ -1371,7 +1350,7 @@ export function AdminTournamentLive({
                       slot2Peer?.connected ? 'bg-emerald-400' : 'bg-[#7C3AED]'
                     }`}
                   />
-                  {slot2Peer?.displayName ?? 'Slot 2'}
+                  {slot2Peer?.displayName ?? 'Opponent'}
                 </span>
               </div>
             </div>
@@ -1452,7 +1431,7 @@ export function AdminTournamentLive({
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
-          onClick={() => void toggleScreenShare(true)}
+          onClick={() => void toggleScreenShare(false)}
           className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-2xl border px-3 text-xs font-bold cursor-pointer ${
             screenActive
               ? 'border-[#EC4899]/50 bg-[#EC4899]/15 text-[#EC4899]'
@@ -1460,36 +1439,62 @@ export function AdminTournamentLive({
           }`}
         >
           {screenActive ? <MonitorOff size={14} /> : <Monitor size={14} />}
-          <span>{screenActive ? 'Stop Whole Screen' : 'Stream Whole Screen'}</span>
+          <span>{screenActive ? 'Stop Challenge Screen' : 'Capture Challenge Screen'}</span>
         </button>
 
         <button
           type="button"
-          onClick={() => void toggleAdminLocalCam()}
+          onClick={() => void toggleStudioCam()}
           className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-2xl border px-3 text-xs font-bold cursor-pointer ${
-            adminLocalCamOn
+            (onStartPlayerCam ? localPlayerCamActive : adminLocalCamOn)
               ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-300'
               : 'border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F]'
           }`}
         >
-          {adminLocalCamOn ? <Camera size={14} /> : <CameraOff size={14} />}
-          <span>{adminLocalCamOn ? 'Stop Host Cam' : 'Use Host Cam'}</span>
+          {(onStartPlayerCam ? localPlayerCamActive : adminLocalCamOn) ? (
+            <Camera size={14} />
+          ) : (
+            <CameraOff size={14} />
+          )}
+          <span>
+            {(onStartPlayerCam ? localPlayerCamActive : adminLocalCamOn)
+              ? 'Stop My Face Cam'
+              : 'Share My Face Live'}
+          </span>
         </button>
       </div>
 
-      {/* Host Mic & Round Timer Controls */}
+      {/* Live Mic & Round Timer Controls */}
       <div className="grid grid-cols-3 gap-1.5">
         <button
           type="button"
-          onClick={() => void toggleHostMic()}
+          onClick={() => {
+            if (onTogglePlayerMic && localPlayerCamActive) {
+              void onTogglePlayerMic();
+            } else {
+              void toggleHostMic();
+            }
+          }}
           className={`flex min-h-[38px] items-center justify-center gap-1 rounded-xl border px-2 text-[10.5px] font-bold cursor-pointer ${
-            hostMicOn
+            (onTogglePlayerMic && localPlayerCamActive ? localPlayerMicActive : hostMicOn)
               ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
               : 'border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F]'
           }`}
         >
-          {hostMicOn ? <Mic size={12} /> : <MicOff size={12} />}
-          <span>{hostMicOn ? 'Mic ON' : 'Host Mic'}</span>
+          {(onTogglePlayerMic && localPlayerCamActive ? localPlayerMicActive : hostMicOn) ? (
+            <Mic size={12} />
+          ) : (
+            <MicOff size={12} />
+          )}
+          <span>
+            {onTogglePlayerMic && localPlayerCamActive
+              ? localPlayerMicActive
+                ? 'My Mic ON'
+                : 'My Mic Off'
+              : hostMicOn
+                ? 'Host Mic ON'
+                : 'Voice Mic'}
+          </span>
         </button>
 
         {canControlRound && (
@@ -1536,8 +1541,8 @@ export function AdminTournamentLive({
         >
           <Circle size={13} className="fill-white" />
           <span>
-            Record {layoutMode === 'portrait' ? 'Portrait 9:16' : 'Landscape 16:9'} ({preset.shortLabel}
-            {hostMicOn || recordAudio ? ' + Audio' : ''})
+            Record 2 Faces + Challenge ({layoutMode === 'portrait' ? '9:16' : '16:9'} ·{' '}
+            {preset.shortLabel})
           </span>
         </button>
       )}
@@ -1715,7 +1720,11 @@ export function AdminTournamentLive({
                 ref={focusVideoRef}
                 autoPlay
                 playsInline
-                muted
+                muted={
+                  focusModal === 'screen' ||
+                  !liveAudioEnabled ||
+                  (focusModal === 'slot1' ? !slot1Peer || isSelfPeer(slot1Peer.userId) : !slot2Peer || isSelfPeer(slot2Peer.userId))
+                }
                 style={{ transform: `scale(${zoom})` }}
                 className="max-h-full max-w-full object-contain transition-transform duration-150"
               />

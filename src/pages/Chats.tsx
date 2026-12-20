@@ -3,12 +3,14 @@ import {
   BellOff,
   Loader2,
   MessageSquarePlus,
+  Phone,
   Pin,
   PinOff,
   RefreshCw,
   Search,
   Trash2,
   Users,
+  Video,
 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import { useMemo, useRef, useState, type PointerEvent, type TouchEvent } from 'react';
@@ -21,8 +23,10 @@ import { NewChatSheet } from '../components/NewChatSheet';
 import { PushPermissionCard } from '../components/PushPermissionCard';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../hooks/useAuth';
+import { useChatCall, type CallPeerIdentity, type ChatCallMode } from '../hooks/useChatCall';
 import { useConversations } from '../hooks/useConversations';
 import { usePresence } from '../hooks/usePresence';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { formatInboxTime } from '../lib/timeUtils';
 import type { ConversationInboxItem } from '../lib/types';
 import { Classes } from './Classes';
@@ -57,6 +61,7 @@ function buildPreviewText(conv: ConversationInboxItem, myUserId?: string): strin
 export function Chats() {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { startCall } = useChatCall();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('tab') === 'classes' ? 'classes' : 'chats';
 
@@ -163,6 +168,51 @@ export function Chats() {
       rowPointerStartRef.current = null;
       setActionConv(conv);
     }
+  };
+
+  const handleQuickCallFromInbox = async (conv: ConversationInboxItem, mode: ChatCallMode) => {
+    setActionConv(null);
+    let participants: CallPeerIdentity[] = [];
+
+    if (!conv.is_group && conv.other_user_id) {
+      participants = [
+        {
+          userId: conv.other_user_id,
+          displayName: conv.other_display_name || conv.other_username || 'Friend',
+          avatarUrl: conv.other_avatar_url ?? null,
+        },
+      ];
+    } else if (isSupabaseConfigured) {
+      const { data: memberRows } = await supabase
+        .from('conversation_members')
+        .select('user_id')
+        .eq('conversation_id', conv.conversation_id);
+      const ids = (memberRows ?? []).map((m) => String(m.user_id));
+      if (ids.length > 0) {
+        const { data: profilesData } = await supabase
+          .from('profiles')
+          .select('id, username, display_name, avatar_url')
+          .in('id', ids);
+        participants = ((profilesData ?? []) as Array<Record<string, unknown>>).map((p) => ({
+          userId: String(p.id),
+          displayName: String(p.display_name || p.username || 'Friend'),
+          avatarUrl: p.avatar_url ? String(p.avatar_url) : null,
+        }));
+      }
+    }
+
+    const displayName = conv.is_group
+      ? conv.title || 'Group Chat'
+      : conv.other_display_name || conv.other_username || 'Friend';
+
+    navigate(`/chats/${conv.conversation_id}`);
+    void startCall({
+      conversationId: conv.conversation_id,
+      mode,
+      isGroup: conv.is_group,
+      title: displayName,
+      participants,
+    });
   };
 
   return (
@@ -437,6 +487,24 @@ export function Chats() {
                 ? actionConv.title || 'Group Chat'
                 : actionConv.other_display_name || actionConv.other_username}
             </p>
+
+            <button
+              type="button"
+              onClick={() => void handleQuickCallFromInbox(actionConv, 'audio')}
+              className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl px-4 text-sm font-semibold hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+            >
+              <Phone size={17} className="text-emerald-500" />
+              <span>Audio call</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleQuickCallFromInbox(actionConv, 'video')}
+              className="flex min-h-[48px] w-full items-center gap-3 rounded-2xl px-4 text-sm font-semibold hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+            >
+              <Video size={17} className="text-[#EC4899]" />
+              <span>Video call</span>
+            </button>
 
             <button
               type="button"

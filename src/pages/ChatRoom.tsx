@@ -15,6 +15,7 @@ import {
   Sparkles,
   User as UserIcon,
   Users,
+  Video,
   X,
 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
@@ -43,6 +44,7 @@ import { GroupInfoSheet } from '../components/GroupInfoSheet';
 import { MobileShell } from '../components/MobileShell';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../hooks/useAuth';
+import { useChatCall, type ChatCallMode } from '../hooks/useChatCall';
 import { notifyInboxRefresh } from '../hooks/useConversations';
 import { useMessages } from '../hooks/useMessages';
 import { usePresence } from '../hooks/usePresence';
@@ -87,6 +89,7 @@ export function ChatRoom() {
   const navigate = useNavigate();
   const { user, isOwner } = useAuth();
   const { showToast } = useToast();
+  const { activeCall, startCall, setMinimized } = useChatCall();
   const mySuperProgress = useSuperProgress(user?.id, {
     isFounder: isFounderIdentity({ email: user?.email, isOwner }),
   });
@@ -714,6 +717,43 @@ export function ChatRoom() {
     ? (reactionsByMsg[actionTargetMsg.id] ?? []).find((r) => r.user_id === user.id)?.emoji ?? null
     : null;
 
+  const handleStartCall = useCallback(
+    (mode: ChatCallMode) => {
+      if (!conversationId || !user) return;
+      const participants = members.map((m) => ({
+        userId: m.user_id,
+        displayName: m.display_name || m.username || 'Friend',
+        avatarUrl: m.avatar_url ?? null,
+      }));
+      if (
+        datingMatch?.other_id &&
+        !participants.some((p) => p.userId === datingMatch.other_id)
+      ) {
+        participants.push({
+          userId: datingMatch.other_id,
+          displayName: datingMatch.display_name,
+          avatarUrl: datingMatch.photo || datingMatch.avatar_url || null,
+        });
+      }
+      void startCall({
+        conversationId,
+        mode,
+        isGroup,
+        title,
+        participants,
+      });
+    },
+    [conversationId, datingMatch, isGroup, members, startCall, title, user]
+  );
+
+  const hasCallableParticipant = useMemo(() => {
+    if (!user) return false;
+    if (members.some((m) => m.user_id !== user.id)) return true;
+    return Boolean(datingMatch?.other_id && datingMatch.other_id !== user.id);
+  }, [datingMatch?.other_id, members, user]);
+
+  const inThisConversationCall = Boolean(activeCall && activeCall.conversationId === conversationId);
+
   return (
     <MobileShell>
       <div className="flex h-dvh sm:h-[calc(100dvh-2rem)] flex-col overflow-hidden">
@@ -794,16 +834,49 @@ export function ChatRoom() {
             </button>
           </div>
 
-          {datingMatch && (
-            <div className="relative shrink-0">
+          <div className="flex shrink-0 items-center gap-0.5">
+            {inThisConversationCall ? (
               <button
                 type="button"
-                onClick={() => setDatingMenuOpen((p) => !p)}
-                aria-label="Dating chat options"
-                className="flex h-11 w-11 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                onClick={() => setMinimized(false)}
+                className="mr-1 flex min-h-[36px] items-center gap-1.5 rounded-full bg-emerald-500 px-3 text-xs font-bold text-white shadow-sm hover:bg-emerald-600 cursor-pointer"
               >
-                <MoreVertical size={20} />
+                <Phone size={13} />
+                <span>In call</span>
               </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  disabled={metaLoading || !hasCallableParticipant}
+                  onClick={() => handleStartCall('audio')}
+                  aria-label="Start audio call"
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-[#111118] dark:text-white hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                >
+                  <Phone size={20} />
+                </button>
+                <button
+                  type="button"
+                  disabled={metaLoading || !hasCallableParticipant}
+                  onClick={() => handleStartCall('video')}
+                  aria-label="Start video call"
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-[#111118] dark:text-white hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                >
+                  <Video size={21} />
+                </button>
+              </>
+            )}
+
+            {datingMatch && (
+              <div className="relative shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDatingMenuOpen((p) => !p)}
+                  aria-label="Dating chat options"
+                  className="flex h-11 w-11 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <MoreVertical size={20} />
+                </button>
 
               {datingMenuOpen && (
                 <>
@@ -879,8 +952,9 @@ export function ChatRoom() {
                   </div>
                 </>
               )}
-            </div>
-          )}
+              </div>
+            )}
+          </div>
         </header>
 
         {/* Pinned Dating Safety Banner */}

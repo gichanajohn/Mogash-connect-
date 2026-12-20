@@ -1,4 +1,14 @@
-import { AlertCircle, Check, CheckCheck, Loader2, Reply, RotateCcw } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  CheckCheck,
+  Loader2,
+  Phone,
+  PhoneMissed,
+  Reply,
+  RotateCcw,
+  Video,
+} from 'lucide-react';
 import { motion } from 'motion/react';
 import { useMemo, useRef, useState, type PointerEvent } from 'react';
 import { formatMessageTime } from '../lib/timeUtils';
@@ -134,6 +144,53 @@ export function ChatBubble({
     !message.audio_url &&
     !replyTarget;
 
+  const callLogMeta = useMemo(() => {
+    if (
+      !message.body ||
+      imageUrl ||
+      message.audio_url ||
+      message.post_id ||
+      message.story_id ||
+      replyTarget
+    ) {
+      return null;
+    }
+    const text = message.body.trim();
+    if (text.startsWith('📹 Video call')) {
+      return {
+        kind: 'video' as const,
+        missed: false,
+        title: 'Video call',
+        subtitle: text.includes('·') ? text.split('·')[1]?.trim() ?? '' : 'Ended',
+      };
+    }
+    if (text === '📹 Missed video call') {
+      return {
+        kind: 'video' as const,
+        missed: true,
+        title: 'Missed video call',
+        subtitle: 'Tap video button above to call back',
+      };
+    }
+    if (text.startsWith('📞 Audio call')) {
+      return {
+        kind: 'audio' as const,
+        missed: false,
+        title: 'Audio call',
+        subtitle: text.includes('·') ? text.split('·')[1]?.trim() ?? '' : 'Ended',
+      };
+    }
+    if (text === '📞 Missed audio call') {
+      return {
+        kind: 'audio' as const,
+        missed: true,
+        title: 'Missed audio call',
+        subtitle: 'Tap phone button above to call back',
+      };
+    }
+    return null;
+  }, [imageUrl, message.audio_url, message.body, message.post_id, message.story_id, replyTarget]);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6, scale: 0.98 }}
@@ -253,11 +310,47 @@ export function ChatBubble({
               />
             )}
 
-            {/* Text Body with Tappable Links, Mentions & Hashtags */}
-            {message.body && (
-              <p className="whitespace-pre-wrap break-words text-[14.5px] leading-snug">
-                <RichText text={message.body} allowLinks inverted={isMine} />
-              </p>
+            {/* Call Log Card OR Text Body */}
+            {callLogMeta ? (
+              <div className="flex items-center gap-2.5 pr-1">
+                <div
+                  className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                    callLogMeta.missed
+                      ? isMine
+                        ? 'bg-white/20 text-white'
+                        : 'bg-rose-500/15 text-rose-500'
+                      : isMine
+                        ? 'bg-white/20 text-white'
+                        : 'bg-[#EC4899]/15 text-[#EC4899]'
+                  }`}
+                >
+                  {callLogMeta.missed ? (
+                    <PhoneMissed size={16} />
+                  ) : callLogMeta.kind === 'video' ? (
+                    <Video size={16} />
+                  ) : (
+                    <Phone size={16} />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[13.5px] font-bold leading-tight">{callLogMeta.title}</p>
+                  {callLogMeta.subtitle && (
+                    <p
+                      className={`text-[11px] tabular-nums ${
+                        isMine ? 'text-white/80' : 'text-[#76768C] dark:text-[#9898B0]'
+                      }`}
+                    >
+                      {callLogMeta.subtitle}
+                    </p>
+                  )}
+                </div>
+              </div>
+            ) : (
+              message.body && (
+                <p className="whitespace-pre-wrap break-words text-[14.5px] leading-snug">
+                  <RichText text={message.body} allowLinks inverted={isMine} />
+                </p>
+              )
             )}
           </div>
 

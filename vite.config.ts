@@ -33,10 +33,13 @@ export default defineConfig(() => {
       alias: {
         '@': path.resolve(__dirname, '.'),
       },
+      dedupe: ['react', 'react-dom', 'react-router-dom'],
     },
     optimizeDeps: {
       include: [
         'react',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
         'react-dom',
         'react-dom/client',
         'react-router-dom',
@@ -45,6 +48,7 @@ export default defineConfig(() => {
         'lucide-react',
         'canvas-confetti',
         'qrcode',
+        'jspdf',
       ],
     },
     server: {
