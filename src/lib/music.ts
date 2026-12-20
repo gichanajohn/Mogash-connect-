@@ -180,6 +180,12 @@ function cacheTracks(tracks: SoundstripeTrack[]) {
   }
 }
 
+export function warmTrackCache(track: SoundstripeTrack | null | undefined) {
+  if (track?.id) {
+    cacheTracks([track]);
+  }
+}
+
 export function getCachedTrack(songId: string): SoundstripeTrack | null {
   const entry = previewCache.get(songId);
   if (!entry) return null;
@@ -827,6 +833,11 @@ export function stripEmbeddedAudioTag(caption?: string | null): string {
     .trim();
 }
 
+function stripOnlyAudioTags(caption?: string | null): string {
+  if (!caption) return '';
+  return caption.replace(/\s*\[audio:[^\]]*\]/g, '').trim();
+}
+
 export function parseEmbeddedAudioAttachment(
   contentId: string,
   caption?: string | null
@@ -838,7 +849,14 @@ export function parseEmbeddedAudioAttachment(
   const title = (parts[0] || '').trim();
   const artist = (parts[1] || '').trim();
   const songRef = (parts[2] || '').trim();
-  if (!title || !songRef || (!songRef.startsWith('itunes:') && !songRef.startsWith('deezer:'))) return null;
+  if (
+    !title ||
+    !songRef ||
+    /^https?:\/\//i.test(songRef) ||
+    songRef.startsWith('/')
+  ) {
+    return null;
+  }
 
   const startSec = Math.max(0, Number(parts[3] ?? 0) || 0);
   const clipSec = Math.max(1, Number(parts[4] ?? 30) || 30);
@@ -862,7 +880,7 @@ export function parseEmbeddedAudioAttachment(
 }
 
 async function tryUpsertMusicTrackMetadata(selection: MusicSelectionDraft): Promise<void> {
-  if (!selection.track.id.startsWith('itunes:') && !selection.track.id.startsWith('deezer:')) return;
+  if (!selection.track.id) return;
   const { error } = await supabase.from('music_tracks').upsert(
     {
       song_id: selection.track.id,
@@ -889,7 +907,7 @@ async function saveEmbeddedTagFallback(
     .eq('id', id)
     .maybeSingle();
   if (fetchErr) throw fetchErr;
-  const cleanCaption = stripEmbeddedAudioTag((data as { caption?: string | null } | null)?.caption);
+  const cleanCaption = stripOnlyAudioTags((data as { caption?: string | null } | null)?.caption);
   const tag = buildEmbeddedAudioTag(selection);
   const nextCaption = cleanCaption ? `${cleanCaption} ${tag}` : tag;
   const { error: updateErr } = await supabase
@@ -903,7 +921,7 @@ async function clearEmbeddedTagIfPresent(table: 'posts' | 'stories', id: string)
   const { data } = await supabase.from(table).select('caption').eq('id', id).maybeSingle();
   const raw = (data as { caption?: string | null } | null)?.caption;
   if (!raw || !EMBEDDED_AUDIO_RE.test(raw)) return;
-  const cleaned = stripEmbeddedAudioTag(raw);
+  const cleaned = stripOnlyAudioTags(raw);
   await supabase
     .from(table)
     .update({ caption: cleaned || null })
@@ -911,6 +929,7 @@ async function clearEmbeddedTagIfPresent(table: 'posts' | 'stories', id: string)
 }
 
 export async function upsertPostMusic(postId: string, selection: MusicSelectionDraft): Promise<void> {
+  warmTrackCache(selection.track);
   if (!isSupabaseConfigured) throw new Error('Offline');
 
   try {
@@ -927,13 +946,16 @@ export async function upsertPostMusic(postId: string, selection: MusicSelectionD
       { onConflict: 'post_id' }
     );
     if (error) throw error;
-    await clearEmbeddedTagIfPresent('posts', postId);
-  } catch (err) {
-    if (selection.track.id.startsWith('itunes:') || selection.track.id.startsWith('deezer:')) {
+
+    // Only strip the embedded caption tag if the joined post_music row is actually readable
+    const verified = await fetchPostMusicBatch([postId]);
+    if (verified[postId]) {
+      await clearEmbeddedTagIfPresent('posts', postId);
+    } else {
       await saveEmbeddedTagFallback('posts', postId, selection);
-      return;
     }
-    throw err;
+  } catch {
+    await saveEmbeddedTagFallback('posts', postId, selection);
   }
 }
 
@@ -945,6 +967,7 @@ export async function deletePostMusic(postId: string): Promise<void> {
 }
 
 export async function upsertStoryMusic(storyId: string, selection: MusicSelectionDraft): Promise<void> {
+  warmTrackCache(selection.track);
   if (!isSupabaseConfigured) throw new Error('Offline');
 
   try {
@@ -961,13 +984,15 @@ export async function upsertStoryMusic(storyId: string, selection: MusicSelectio
       { onConflict: 'story_id' }
     );
     if (error) throw error;
-    await clearEmbeddedTagIfPresent('stories', storyId);
-  } catch (err) {
-    if (selection.track.id.startsWith('itunes:') || selection.track.id.startsWith('deezer:')) {
+
+    const verified = await fetchStoryMusicBatch([storyId]);
+    if (verified[storyId]) {
+      await clearEmbeddedTagIfPresent('stories', storyId);
+    } else {
       await saveEmbeddedTagFallback('stories', storyId, selection);
-      return;
     }
-    throw err;
+  } catch {
+    await saveEmbeddedTagFallback('stories', storyId, selection);
   }
 }
 

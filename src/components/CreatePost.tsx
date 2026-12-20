@@ -27,6 +27,7 @@ import { useMediaStatus } from '../hooks/useMediaStatus';
 import { useMusicStatus } from '../hooks/useMusicStatus';
 import { useToast } from '../hooks/useToast';
 import { pauseCurrentMusic, startAudioSegment, stopAllMusic, subscribeAudioPlayback } from '../lib/audioPreview';
+import { removeCachedByPrefix } from '../lib/cache';
 import {
   captureVideoThumbnail,
   createFallbackVideoPoster,
@@ -49,7 +50,13 @@ import {
   isFilterActive,
   type ActiveFilterState,
 } from '../lib/filters';
-import { resolveSongs, upsertPostMusic, type MusicSelectionDraft } from '../lib/music';
+import {
+  buildEmbeddedAudioTag,
+  resolveSongs,
+  upsertPostMusic,
+  warmTrackCache,
+  type MusicSelectionDraft,
+} from '../lib/music';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { PersonSummary } from '../lib/types';
 import { Avatar } from './Avatar';
@@ -636,7 +643,13 @@ export function CreatePost() {
 
           setUploadProgress(86);
           const reelFilterTag = reelItem.filter ? buildEmbeddedFilterTag(reelItem.filter) : '';
-          const finalReelCaption = [caption.trim(), reelFilterTag].filter(Boolean).join(' ') || null;
+          const reelAudioTag =
+            musicEnabled && musicSelection ? buildEmbeddedAudioTag(musicSelection) : '';
+          if (musicEnabled && musicSelection) {
+            warmTrackCache(musicSelection.track);
+          }
+          const finalReelCaption =
+            [caption.trim(), reelFilterTag, reelAudioTag].filter(Boolean).join(' ') || null;
           let postId = draftPostIdRef.current;
           if (!postId) {
             const { data: createdPost, error: postErr } = await supabase
@@ -679,26 +692,19 @@ export function CreatePost() {
             );
           }
 
-          // Music attached LAST — never blocks post publishing
           if (musicEnabled && musicSelection) {
             const draftMusic = musicSelection;
             try {
               await upsertPostMusic(insertedPost.id, draftMusic);
             } catch {
-              showToast('Posted without music', 'warning', {
-                actionLabel: 'Retry',
-                durationMs: 8000,
-                onAction: () => {
-                  upsertPostMusic(insertedPost.id, draftMusic)
-                    .then(() => showToast('Music attached! 🎵', 'success'))
-                    .catch(() => showToast('Could not attach music right now.', 'error'));
-                },
-              });
+              // Embedded [audio:...] tag in caption already preserves playback & metadata
             }
           }
         }
 
         try {
+          const reelAudioTag =
+            musicEnabled && musicSelection ? buildEmbeddedAudioTag(musicSelection) : '';
           const localReel = {
             id: `user-reel-${stamp}`,
             userId: user.id,
@@ -707,7 +713,11 @@ export function CreatePost() {
             avatarUrl: profile?.avatar_url || null,
             videoUrl: finalVideoUrl,
             caption:
-              [caption.trim() || 'My new reel on Theophilux Connect 🔥', reelItem.filter ? buildEmbeddedFilterTag(reelItem.filter) : '']
+              [
+                caption.trim() || 'My new reel on Theophilux Connect 🔥',
+                reelItem.filter ? buildEmbeddedFilterTag(reelItem.filter) : '',
+                reelAudioTag,
+              ]
                 .filter(Boolean)
                 .join(' '),
             audioTitle:
@@ -729,6 +739,8 @@ export function CreatePost() {
           localStorage.setItem('theophilux_user_reels', JSON.stringify([localReel, ...existing]));
         } catch {}
 
+        removeCachedByPrefix('feed_');
+        window.dispatchEvent(new CustomEvent('tc:feed-refresh'));
         setFailedIndices([]);
         setUploadProgress(100);
         showToast('Reel published! 🎬🔥', 'success');
@@ -881,7 +893,12 @@ export function CreatePost() {
         setUploadProgress(82);
         const firstVideoFilter = mediaItems.find((m) => m.kind === 'video' && m.filter)?.filter;
         const postFilterTag = firstVideoFilter ? buildEmbeddedFilterTag(firstVideoFilter) : '';
-        const finalCaption = [caption.trim(), postFilterTag].filter(Boolean).join(' ');
+        const postAudioTag =
+          musicEnabled && musicSelection ? buildEmbeddedAudioTag(musicSelection) : '';
+        if (musicEnabled && musicSelection) {
+          warmTrackCache(musicSelection.track);
+        }
+        const finalCaption = [caption.trim(), postFilterTag, postAudioTag].filter(Boolean).join(' ');
 
         let postId = draftPostIdRef.current;
         if (!postId) {
@@ -928,27 +945,23 @@ export function CreatePost() {
           );
         }
 
-        // Music attached LAST — never blocks post publishing
         if (musicEnabled && musicSelection) {
           const draftMusic = musicSelection;
           try {
             await upsertPostMusic(insertedPost.id, draftMusic);
           } catch {
-            showToast('Posted without music', 'warning', {
-              actionLabel: 'Retry',
-              durationMs: 8000,
-              onAction: () => {
-                upsertPostMusic(insertedPost.id, draftMusic)
-                  .then(() => showToast('Music attached! 🎵', 'success'))
-                  .catch(() => showToast('Could not attach music right now.', 'error'));
-              },
-            });
+            // Embedded [audio:...] tag in posts.caption already preserves song metadata & playback
           }
         }
       } else {
         const firstVideoFilter = mediaItems.find((m) => m.kind === 'video' && m.filter)?.filter;
         const postFilterTag = firstVideoFilter ? buildEmbeddedFilterTag(firstVideoFilter) : '';
-        const finalCaption = [caption.trim(), postFilterTag].filter(Boolean).join(' ');
+        const postAudioTag =
+          musicEnabled && musicSelection ? buildEmbeddedAudioTag(musicSelection) : '';
+        if (musicEnabled && musicSelection) {
+          warmTrackCache(musicSelection.track);
+        }
+        const finalCaption = [caption.trim(), postFilterTag, postAudioTag].filter(Boolean).join(' ');
         const localPost = {
           id: `local-post-${stamp}`,
           user_id: user.id,
@@ -964,6 +977,9 @@ export function CreatePost() {
             position: idx,
           })),
           caption: finalCaption || null,
+          audio_title: musicEnabled && musicSelection ? musicSelection.track.title : null,
+          audio_artist: musicEnabled && musicSelection ? musicSelection.track.artist : null,
+          audio_url: musicEnabled && musicSelection ? musicSelection.track.previewUrl : null,
           comments_off: commentsOff,
           hide_likes: hideLikes,
           created_at: new Date().toISOString(),
@@ -977,6 +993,8 @@ export function CreatePost() {
         localStorage.setItem('theophilux_user_posts', JSON.stringify([localPost, ...existing]));
       }
 
+      removeCachedByPrefix('feed_');
+      window.dispatchEvent(new CustomEvent('tc:feed-refresh'));
       draftPostIdRef.current = null;
       setUploadProgress(100);
       showToast(

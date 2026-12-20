@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
@@ -35,6 +35,7 @@ import { parseEmbeddedFilter } from '../lib/filters';
 import {
   parseEmbeddedAudioAttachment,
   resolveSongs,
+  searchGlobalMusicCatalog,
   stripEmbeddedAudioTag,
   type ContentMusicAttachment,
 } from '../lib/music';
@@ -90,10 +91,13 @@ export function PostCard({
     removePostMusicLocal: fallbackRemoveMusic,
   } = usePostMusicMap(musicAttachment === undefined ? [post.id] : []);
 
-  const embeddedMusic = parseEmbeddedAudioAttachment(post.id, post.caption);
-  const effectiveMusic =
-    (musicAttachment !== undefined ? musicAttachment : (fallbackMusicMap[post.id] ?? null)) ??
-    embeddedMusic;
+  const embeddedMusic = useMemo(
+    () => parseEmbeddedAudioAttachment(post.id, post.caption),
+    [post.id, post.caption]
+  );
+  const resolvedRemoteMusic =
+    musicAttachment !== undefined ? musicAttachment : (fallbackMusicMap[post.id] ?? null);
+  const effectiveMusic = resolvedRemoteMusic ?? embeddedMusic;
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -102,11 +106,19 @@ export function PostCard({
   const [taggedUsers, setTaggedUsers] = useState<PostTagUser[]>([]);
   const [tagsModalOpen, setTagsModalOpen] = useState(false);
 
-  // Legacy [audio:title|artist|url] fallback for posts without post_music or itunes tags
-  const audioMatch = post.caption?.match(/\[audio:(.*?)\|(.*?)\|(.*?)\]/);
-  const legacySongTitle = !effectiveMusic ? post.audio_title || (audioMatch ? audioMatch[1] : null) : null;
-  const legacySongArtist = !effectiveMusic ? post.audio_artist || (audioMatch ? audioMatch[2] : null) : null;
-  const legacySongUrl = !effectiveMusic ? post.audio_url || (audioMatch ? audioMatch[3] : null) : null;
+  // Legacy [audio:title|artist|url] fallback ONLY when 3rd field is an actual audio URL
+  const legacyAudioMatch = post.caption?.match(/\[audio:([^|\]]*)\|([^|\]]*)\|([^|\]]+)\]/);
+  const matchedLegacyUrl = legacyAudioMatch?.[3]?.trim() || '';
+  const hasValidLegacyTagUrl = /^https?:\/\//i.test(matchedLegacyUrl) || matchedLegacyUrl.startsWith('/');
+  const legacySongTitle = !effectiveMusic
+    ? post.audio_title || (hasValidLegacyTagUrl ? legacyAudioMatch?.[1] || null : null)
+    : null;
+  const legacySongArtist = !effectiveMusic
+    ? post.audio_artist || (hasValidLegacyTagUrl ? legacyAudioMatch?.[2] || null : null)
+    : null;
+  const legacySongUrl = !effectiveMusic
+    ? post.audio_url || (hasValidLegacyTagUrl ? matchedLegacyUrl : null)
+    : null;
   const displayCaption = stripEmbeddedAudioTag(post.caption) || null;
 
   const articleRef = useRef<HTMLElement | null>(null);
@@ -121,6 +133,9 @@ export function PostCard({
   const [unavailableAudio, setUnavailableAudio] = useState(false);
 
   const musicKey = `post-${post.id}`;
+  const musicKeyRef = useRef(musicKey);
+  musicKeyRef.current = musicKey;
+  const fallbackPreviewUrlRef = useRef<string | null>(null);
   const hasVideo = Boolean(
     post.is_reel ||
       post.media_type === 'video' ||
@@ -129,6 +144,7 @@ export function PostCard({
 
   useEffect(() => {
     setUnavailableAudio(false);
+    fallbackPreviewUrlRef.current = null;
   }, [effectiveMusic?.song_id]);
 
   useEffect(() => {
@@ -140,16 +156,45 @@ export function PostCard({
     };
   }, []);
 
+  // Only stop audio when this PostCard actually unmounts (never on re-renders)
+  useEffect(() => {
+    return () => {
+      if (getAudioPlaybackState().activeKey === musicKeyRef.current) {
+        stopAllMusic();
+      }
+    };
+  }, []);
+
   // Silently pre-warm previewUrl in memory (NO autoplay) so tapping Play fires synchronously inside the user gesture
   useEffect(() => {
     if (!effectiveMusic?.song_id || hasVideo || dataSaver) return;
-    resolveSongs([effectiveMusic.song_id], false).catch(() => {});
-  }, [dataSaver, effectiveMusic?.song_id, hasVideo]);
+    let cancelled = false;
+    const query = `${effectiveMusic.title} ${effectiveMusic.artist_name}`.trim();
+    resolveSongs([effectiveMusic.song_id], false)
+      .then(async ({ tracksById }) => {
+        if (cancelled) return;
+        const resolved = tracksById[effectiveMusic.song_id]?.previewUrl;
+        if (resolved) {
+          fallbackPreviewUrlRef.current = resolved;
+          return;
+        }
+        if (query) {
+          const matches = await searchGlobalMusicCatalog({ q: query, region: 'kenya', limit: 3 });
+          if (!cancelled) {
+            fallbackPreviewUrlRef.current = matches.find((t) => Boolean(t.previewUrl))?.previewUrl ?? null;
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [dataSaver, effectiveMusic?.artist_name, effectiveMusic?.song_id, effectiveMusic?.title, hasVideo]);
 
-  // Stop manually started song automatically only when genuinely scrolled offscreen
+  // Stop manually started song automatically only after the post enters view and then genuinely scrolls offscreen
+  const hasAttachedMusic = Boolean(effectiveMusic || legacySongUrl);
   useEffect(() => {
     const el = mediaContainerRef.current ?? articleRef.current;
-    const hasAttachedMusic = Boolean(effectiveMusic || legacySongUrl);
     if (!el || !hasAttachedMusic) return;
 
     const observer = new IntersectionObserver(
@@ -161,7 +206,7 @@ export function PostCard({
 
         if (reached) {
           isImageVisibleRef.current = true;
-        } else if (passed) {
+        } else if (passed && isImageVisibleRef.current) {
           isImageVisibleRef.current = false;
           userPausedHereRef.current = false;
           if (getAudioPlaybackState().activeKey === musicKey) {
@@ -176,11 +221,8 @@ export function PostCard({
     return () => {
       isImageVisibleRef.current = false;
       observer.disconnect();
-      if (getAudioPlaybackState().activeKey === musicKey) {
-        stopAllMusic();
-      }
     };
-  }, [effectiveMusic, legacySongUrl, musicKey]);
+  }, [hasAttachedMusic, musicKey]);
 
   const isMine = user?.id === post.user_id;
 
@@ -229,7 +271,7 @@ export function PostCard({
       const fallbackQuery = `${effectiveMusic.title} ${effectiveMusic.artist_name}`.trim();
       const ok = await startAudioSegment({
         key: musicKey,
-        previewUrl: null,
+        previewUrl: post.audio_url ?? fallbackPreviewUrlRef.current ?? null,
         songId: effectiveMusic.song_id,
         fallbackQuery: fallbackQuery || undefined,
         startSec: effectiveMusic.start_sec,
@@ -247,10 +289,10 @@ export function PostCard({
         },
       });
       if (!ok && explicitUserUnmute && getAudioPlaybackState().blockedKey === musicKey) {
-        showToast('Tap the speaker icon on the image to allow sound.', 'info');
+        showToast('Tap Play song on the image to allow sound.', 'info');
       }
     },
-    [effectiveMusic, hasVideo, musicKey, showToast, unavailableAudio]
+    [effectiveMusic, hasVideo, musicKey, post.audio_url, showToast, unavailableAudio]
   );
 
   const handleChipTogglePlay = async () => {

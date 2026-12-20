@@ -31,6 +31,10 @@ interface LiveBeautySheetProps {
 const LIVE_FILTER_CHOICES = PHOTO_FILTER_PRESETS.filter((p) =>
   [
     'normal',
+    'hd-8k',
+    'cinema-8k',
+    'crystal-hdr',
+    'studio-4k',
     'clarendon',
     'paris',
     'juno',
@@ -50,11 +54,12 @@ const LIVE_FILTER_CHOICES = PHOTO_FILTER_PRESETS.filter((p) =>
 type TabId = 'looks' | 'retouch' | 'filters';
 
 const SLIDERS: Array<{
-  key: 'smooth' | 'glow' | 'brighten' | 'warmth' | 'contour' | 'rosy';
+  key: 'clarity' | 'smooth' | 'glow' | 'brighten' | 'warmth' | 'contour' | 'rosy';
   label: string;
   min: number;
   max: number;
 }> = [
+  { key: 'clarity', label: '8K HD Crispness', min: 0, max: 100 },
   { key: 'smooth', label: 'Smooth', min: 0, max: 100 },
   { key: 'glow', label: 'Glow', min: 0, max: 100 },
   { key: 'brighten', label: 'Brighten', min: 0, max: 100 },
@@ -296,7 +301,7 @@ export function LiveBeautySheet({
             {tab === 'retouch' && (
               <div className="space-y-3 max-h-[240px] overflow-y-auto no-scrollbar pr-1">
                 {SLIDERS.map((s) => {
-                  const val = beauty[s.key];
+                  const val = beauty[s.key] ?? 0;
                   return (
                     <label key={s.key} className="block space-y-1">
                       <div className="flex items-center justify-between text-[11px] font-semibold">

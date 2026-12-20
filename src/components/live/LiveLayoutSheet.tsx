@@ -62,6 +62,31 @@ function LayoutDiagram({ id, active }: { id: LiveStageLayout; active: boolean })
       </div>
     );
   }
+  if (id === 'guest-box-4') {
+    return (
+      <div className="grid h-12 w-8 grid-cols-2 grid-rows-2 gap-0.5 rounded-md overflow-hidden">
+        <div className={hostCls} />
+        <div className={guestCls} />
+        <div className={guestCls} />
+        <div className={guestCls} />
+      </div>
+    );
+  }
+  if (id === 'guest-box-8') {
+    return (
+      <div className="grid h-12 w-8 grid-cols-3 grid-rows-3 gap-0.5 rounded-md overflow-hidden">
+        <div className={hostCls} />
+        <div className={guestCls} />
+        <div className={guestCls} />
+        <div className={guestCls} />
+        <div className={guestCls} />
+        <div className={guestCls} />
+        <div className={guestCls} />
+        <div className={guestCls} />
+        <div className={guestCls} />
+      </div>
+    );
+  }
   // spotlight
   return (
     <div className="flex h-12 w-8 flex-col gap-0.5 rounded-md overflow-hidden">
@@ -101,12 +126,12 @@ export function LiveLayoutSheet({
                 <LayoutGrid size={16} className="text-[#EC4899]" />
                 <div>
                   <h3 className="font-display text-sm font-extrabold leading-tight">
-                    Stage Layouts
+                    Stage Layouts &amp; Guest Boxes
                   </h3>
                   <p className="text-[10px] text-white/55">
                     {hasCoHost
-                      ? 'Synced live for all viewers'
-                      : 'Invite a guest to unlock split & PiP layouts'}
+                      ? 'Synced live across host & up to 8 guest boxes'
+                      : 'Open Guest Box 8 or invite friends to fill stage boxes'}
                   </p>
                 </div>
               </div>

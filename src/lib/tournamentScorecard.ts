@@ -344,3 +344,299 @@ export function exportScorecardPdf(
   doc.save(filename);
   return filename;
 }
+
+export interface TotalPlayerStandingRow {
+  userId: string;
+  displayName: string;
+  username?: string;
+  isWinner: boolean;
+  roundScores: [number, number, number, number, number, number];
+  totalPoints: number;
+  totalCorrect: number;
+  totalQuestions: number;
+  totalTimeMs: number;
+}
+
+export interface TotalTournamentReportMeta {
+  tournamentId: string;
+  tournamentTitle: string;
+  tournamentCode: string;
+  categories: Array<{ round: number; title: string }>;
+  standings: TotalPlayerStandingRow[];
+  winnerName: string;
+  winnerTotalPoints: number;
+  statusLabel?: string;
+  personalEntries?: QuestionScoreEntry[];
+  personalPlayerName?: string;
+}
+
+/**
+ * Generates an Official Total Tournament Results PDF featuring:
+ * - Winner Announcement & 6-Round Cumulative Points Rule Banner
+ * - Complete Standings Matrix across ALL players & Rounds R1..R6 with Grand Total
+ * - All 6 Tournament Games played legend
+ * - Optional Personal Question-by-Question Scorecard breakdown on following pages
+ */
+export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMeta): string {
+  const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const marginX = 28;
+  const contentW = pageW - marginX * 2; // ~539pt
+
+  // Brand Header
+  doc.setFillColor(17, 17, 29);
+  doc.rect(0, 0, pageW, 118, 'F');
+  doc.setFillColor(245, 158, 11);
+  doc.rect(0, 115, pageW, 3, 'F');
+
+  doc.setTextColor(245, 158, 11);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text('THEOPHILUX CONNECT  •  OFFICIAL TOTAL TOURNAMENT RESULTS', marginX, 32);
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFontSize(20);
+  doc.text(pdfSafeText(report.tournamentTitle) || 'Super Tournament', marginX, 58, {
+    maxWidth: contentW - 140,
+  });
+
+  doc.setTextColor(215, 215, 235);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.text(
+    `Code: ${pdfSafeText(report.tournamentCode)}   |   Players: ${report.standings.length}   |   ${report.statusLabel || '6-Round Total Championship'}`,
+    marginX,
+    80
+  );
+  doc.setFontSize(8.5);
+  doc.setTextColor(156, 156, 182);
+  doc.text(`Generated ${new Date().toLocaleString()}`, marginX, 98);
+
+  // Champion Spotlight Box
+  let y = 132;
+  doc.setFillColor(254, 243, 199);
+  doc.setDrawColor(245, 158, 11);
+  doc.roundedRect(marginX, y, contentW, 48, 8, 8, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(180, 83, 9);
+  doc.text('OVERALL TOURNAMENT WINNER (SUM OF ALL 6 ROUNDS)', marginX + 12, y + 17);
+
+  doc.setFontSize(14);
+  doc.setTextColor(17, 17, 24);
+  doc.text(pdfSafeText(report.winnerName) || 'Champion', marginX + 12, y + 36);
+
+  doc.setFontSize(14);
+  doc.setTextColor(217, 119, 6);
+  doc.text(`${report.winnerTotalPoints.toLocaleString()} pts`, marginX + contentW - 12, y + 35, {
+    align: 'right',
+  });
+
+  y += 66;
+
+  // 6 Games / Rounds Legend Grid (3x2)
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.setTextColor(17, 17, 24);
+  doc.text('All 6 Tournament Rounds & Games Played', marginX, y);
+  y += 10;
+
+  const boxGap = 8;
+  const boxW = (contentW - boxGap * 2) / 3;
+  report.categories.slice(0, 6).forEach((c, idx) => {
+    const col = idx % 3;
+    const row = Math.floor(idx / 3);
+    const bx = marginX + col * (boxW + boxGap);
+    const by = y + row * 34;
+
+    doc.setFillColor(246, 246, 250);
+    doc.setDrawColor(228, 228, 238);
+    doc.roundedRect(bx, by, boxW, 28, 5, 5, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(124, 58, 237);
+    doc.text(`ROUND ${c.round}`, bx + 8, by + 11.5);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(17, 17, 24);
+    doc.text(pdfSafeText(c.title).slice(0, 26), bx + 8, by + 22.5);
+  });
+
+  y += (report.categories.length > 3 ? 68 : 34) + 14;
+
+  // Complete 6-Round Final Standings Matrix
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(17, 17, 24);
+  doc.text('Cumulative Points Standings (R1 + R2 + R3 + R4 + R5 + R6)', marginX, y);
+  y += 10;
+
+  const drawStandingsHeader = () => {
+    doc.setFillColor(24, 24, 38);
+    doc.roundedRect(marginX, y, contentW, 22, 4, 4, 'F');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(255, 255, 255);
+    doc.text('#', marginX + 8, y + 14);
+    doc.text('PLAYER', marginX + 32, y + 14);
+    doc.text('R1', marginX + 168, y + 14, { align: 'right' });
+    doc.text('R2', marginX + 210, y + 14, { align: 'right' });
+    doc.text('R3', marginX + 252, y + 14, { align: 'right' });
+    doc.text('R4', marginX + 294, y + 14, { align: 'right' });
+    doc.text('R5', marginX + 336, y + 14, { align: 'right' });
+    doc.text('R6', marginX + 378, y + 14, { align: 'right' });
+    doc.text('ACC', marginX + 425, y + 14, { align: 'right' });
+    doc.text('TIME', marginX + 470, y + 14, { align: 'right' });
+    doc.text('TOTAL', marginX + contentW - 8, y + 14, { align: 'right' });
+    y += 22;
+  };
+
+  drawStandingsHeader();
+
+  report.standings.forEach((row, idx) => {
+    if (y > pageH - 54) {
+      doc.addPage();
+      y = 36;
+      drawStandingsHeader();
+    }
+
+    const isTop = idx === 0;
+    doc.setFillColor(
+      isTop ? 254 : idx % 2 === 0 ? 255 : 247,
+      isTop ? 249 : idx % 2 === 0 ? 255 : 247,
+      isTop ? 231 : idx % 2 === 0 ? 255 : 252
+    );
+    doc.setDrawColor(232, 232, 240);
+    doc.rect(marginX, y, contentW, 20, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    if (isTop) doc.setTextColor(217, 119, 6);
+    else doc.setTextColor(100, 100, 122);
+    doc.text(`${idx + 1}`, marginX + 8, y + 13);
+
+    doc.setTextColor(17, 17, 24);
+    const pLabel = pdfSafeText(row.displayName).slice(0, 20) + (row.isWinner ? ' (WIN)' : '');
+    doc.text(pLabel, marginX + 32, y + 13);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(65, 65, 88);
+    const rOffsets = [168, 210, 252, 294, 336, 378];
+    row.roundScores.forEach((rs, rIdx) => {
+      doc.text(rs > 0 ? rs.toLocaleString() : '0', marginX + rOffsets[rIdx], y + 13, { align: 'right' });
+    });
+
+    const accStr =
+      row.totalQuestions > 0 ? `${row.totalCorrect}/${row.totalQuestions}` : `${row.totalCorrect}`;
+    doc.text(accStr, marginX + 425, y + 13, { align: 'right' });
+
+    const timeStr = row.totalTimeMs > 0 ? `${(row.totalTimeMs / 1000).toFixed(0)}s` : '—';
+    doc.text(timeStr, marginX + 470, y + 13, { align: 'right' });
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(isTop ? 180 : 124, isTop ? 83 : 58, isTop ? 9 : 237);
+    doc.text(row.totalPoints.toLocaleString(), marginX + contentW - 8, y + 13, { align: 'right' });
+
+    y += 20;
+  });
+
+  // Optional Personal Question-by-Question Addendum
+  const personal = [...(report.personalEntries ?? [])].sort((a, b) =>
+    a.round !== b.round ? a.round - b.round : a.qIndex - b.qIndex
+  );
+  if (personal.length > 0) {
+    doc.addPage();
+    y = 40;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(17, 17, 24);
+    doc.text(
+      `Personal Question Breakdown — ${pdfSafeText(report.personalPlayerName || 'Player')}`,
+      marginX,
+      y
+    );
+    y += 14;
+
+    const drawQHead = () => {
+      doc.setFillColor(24, 24, 38);
+      doc.roundedRect(marginX, y, contentW, 20, 4, 4, 'F');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(255, 255, 255);
+      doc.text('Q#', marginX + 8, y + 13);
+      doc.text('GAME', marginX + 54, y + 13);
+      doc.text('ANSWER / RESULT', marginX + 160, y + 13);
+      doc.text('PICK', marginX + 340, y + 13);
+      doc.text('PTS', marginX + contentW - 8, y + 13, { align: 'right' });
+      y += 20;
+    };
+    drawQHead();
+
+    personal.forEach((entry, idx) => {
+      if (y > pageH - 48) {
+        doc.addPage();
+        y = 40;
+        drawQHead();
+      }
+      doc.setFillColor(idx % 2 === 0 ? 255 : 248, idx % 2 === 0 ? 255 : 248, idx % 2 === 0 ? 255 : 252);
+      doc.setDrawColor(235, 235, 242);
+      doc.rect(marginX, y, contentW, 18, 'FD');
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(100, 100, 122);
+      doc.text(`R${entry.round} Q${entry.qIndex}`, marginX + 8, y + 12);
+
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(70, 70, 92);
+      doc.text(pdfSafeText(entry.categoryTitle).slice(0, 18), marginX + 54, y + 12);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(17, 17, 24);
+      doc.text(pdfSafeText(entry.promptAnswer).slice(0, 32), marginX + 160, y + 12);
+
+      doc.setFont('helvetica', 'normal');
+      if (entry.pickedChoice) {
+        if (entry.correct) doc.setTextColor(5, 150, 105);
+        else doc.setTextColor(225, 29, 72);
+        doc.text(pdfSafeText(entry.pickedChoice).slice(0, 24), marginX + 340, y + 12);
+      } else {
+        doc.setTextColor(145, 145, 165);
+        doc.text('Timed out', marginX + 340, y + 12);
+      }
+
+      doc.setFont('helvetica', 'bold');
+      if (entry.points > 0) doc.setTextColor(5, 150, 105);
+      else doc.setTextColor(225, 29, 72);
+      doc.text(entry.points > 0 ? `+${entry.points}` : '0', marginX + contentW - 8, y + 12, {
+        align: 'right',
+      });
+
+      y += 18;
+    });
+  }
+
+  const pageCount = doc.getNumberOfPages();
+  for (let i = 1; i <= pageCount; i += 1) {
+    doc.setPage(i);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(145, 145, 165);
+    doc.text(
+      `Theophilux Connect Total Results • Page ${i} of ${pageCount}`,
+      pageW / 2,
+      pageH - 18,
+      { align: 'center' }
+    );
+  }
+
+  const safeCode = (report.tournamentCode || 'CUP').replace(/[^A-Za-z0-9_-]/g, '');
+  const filename = `theophilux-total-results-${safeCode}.pdf`;
+  doc.save(filename);
+  return filename;
+}
+

@@ -51,19 +51,17 @@ import {
 } from '../../hooks/useSuperPerks';
 import { useToast } from '../../hooks/useToast';
 import { notifyWalletRefresh } from '../../hooks/useWallet';
+import { Download, Hand, Zap } from 'lucide-react';
 import {
-  getCategoryMeta,
-  GUESS_CATEGORIES,
-  loadCategoryItems,
-  type GuessCategoryId,
-  type GuessItem,
-} from '../../lib/guessData';
-import {
-  buildEasyChoices,
-  buildSeededRoundDeck,
-  calculateRoundPoints,
-  type ResolvedGuessItem,
-} from '../../lib/guessEngine';
+  buildTournamentRoundQuestions,
+  getTournamentCategoryMeta,
+  recordTournamentUsedKeys,
+  TOURNAMENT_CATEGORIES,
+  TOURNAMENT_PRESETS,
+  type TournamentGameId,
+  type TournamentQuestion,
+} from '../../lib/tournamentGames';
+import { calculateRoundPoints, secureShuffle } from '../../lib/guessEngine';
 import {
   DEFAULT_SUPER_RULES,
   generateTournamentCode,
@@ -76,10 +74,13 @@ import {
   type LiveTabSwitchAlertPayload,
 } from '../../lib/tournamentLive';
 import {
+  exportTournamentTotalResultsPdf,
   loadScorecardEntries,
   purgeScorecardEntries,
   saveScorecardEntries,
   type QuestionScoreEntry,
+  type TotalPlayerStandingRow,
+  type TotalTournamentReportMeta,
 } from '../../lib/tournamentScorecard';
 
 type MainTab = 'arena' | 'host' | 'vault';
@@ -92,7 +93,7 @@ interface SuperTournamentRow {
   title: string;
   description: string;
   rules: string[];
-  categories: GuessCategoryId[];
+  categories: string[];
   max_players: number;
   round_duration_sec: number;
   status: 'lobby' | 'countdown' | 'active' | 'intermission' | 'finished' | 'cancelled';
@@ -187,13 +188,13 @@ export function SuperTournament() {
   const [hostTitle, setHostTitle] = useState('');
   const [hostMaxPlayers, setHostMaxPlayers] = useState<number>(16);
   const [hostRoundSec, setHostRoundSec] = useState<number>(360);
-  const [selectedCats, setSelectedCats] = useState<GuessCategoryId[]>([
-    'football-legends',
-    'landmarks',
-    'club-logos',
-    'world-flags',
-    'actors',
-    'wild-animals',
+  const [selectedCats, setSelectedCats] = useState<TournamentGameId[]>([
+    'game-trivia',
+    'game-sheng',
+    'game-emoji',
+    'game-caption',
+    'game-tap-battle',
+    'tour-faces-world',
   ]);
   const [customRule, setCustomRule] = useState('');
   const [hostRules, setHostRules] = useState<string[]>(DEFAULT_SUPER_RULES);
@@ -217,11 +218,14 @@ export function SuperTournament() {
   const [deckLoadProgress, setDeckLoadProgress] = useState<{ loaded: number; target: number } | null>(
     null
   );
-  const [roundPool, setRoundPool] = useState<GuessItem[]>([]);
-  const [roundDeck, setRoundDeck] = useState<ResolvedGuessItem[]>([]);
+  const [roundDeck, setRoundDeck] = useState<TournamentQuestion[]>([]);
   const [qIdx, setQIdx] = useState(0);
   const [qTimeLeft, setQTimeLeft] = useState(QUESTION_SECONDS);
   const [qImageLoaded, setQImageLoaded] = useState(false);
+  const [tapCount, setTapCount] = useState(0);
+  const [tapEndsAtMs, setTapEndsAtMs] = useState(0);
+  const tapCountRef = useRef(0);
+  const tapSubmittedRef = useRef('');
   const [qFeedback, setQFeedback] = useState<{
     correct: boolean;
     answer: string;
@@ -301,9 +305,7 @@ export function SuperTournament() {
     title: String(r.title ?? 'Super Tournament'),
     description: String(r.description ?? ''),
     rules: Array.isArray(r.rules) ? r.rules.map(String) : DEFAULT_SUPER_RULES,
-    categories: Array.isArray(r.categories)
-      ? (r.categories.map(String) as GuessCategoryId[])
-      : [],
+    categories: Array.isArray(r.categories) ? r.categories.map(String) : [],
     max_players: Number(r.max_players ?? 16),
     round_duration_sec: Number(r.round_duration_sec ?? SYNC_ROUND_TOTAL_SEC),
     status: String(r.status ?? 'lobby') as SuperTournamentRow['status'],
@@ -432,7 +434,11 @@ export function SuperTournament() {
         })
       );
 
-      if (mappedRoom.status === 'finished') {
+      if (
+        mappedRoom.status === 'finished' ||
+        mappedRoom.status === 'intermission' ||
+        mappedRoom.status === 'active'
+      ) {
         const { data: rData } = await supabase
           .from('super_tournament_rounds')
           .select('round_number, user_id, category, score, correct, total, time_ms')
@@ -447,7 +453,7 @@ export function SuperTournament() {
             category: String(row.category ?? 'mixed'),
             score: Number(row.score ?? 0),
             correct: Number(row.correct ?? 0),
-            total: Number(row.total ?? 6),
+            total: Number(row.total ?? 20),
             time_ms: Number(row.time_ms ?? 0),
           }))
         );
@@ -589,7 +595,7 @@ export function SuperTournament() {
     userId: user?.id ?? null,
   });
 
-  // Start playing current synchronized round (exact same 20 questions on every device)
+  // Start playing current synchronized round (brand-new questions with 0% overlap with solo games)
   const beginKnockoutRound = useCallback(async () => {
     if (!room || room.status !== 'active' || !myPlayer || myPlayer.status !== 'playing') return;
     if (myPlayer.current_round_submitted_at) return;
@@ -598,6 +604,9 @@ export function SuperTournament() {
     const catId = room.categories[catIdx];
     if (!catId) return;
 
+    const roundSeed = `${room.round_seed}-r${room.current_round}`;
+    const cacheKey = `super_deck_cache_v1_${room.id}_r${room.current_round}_${room.round_seed}`;
+
     setPlayingRoundNum(room.current_round);
     setRoundLoading(true);
     setDeckLoadProgress({ loaded: 0, target: QUESTIONS_PER_KNOCKOUT });
@@ -605,20 +614,101 @@ export function SuperTournament() {
     setLockedChoice(null);
     setQImageError(false);
     autoSubmittedRoundRef.current = '';
+    tapCountRef.current = 0;
+    setTapCount(0);
+    tapSubmittedRef.current = '';
+
     try {
-      const meta = getCategoryMeta(catId);
-      const pool = await loadCategoryItems(catId);
-      const deck = await buildSeededRoundDeck(
-        pool,
-        `${room.round_seed}-r${room.current_round}`,
-        QUESTIONS_PER_KNOCKOUT,
-        {
-          preferLogo: meta.imageKind === 'crest' || meta.imageKind === 'logo',
-          strictOrder: true,
-          onProgress: (loaded, target) => setDeckLoadProgress({ loaded, target }),
+      let deck: TournamentQuestion[] | null = null;
+
+      // Check session cache first (helps fast reconnects within the same round)
+      try {
+        const cachedRaw = sessionStorage.getItem(cacheKey);
+        if (cachedRaw) {
+          const parsed = JSON.parse(cachedRaw) as TournamentQuestion[];
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            deck = parsed;
+          }
         }
+      } catch {
+        // ignore cache read errors
+      }
+
+      if (!deck) {
+        if (isCreator || !isSupabaseConfigured) {
+          deck = await buildTournamentRoundQuestions(
+            catId,
+            roundSeed,
+            QUESTIONS_PER_KNOCKOUT,
+            (loaded, target) => setDeckLoadProgress({ loaded, target }),
+            { useLocalHistory: true }
+          );
+          if (isSupabaseConfigured && deck.length > 0) {
+            const ch = supabase.channel(`super-deck-${room.id}-r${room.current_round}`);
+            void ch.subscribe((status) => {
+              if (status === 'SUBSCRIBED') {
+                void ch.send({
+                  type: 'broadcast',
+                  event: 'deck:sync',
+                  payload: { seed: roundSeed, deck },
+                });
+                window.setTimeout(() => void supabase.removeChannel(ch), 6000);
+              }
+            });
+          }
+        } else {
+          // Briefly listen for Creator's anti-repeat deck broadcast, then fall back deterministically
+          deck = await new Promise<TournamentQuestion[] | null>((resolve) => {
+            let settled = false;
+            const ch = supabase.channel(`super-deck-${room.id}-r${room.current_round}`);
+            const finish = (val: TournamentQuestion[] | null) => {
+              if (settled) return;
+              settled = true;
+              window.clearTimeout(timer);
+              void supabase.removeChannel(ch);
+              resolve(val);
+            };
+            const timer = window.setTimeout(() => finish(null), 1600);
+            ch.on('broadcast', { event: 'deck:sync' }, ({ payload }) => {
+              const p = payload as { seed?: string; deck?: TournamentQuestion[] } | null;
+              if (p?.seed === roundSeed && Array.isArray(p.deck) && p.deck.length > 0) {
+                finish(p.deck);
+              }
+            }).subscribe();
+          });
+
+          if (!deck) {
+            deck = await buildTournamentRoundQuestions(
+              catId,
+              roundSeed,
+              QUESTIONS_PER_KNOCKOUT,
+              (loaded, target) => setDeckLoadProgress({ loaded, target }),
+              { useLocalHistory: false }
+            );
+          }
+        }
+      }
+
+      if (!deck || deck.length === 0) {
+        throw new Error('empty_deck');
+      }
+
+      try {
+        sessionStorage.setItem(cacheKey, JSON.stringify(deck));
+      } catch {
+        // ignore quota
+      }
+
+      recordTournamentUsedKeys(
+        deck.map((q) =>
+          q.badgeLabel === 'Sheng Slang'
+            ? `sheng:${q.emojiDisplay ?? ''}`
+            : q.playKind === 'trivia-mcq' || q.playKind === 'confession-pick' || q.playKind === 'truth-dare'
+              ? q.prompt
+              : q.answer
+        )
       );
-      setRoundPool(pool);
+
       setRoundDeck(deck);
       setQIdx(0);
       setRoundScore(0);
@@ -627,20 +717,27 @@ export function SuperTournament() {
       setQFeedback(null);
       setQImageLoaded(false);
       setQTimeLeft(QUESTION_SECONDS);
+
+      if (deck[0]?.playKind === 'tap-battle') {
+        setTapEndsAtMs(Date.now() + 25000);
+      } else {
+        setTapEndsAtMs(0);
+      }
+
       roundStartedAtRef.current = room.round_started_at
         ? new Date(room.round_started_at).getTime()
         : room.round_ends_at
           ? new Date(room.round_ends_at).getTime() - SYNC_ROUND_TOTAL_SEC * 1000
           : Date.now();
     } catch {
-      showToast('Could not load round photos. Tap Play Round to retry.', 'error');
+      showToast('Could not load round questions. Tap Play Round to retry.', 'error');
       autoLaunchedKeyRef.current = '';
       setPlayingRoundNum(null);
     } finally {
       setRoundLoading(false);
       setDeckLoadProgress(null);
     }
-  }, [myPlayer, room, showToast]);
+  }, [isCreator, myPlayer, room, showToast]);
 
   // Keep players smoothly inside the match: automatically launch each active round
   useEffect(() => {
@@ -669,7 +766,7 @@ export function SuperTournament() {
     (roundNum: number, upToCount: number) => {
       if (!room || !user || roundDeck.length === 0) return;
       const catIdx = Math.max(0, Math.min(5, roundNum - 1));
-      const catMeta = getCategoryMeta(room.categories[catIdx]);
+      const catMeta = getTournamentCategoryMeta(room.categories[catIdx] ?? '');
       const count = Math.max(0, Math.min(roundDeck.length, upToCount));
       const roundEntries: QuestionScoreEntry[] = [];
       for (let i = 0; i < count; i += 1) {
@@ -680,7 +777,12 @@ export function SuperTournament() {
           categoryTitle: catMeta?.shortTitle ?? `Round ${roundNum}`,
           categoryEmoji: catMeta?.emoji ?? '🎯',
           qIndex: i + 1,
-          promptAnswer: q.answer,
+          promptAnswer:
+            q.playKind === 'tap-battle'
+              ? `Tap Fever (${tapCountRef.current} taps)`
+              : q.playKind === 'trivia-mcq' || q.playKind === 'confession-pick' || q.playKind === 'truth-dare'
+                ? `${q.prompt.slice(0, 44)} → ${q.answer}`
+                : q.answer,
           pickedChoice: res?.choice ?? null,
           correct: Boolean(res?.correct),
           points: res?.pts ?? 0,
@@ -733,7 +835,7 @@ export function SuperTournament() {
   }, [playingRoundNum, qIdx, roundDeck, roundLoading]);
 
   const submitRoundToServer = useCallback(
-    async (finalScore: number, finalCorrect: number) => {
+    async (finalScore: number, finalCorrect: number, overrideTotalQuestions?: number) => {
       if (!room || !user || playingRoundNum === null) return;
       const catId = room.categories[Math.max(0, Math.min(5, playingRoundNum - 1))];
       const elapsedMs = Math.max(500, Date.now() - roundStartedAtRef.current);
@@ -746,7 +848,7 @@ export function SuperTournament() {
           p_category: catId,
           p_score: finalScore,
           p_correct: finalCorrect,
-          p_total: Math.max(1, roundDeck.length),
+          p_total: Math.max(1, overrideTotalQuestions ?? roundDeck.length),
           p_time_ms: elapsedMs,
         });
         if (error) throw error;
@@ -781,6 +883,7 @@ export function SuperTournament() {
 
   useEffect(() => {
     if (playingRoundNum === null || roundLoading || roundDeck.length === 0 || !room) return;
+    if (roundDeck[0]?.playKind === 'tap-battle') return;
     if (!syncRoundStartMs) return;
 
     const elapsedSec = Math.max(0, (nowMs - syncRoundStartMs) / 1000);
@@ -823,9 +926,15 @@ export function SuperTournament() {
         const results = Object.values(slotResultsRef.current);
         setRoundScore(results.reduce((sum, r) => sum + r.pts, 0));
         setRoundCorrect(results.reduce((sum, r) => sum + (r.correct ? 1 : 0), 0));
+        const revealLabel =
+          q.playKind === 'dilemma-pick'
+            ? picked?.choice || q.answer
+            : q.playKind === 'confession-pick'
+              ? picked?.choice || 'Recorded!'
+              : q.answer;
         setQFeedback({
           correct: Boolean(picked?.correct),
-          answer: q.answer,
+          answer: revealLabel,
           choice: picked?.choice,
           pts: picked?.pts ?? 0,
         });
@@ -835,11 +944,54 @@ export function SuperTournament() {
     }
   }, [nowMs, playingRoundNum, qFeedback, qIdx, room, roundDeck, roundLoading, submitRoundToServer, syncRoundStartMs, syncScorecardFromDeck]);
 
+  // Tap Battle 25s timer auto-submission
+  const tapSecLeft = tapEndsAtMs > 0 ? Math.max(0, Math.ceil((tapEndsAtMs - nowMs) / 1000)) : 0;
+
+  useEffect(() => {
+    if (
+      playingRoundNum === null ||
+      roundLoading ||
+      !room ||
+      roundDeck[0]?.playKind !== 'tap-battle' ||
+      tapEndsAtMs <= 0
+    ) {
+      return;
+    }
+    if (nowMs >= tapEndsAtMs) {
+      const tapKey = `${room.id}:tap:r${playingRoundNum}`;
+      if (tapSubmittedRef.current !== tapKey) {
+        tapSubmittedRef.current = tapKey;
+        const taps = tapCountRef.current;
+        const milestones = Math.min(20, Math.max(taps > 0 ? 1 : 0, Math.floor(taps / 8)));
+        const pts = Math.min(milestones * 300, taps * 16);
+        slotResultsRef.current[0] = {
+          choice: `${taps} taps (${milestones}/20 targets)`,
+          correct: milestones > 0,
+          pts,
+          responseSec: 25,
+          streakAtQ: milestones,
+        };
+        setRoundScore(pts);
+        setRoundCorrect(milestones);
+        syncScorecardFromDeck(playingRoundNum, 1);
+        void submitRoundToServer(pts, milestones, 20);
+      }
+    }
+  }, [nowMs, playingRoundNum, room, roundDeck, roundLoading, submitRoundToServer, syncScorecardFromDeck, tapEndsAtMs]);
+
   const handleSelectChoice = (choice: string | null) => {
     const currentQ = roundDeck[qIdx];
     if (!currentQ || qFeedback || lockedChoice?.slot === qIdx || !choice) return;
 
-    const isCorrect = choice === currentQ.answer;
+    let isCorrect = false;
+    if (currentQ.playKind === 'dilemma-pick' || currentQ.playKind === 'confession-pick') {
+      isCorrect = true;
+    } else if (currentQ.playKind === 'truth-dare') {
+      isCorrect = !choice.startsWith('Pass');
+    } else {
+      isCorrect = choice === currentQ.answer;
+    }
+
     const nextStreak = isCorrect ? roundStreak + 1 : 0;
     const pts = isCorrect
       ? calculateRoundPoints({
@@ -865,17 +1017,14 @@ export function SuperTournament() {
 
   const currentQ = roundDeck[qIdx] ?? null;
   const currentQChoices = useMemo(() => {
-    if (!currentQ || !room) return [];
-    const pool = roundPool.length >= 4 ? roundPool : roundDeck;
-    return buildEasyChoices(currentQ, pool, {
-      seed: `${room.round_seed}-r${room.current_round}-q${qIdx}-${currentQ.id}`,
-    });
-  }, [currentQ, qIdx, room, roundDeck, roundPool]);
+    if (!currentQ) return [];
+    return currentQ.options ?? [];
+  }, [currentQ]);
 
   const localChallengeSnapshot = useMemo<LiveChallengeSnapshot | null>(() => {
     if (!room || !user || playingRoundNum === null || !currentQ) return null;
     const catId = room.categories[Math.max(0, Math.min(5, playingRoundNum - 1))];
-    const meta = catId ? getCategoryMeta(catId) : null;
+    const meta = catId ? getTournamentCategoryMeta(catId) : null;
     return {
       playerId: user.id,
       playerName: myLiveDisplayName,
@@ -884,9 +1033,12 @@ export function SuperTournament() {
       round: playingRoundNum,
       qIdx,
       totalQ: roundDeck.length,
-      timeLeft: qTimeLeft,
-      score: roundScore,
-      imageUrl: currentQ.imageUrl,
+      timeLeft: currentQ.playKind === 'tap-battle' ? tapSecLeft : qTimeLeft,
+      score:
+        currentQ.playKind === 'tap-battle'
+          ? Math.min(Math.min(20, Math.floor(tapCount / 8)) * 300, tapCount * 16)
+          : roundScore,
+      imageUrl: currentQ.imageUrl || '',
       maskMode: currentQ.maskMode ?? meta?.defaultMask ?? 'none',
       choices: currentQChoices,
       feedback: qFeedback ?? null,
@@ -903,6 +1055,8 @@ export function SuperTournament() {
     room,
     roundDeck.length,
     roundScore,
+    tapCount,
+    tapSecLeft,
     user,
   ]);
 
@@ -938,7 +1092,7 @@ export function SuperTournament() {
     lastChallengeEmitRef.current = now;
 
     const catId = room.categories[Math.max(0, Math.min(5, playingRoundNum - 1))];
-    const meta = catId ? getCategoryMeta(catId) : null;
+    const meta = catId ? getTournamentCategoryMeta(catId) : null;
     const payload: LiveChallengeSnapshot = {
       playerId: user.id,
       playerName:
@@ -949,9 +1103,12 @@ export function SuperTournament() {
       round: playingRoundNum,
       qIdx,
       totalQ: roundDeck.length,
-      timeLeft: qTimeLeft,
-      score: roundScore,
-      imageUrl: currentQ.imageUrl,
+      timeLeft: currentQ.playKind === 'tap-battle' ? tapSecLeft : qTimeLeft,
+      score:
+        currentQ.playKind === 'tap-battle'
+          ? Math.min(Math.min(20, Math.floor(tapCount / 8)) * 300, tapCount * 16)
+          : roundScore,
+      imageUrl: currentQ.imageUrl || '',
       maskMode: currentQ.maskMode ?? meta?.defaultMask ?? 'none',
       choices: currentQChoices,
       feedback: qFeedback ?? null,
@@ -969,6 +1126,8 @@ export function SuperTournament() {
     room,
     roundDeck.length,
     roundScore,
+    tapCount,
+    tapSecLeft,
     user,
   ]);
 
@@ -1021,11 +1180,11 @@ export function SuperTournament() {
     };
   }, [myLiveDisplayName, playingRoundNum, room, showToast, user]);
 
-  const toggleHostCategory = (catId: GuessCategoryId) => {
+  const toggleHostCategory = (catId: TournamentGameId) => {
     setSelectedCats((prev) => {
       if (prev.includes(catId)) return prev.filter((c) => c !== catId);
       if (prev.length >= 6) {
-        showToast('Exactly 6 categories allowed per Super Tournament.', 'info');
+        showToast('Exactly 6 rounds allowed per Super Tournament.', 'info');
         return prev;
       }
       return [...prev, catId];
@@ -1371,13 +1530,90 @@ export function SuperTournament() {
 
   const activeCategoryId =
     room && room.current_round >= 1 ? room.categories[room.current_round - 1] : null;
-  const activeCategoryMeta = activeCategoryId ? getCategoryMeta(activeCategoryId) : null;
+  const activeCategoryMeta = activeCategoryId ? getTournamentCategoryMeta(activeCategoryId) : null;
+
+  // Explicit 6-Round Cumulative Final Standings (R1 + R2 + R3 + R4 + R5 + R6 decides the Champion!)
+  const totalStandings = useMemo<TotalPlayerStandingRow[]>(() => {
+    if (!room) return [];
+    const byUser = new Map<string, RoundHistoryRow[]>();
+    for (const row of roundHistory) {
+      const list = byUser.get(row.user_id) ?? [];
+      list.push(row);
+      byUser.set(row.user_id, list);
+    }
+
+    const rows: TotalPlayerStandingRow[] = players.map((p) => {
+      const pRounds = byUser.get(p.user_id) ?? [];
+      const rScores: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+      let sumRounds = 0;
+      let totalCorrect = 0;
+      let totalQuestions = 0;
+      let totalTimeMs = 0;
+
+      for (const r of pRounds) {
+        if (r.round_number >= 1 && r.round_number <= 6) {
+          rScores[r.round_number - 1] = r.score;
+        }
+        sumRounds += r.score;
+        totalCorrect += r.correct;
+        totalQuestions += r.total;
+        totalTimeMs += r.time_ms;
+      }
+
+      const finalPoints = sumRounds > 0 ? sumRounds : p.total_points;
+      return {
+        userId: p.user_id,
+        displayName: p.display_name || 'Player',
+        username: p.username,
+        isWinner: room.winner_id === p.user_id || p.status === 'winner',
+        roundScores: rScores,
+        totalPoints: finalPoints,
+        totalCorrect,
+        totalQuestions,
+        totalTimeMs,
+      };
+    });
+
+    rows.sort((a, b) => {
+      if (a.isWinner && !b.isWinner) return -1;
+      if (!a.isWinner && b.isWinner) return 1;
+      if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
+      if (b.totalCorrect !== a.totalCorrect) return b.totalCorrect - a.totalCorrect;
+      return (a.totalTimeMs || 99999999) - (b.totalTimeMs || 99999999);
+    });
+    return rows;
+  }, [players, room, roundHistory]);
+
+  const totalReportMeta = useMemo<TotalTournamentReportMeta | null>(() => {
+    if (!room || totalStandings.length === 0) return null;
+    const top = totalStandings[0];
+    return {
+      tournamentId: room.id,
+      tournamentTitle: room.title,
+      tournamentCode: room.code,
+      categories: room.categories.slice(0, 6).map((cid, idx) => ({
+        round: idx + 1,
+        title: getTournamentCategoryMeta(cid).title,
+      })),
+      standings: totalStandings,
+      winnerName: top?.displayName ?? 'Champion',
+      winnerTotalPoints: top?.totalPoints ?? 0,
+      statusLabel:
+        room.status === 'finished'
+          ? 'Final 6-Round Official Results'
+          : `Progress After Round ${room.current_round}/6`,
+      personalEntries: scorecardEntries,
+      personalPlayerName: myLiveDisplayName,
+    };
+  }, [myLiveDisplayName, room, scorecardEntries, totalStandings]);
 
   const winnerPlayer =
-    room?.winner_id ? players.find((p) => p.user_id === room.winner_id) ?? null : null;
+    (room?.winner_id ? players.find((p) => p.user_id === room.winner_id) : null) ??
+    (totalStandings[0] ? players.find((p) => p.user_id === totalStandings[0].userId) : null) ??
+    null;
 
   const shareText = room
-    ? `🏆 Join my Super Tournament "${room.title}"! 6 categories, live countdown, knockout to the Finals. Code: ${room.code}`
+    ? `🏆 Join my Super Tournament "${room.title}"! 6 games & fresh rounds, cumulative points decide the Champion. Code: ${room.code}`
     : '';
 
   return (
@@ -1455,6 +1691,82 @@ export function SuperTournament() {
                   Everyone in Round {playingRoundNum} plays the exact same 20 questions.
                 </p>
               </div>
+            ) : currentQ && currentQ.playKind === 'tap-battle' ? (
+              <div className="flex flex-1 flex-col items-center justify-between space-y-4 pb-6 pt-2">
+                <div className="flex w-full items-center justify-between gap-2 text-xs font-bold tabular-nums">
+                  <span className="rounded-full bg-black/6 dark:bg-white/10 px-3 py-1">
+                    R{playingRoundNum}/6 · Tap Battle
+                  </span>
+                  <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-3 py-1 text-rose-500">
+                    <Clock size={12} />
+                    {tapSecLeft}s left
+                  </span>
+                  <span className="text-[#F59E0B] font-extrabold">
+                    {Math.min(Math.min(20, Math.floor(tapCount / 8)) * 300, tapCount * 16)} pts
+                  </span>
+                </div>
+
+                {user && (
+                  <DualFaceStreamStrip
+                    compact
+                    myUserId={user.id}
+                    myDisplayName={myLiveDisplayName}
+                    creatorId={room.creator_id}
+                    cam={liveCam}
+                    remotePeers={peerRx.remotePeers}
+                    onRefreshPeers={peerRx.refreshPeers}
+                    onOpenStudio={canAccessStudio ? () => setLiveStudioOpen(true) : undefined}
+                  />
+                )}
+
+                <div className="my-auto flex flex-col items-center space-y-5 text-center w-full">
+                  <div className="space-y-1">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-[#EC4899]">
+                      {tapCount >= 120
+                        ? '🔥 SUPER FEVER ×3 COMBO!'
+                        : tapCount >= 60
+                          ? '⚡ SPEED COMBO ×2!'
+                          : '👆 RAPID TAP BLITZ'}
+                    </span>
+                    <p className="font-display text-5xl font-extrabold tabular-nums text-[#111118] dark:text-white">
+                      {tapCount}
+                    </p>
+                    <p className="text-[11px] font-semibold text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                      Milestones: {Math.min(20, Math.floor(tapCount / 8))} / 20
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={tapSecLeft <= 0}
+                    onPointerDown={() => {
+                      if (tapSecLeft <= 0) return;
+                      tapCountRef.current += 1;
+                      setTapCount(tapCountRef.current);
+                    }}
+                    className="relative flex h-44 w-44 items-center justify-center rounded-full bg-brand-gradient text-white shadow-2xl shadow-[#EC4899]/40 transition-transform active:scale-90 cursor-pointer select-none touch-manipulation"
+                  >
+                    <div className="flex flex-col items-center gap-1 pointer-events-none">
+                      <Hand size={42} />
+                      <span className="font-display text-base font-extrabold tracking-wide">
+                        TAP FAST!
+                      </span>
+                    </div>
+                  </button>
+
+                  <div className="w-full max-w-[260px] space-y-1">
+                    <div className="h-2.5 w-full overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
+                      <div
+                        className="h-full rounded-full bg-brand-gradient transition-all duration-100"
+                        style={{ width: `${Math.min(100, Math.round((tapCount / 160) * 100))}%` }}
+                      />
+                    </div>
+                    <p className="text-[11px] text-[#76768C] dark:text-[#9898B0]">
+                      Reach 160 taps in 25s for maximum Round Score!
+                    </p>
+                  </div>
+                </div>
+              </div>
             ) : currentQ ? (
               <div className="flex flex-1 flex-col space-y-3.5 pb-4">
                 <div className="flex items-center justify-between gap-2 text-xs font-bold tabular-nums">
@@ -1490,11 +1802,56 @@ export function SuperTournament() {
                 )}
 
                 {(() => {
+                  const isVisualCard =
+                    currentQ.playKind === 'visual-mcq' || currentQ.playKind === 'caption-mcq';
                   const activeMaskMode =
                     !qFeedback && currentQ
                       ? currentQ.maskMode ?? activeCategoryMeta.defaultMask ?? 'none'
                       : 'none';
                   const hasValidImage = Boolean(currentQ.imageUrl) && !qImageError;
+
+                  if (!isVisualCard) {
+                    return (
+                      <div className="relative mx-auto w-full overflow-hidden rounded-3xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 shadow-lg space-y-3 text-center min-h-[190px] flex flex-col items-center justify-center">
+                        <span className="inline-flex items-center gap-1 text-[10.5px] font-extrabold uppercase tracking-widest text-[#EC4899]">
+                          <Zap size={11} />
+                          <span>{currentQ.badgeLabel || activeCategoryMeta.title}</span>
+                        </span>
+
+                        {currentQ.emojiDisplay && (
+                          <p className="font-display text-4xl sm:text-5xl font-extrabold tracking-wide py-1">
+                            {currentQ.emojiDisplay}
+                          </p>
+                        )}
+
+                        <p className="font-display text-base sm:text-lg font-bold leading-snug text-[#111118] dark:text-white">
+                          {currentQ.prompt}
+                        </p>
+
+                        <AnimatePresence>
+                          {qFeedback && (
+                            <motion.div
+                              initial={{ opacity: 0 }}
+                              animate={{ opacity: 1 }}
+                              exit={{ opacity: 0 }}
+                              className={`absolute inset-0 z-20 flex flex-col items-center justify-center gap-2 p-5 text-center text-white ${
+                                qFeedback.correct ? 'bg-emerald-600/92' : 'bg-rose-600/92'
+                              }`}
+                            >
+                              {qFeedback.correct ? <CheckCircle2 size={40} /> : <XCircle size={40} />}
+                              <p className="font-display text-lg font-extrabold leading-tight">
+                                {qFeedback.answer}
+                              </p>
+                              <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-bold tabular-nums">
+                                {qFeedback.pts > 0 ? `+${qFeedback.pts} pts` : '0 pts'}
+                              </span>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    );
+                  }
+
                   return (
                     <div className="relative mx-auto w-full max-w-[320px] overflow-hidden rounded-[28px] bg-white shadow-xl border border-black/6 dark:border-white/10">
                       <div className="relative aspect-[4/5] w-full flex items-center justify-center bg-white overflow-hidden">
@@ -1506,7 +1863,7 @@ export function SuperTournament() {
                             <img
                               key={currentQ.id}
                               src={currentQ.imageUrl}
-                              alt="Tournament photo"
+                              alt="Tournament visual challenge"
                               referrerPolicy="no-referrer"
                               onLoad={() => setQImageLoaded(true)}
                               onError={() => {
@@ -1517,7 +1874,8 @@ export function SuperTournament() {
                                 activeCategoryMeta.imageKind === 'face'
                                   ? 'object-cover object-top'
                                   : activeCategoryMeta.imageKind === 'landmark' ||
-                                      activeCategoryMeta.imageKind === 'animal'
+                                      activeCategoryMeta.imageKind === 'animal' ||
+                                      currentQ.playKind === 'caption-mcq'
                                     ? 'object-cover object-center'
                                     : 'object-contain p-8'
                               } ${activeMaskMode === 'zoom-center' ? 'scale-[1.45]' : ''} ${
@@ -1535,7 +1893,6 @@ export function SuperTournament() {
                           </div>
                         )}
 
-                        {/* Opaque logo/crest text masker so club & brand names never leak */}
                         {hasValidImage && qImageLoaded && activeMaskMode !== 'none' && (
                           <LogoMaskOverlay mode={activeMaskMode} revealed={Boolean(qFeedback)} />
                         )}
@@ -1545,6 +1902,12 @@ export function SuperTournament() {
                             <EyeOff size={11} />
                             <span>Name hidden</span>
                           </span>
+                        )}
+
+                        {currentQ.playKind === 'caption-mcq' && !qFeedback && (
+                          <div className="absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-4 py-3 text-white">
+                            <p className="text-[11px] font-bold leading-snug">{currentQ.clue}</p>
+                          </div>
                         )}
 
                         <AnimatePresence>
@@ -1558,7 +1921,9 @@ export function SuperTournament() {
                               }`}
                             >
                               {qFeedback.correct ? <CheckCircle2 size={44} /> : <XCircle size={44} />}
-                              <p className="font-display text-xl font-extrabold">{qFeedback.answer}</p>
+                              <p className="font-display text-lg font-extrabold leading-snug">
+                                {qFeedback.answer}
+                              </p>
                               <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-bold tabular-nums">
                                 {qFeedback.pts > 0 ? `+${qFeedback.pts} pts` : '0 pts'}
                               </span>
@@ -1577,7 +1942,7 @@ export function SuperTournament() {
 
                 {lockedChoice?.slot === qIdx && !qFeedback && (
                   <p className="text-center text-[11px] font-bold text-[#7C3AED] dark:text-violet-300 tabular-nums">
-                    ✓ Answer locked in! Revealing together in {Math.ceil(qTimeLeft)}s…
+                    ✓ Locked in! Revealing together in {Math.ceil(qTimeLeft)}s…
                   </p>
                 )}
 
@@ -1585,14 +1950,19 @@ export function SuperTournament() {
                   {currentQChoices.map((choice) => {
                     const isLockedHere = lockedChoice?.slot === qIdx && lockedChoice.choice === choice;
                     const disabled = Boolean(qFeedback) || lockedChoice?.slot === qIdx;
+                    const isCorrectHighlighted =
+                      qFeedback &&
+                      (currentQ.playKind === 'dilemma-pick' || currentQ.playKind === 'confession-pick'
+                        ? qFeedback.choice === choice
+                        : choice === currentQ.answer);
                     return (
                       <button
                         key={choice}
                         type="button"
                         disabled={disabled}
                         onClick={() => handleSelectChoice(choice)}
-                        className={`min-h-[48px] w-full rounded-2xl border px-4 text-left text-sm font-bold cursor-pointer transition-all ${
-                          qFeedback && choice === currentQ.answer
+                        className={`min-h-[48px] w-full rounded-2xl border px-4 py-2.5 text-left text-sm font-bold cursor-pointer transition-all ${
+                          isCorrectHighlighted
                             ? 'border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                             : qFeedback && qFeedback.choice === choice && !qFeedback.correct
                               ? 'border-rose-500 bg-rose-500/15 text-rose-500'
@@ -1679,24 +2049,42 @@ export function SuperTournament() {
                     <p className="font-display text-2xl font-extrabold">
                       {winnerPlayer.display_name} Wins!
                     </p>
-                    <p className="text-xs text-white/90 tabular-nums">
+                    <p className="text-xs font-bold text-amber-100 tabular-nums">
+                      All 6 Rounds Combined: {(totalStandings[0]?.totalPoints ?? winnerPlayer.total_points).toLocaleString()} Total Points
+                    </p>
+                    <p className="text-[11px] text-white/90 tabular-nums">
                       +500 pts &amp; 40 💎 Champion · +250 pts &amp; 20 💎 Finalist · +120 pts &amp; 10 💎 Semi-Final
                     </p>
-                    {user && (
-                      <button
-                        type="button"
-                        disabled={rematchBusy}
-                        onClick={() => void handleRematch()}
-                        className="mt-1 inline-flex min-h-[42px] items-center justify-center gap-2 rounded-2xl bg-white px-5 text-xs font-extrabold text-[#111118] shadow-lg cursor-pointer hover:brightness-95 disabled:opacity-60"
-                      >
-                        {rematchBusy ? (
-                          <Loader2 size={14} className="animate-spin" />
-                        ) : (
-                          <RotateCcw size={14} />
-                        )}
-                        <span>{rematchBusy ? 'Creating Rematch…' : 'One-Tap Rematch'}</span>
-                      </button>
-                    )}
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      {totalReportMeta && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const name = exportTournamentTotalResultsPdf(totalReportMeta);
+                            showToast(`Total Results PDF saved: ${name}`, 'success');
+                          }}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-2xl bg-black/35 border border-white/25 px-4 text-xs font-extrabold text-white shadow-lg cursor-pointer hover:bg-black/50"
+                        >
+                          <Download size={14} />
+                          <span>Total Results PDF</span>
+                        </button>
+                      )}
+                      {user && (
+                        <button
+                          type="button"
+                          disabled={rematchBusy}
+                          onClick={() => void handleRematch()}
+                          className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-2xl bg-white px-4 text-xs font-extrabold text-[#111118] shadow-lg cursor-pointer hover:brightness-95 disabled:opacity-60"
+                        >
+                          {rematchBusy ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : (
+                            <RotateCcw size={14} />
+                          )}
+                          <span>{rematchBusy ? 'Creating Rematch…' : 'Rematch'}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 ) : room.status === 'active' && activeCategoryMeta ? (
                   <div className="flex items-center justify-between gap-3">
@@ -1742,7 +2130,7 @@ export function SuperTournament() {
                   const doneCount = playingPlayers.filter((p) => p.current_round_submitted_at).length;
                   const nextCatId =
                     room.current_round < 6 ? room.categories[room.current_round] : null;
-                  const nextCatMeta = nextCatId ? getCategoryMeta(nextCatId) : null;
+                  const nextCatMeta = nextCatId ? getTournamentCategoryMeta(nextCatId) : null;
                   return (
                     <div className="rounded-2xl bg-black/25 px-4 py-3 text-center text-xs font-bold space-y-1">
                       <p>
@@ -1765,8 +2153,8 @@ export function SuperTournament() {
                 )}
               </div>
 
-              {/* Automatic Personal Question-by-Question Scorecard + PDF Export & Auto-Delete */}
-              {user && myPlayer && (
+              {/* Automatic Personal Scorecard + Full 6-Round Total Tournament Results PDF */}
+              {user && (myPlayer || room.status === 'finished') && (
                 <TournamentScorecardPanel
                   meta={{
                     tournamentId: room.id,
@@ -1783,11 +2171,87 @@ export function SuperTournament() {
                           : `Live Round ${room.current_round}`,
                   }}
                   entries={scorecardEntries}
+                  totalReport={room.status === 'finished' ? totalReportMeta : null}
                   onAutoDelete={() => {
                     purgeScorecardEntries(room.id, user.id);
                     setScorecardEntries([]);
                   }}
                 />
+              )}
+
+              {/* Final 6-Round Cumulative Points Standings Matrix (R1+R2+R3+R4+R5+R6 decides Winner) */}
+              {room.status === 'finished' && totalStandings.length > 0 && (
+                <div className="rounded-3xl border border-amber-500/30 bg-white dark:bg-[#15151F] p-4 space-y-3 shadow-lg">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-extrabold text-[#111118] dark:text-white flex items-center gap-1.5">
+                        <Trophy size={14} className="text-amber-500" />
+                        <span>All 6 Rounds Cumulative Standings</span>
+                      </p>
+                      <p className="text-[10.5px] text-[#76768C] dark:text-[#9898B0]">
+                        Total R1–R6 points decide the Championship Winner
+                      </p>
+                    </div>
+                    {totalReportMeta && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const name = exportTournamentTotalResultsPdf(totalReportMeta);
+                          showToast(`Total Results PDF saved: ${name}`, 'success');
+                        }}
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                      >
+                        <Download size={13} />
+                        <span>PDF</span>
+                      </button>
+                    )}
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-[11px] tabular-nums">
+                      <thead>
+                        <tr className="border-b border-black/8 dark:border-white/10 text-[#76768C]">
+                          <th className="py-1.5 pr-1.5 font-bold">#</th>
+                          <th className="py-1.5 pr-2 font-bold">Player</th>
+                          <th className="py-1.5 px-1 font-bold text-right">R1</th>
+                          <th className="py-1.5 px-1 font-bold text-right">R2</th>
+                          <th className="py-1.5 px-1 font-bold text-right">R3</th>
+                          <th className="py-1.5 px-1 font-bold text-right">R4</th>
+                          <th className="py-1.5 px-1 font-bold text-right">R5</th>
+                          <th className="py-1.5 px-1 font-bold text-right">R6</th>
+                          <th className="py-1.5 pl-2 font-extrabold text-right text-amber-600 dark:text-amber-400">
+                            Total
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-black/5 dark:divide-white/5">
+                        {totalStandings.map((row, idx) => (
+                          <tr
+                            key={row.userId}
+                            className={idx === 0 ? 'bg-amber-500/8 dark:bg-amber-500/10' : ''}
+                          >
+                            <td className="py-1.5 pr-1.5 font-extrabold text-[#7C3AED] dark:text-violet-300">
+                              {idx === 0 ? '👑' : idx + 1}
+                            </td>
+                            <td className="py-1.5 pr-2 font-bold truncate max-w-[100px]">
+                              {row.displayName}
+                            </td>
+                            {row.roundScores.map((s, rIdx) => (
+                              <td
+                                key={rIdx}
+                                className="py-1.5 px-1 text-right text-[#76768C] dark:text-[#9898B0]"
+                              >
+                                {s}
+                              </td>
+                            ))}
+                            <td className="py-1.5 pl-2 text-right font-extrabold text-amber-600 dark:text-amber-400">
+                              {row.totalPoints.toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
               )}
 
               {/* Round-by-Round Match Summary (Shown when finished) */}
@@ -1796,7 +2260,7 @@ export function SuperTournament() {
                   <div className="flex items-center justify-between gap-2">
                     <p className="text-xs font-extrabold text-[#111118] dark:text-white flex items-center gap-1.5">
                       <Trophy size={14} className="text-amber-500" />
-                      <span>Round-by-Round Summary</span>
+                      <span>Round-by-Round Breakdown</span>
                     </p>
                     <span className="text-[10px] font-semibold text-[#76768C]">
                       Tie-break: fastest time
@@ -1851,7 +2315,7 @@ export function SuperTournament() {
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   {room.categories.map((cid, idx) => {
-                    const meta = getCategoryMeta(cid);
+                    const meta = getTournamentCategoryMeta(cid);
                     const roundNo = idx + 1;
                     const done = room.status === 'finished' || room.current_round > roundNo;
                     const active = room.status === 'active' && room.current_round === roundNo;
@@ -2271,7 +2735,7 @@ export function SuperTournament() {
                               className="flex flex-wrap gap-1 w-full text-left cursor-pointer"
                             >
                               {t.categories.slice(0, 6).map((cid) => {
-                                const m = getCategoryMeta(cid);
+                                const m = getTournamentCategoryMeta(cid);
                                 return (
                                   <span
                                     key={cid}
@@ -2298,15 +2762,45 @@ export function SuperTournament() {
                       type="text"
                       value={hostTitle}
                       onChange={(e) => setHostTitle(e.target.value)}
-                      placeholder="e.g. Friday Night Legends Cup"
+                      placeholder="e.g. Friday All-Games Super Cup"
                       className="min-h-[46px] w-full rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-3.5 text-sm font-semibold focus:border-[#EC4899] focus:outline-none"
                     />
                   </div>
 
-                  {/* Pick 6 Categories */}
+                  {/* Quick All-Games Presets + Randomizer */}
                   <div className="space-y-2">
+                    <p className="text-xs font-bold text-[#76768C] dark:text-[#9898B0]">
+                      One-Tap 6-Round Presets (Zero Solo Overlap)
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {TOURNAMENT_PRESETS.map((preset) => (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => setSelectedCats([...preset.categories])}
+                          className="min-h-[34px] rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-3 text-[11px] font-bold hover:border-[#EC4899]/60 cursor-pointer"
+                        >
+                          {preset.emoji} {preset.label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedCats(
+                            secureShuffle(TOURNAMENT_CATEGORIES.map((c) => c.id)).slice(0, 6)
+                          )
+                        }
+                        className="min-h-[34px] rounded-full bg-brand-gradient px-3 text-[11px] font-extrabold text-white cursor-pointer"
+                      >
+                        🎲 Random 6 Mix
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Pick 6 Games & Fresh Discovery Modes */}
+                  <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold">Choose 6 Categories</span>
+                      <span className="text-xs font-bold">Choose 6 Games / Rounds</span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold tabular-nums ${
                           selectedCats.length === 6
@@ -2317,26 +2811,59 @@ export function SuperTournament() {
                         {selectedCats.length} / 6
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
-                      {GUESS_CATEGORIES.map((cat) => {
-                        const picked = selectedCats.includes(cat.id);
-                        return (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => toggleHostCategory(cat.id)}
-                            className={`flex min-h-[46px] items-center gap-2 rounded-2xl border px-3 text-left text-xs font-bold transition-all cursor-pointer ${
-                              picked
-                                ? 'border-[#EC4899] bg-[#EC4899]/12 text-[#EC4899]'
-                                : 'border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F]'
-                            }`}
-                          >
-                            <span className="text-lg">{cat.emoji}</span>
-                            <span className="min-w-0 flex-1 truncate">{cat.shortTitle}</span>
-                            {picked && <Check size={14} className="shrink-0" />}
-                          </button>
-                        );
-                      })}
+
+                    <div className="space-y-1.5">
+                      <p className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#7C3AED] dark:text-violet-300">
+                        All App Games Included
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {TOURNAMENT_CATEGORIES.filter((c) => c.group === 'app-games').map((cat) => {
+                          const picked = selectedCats.includes(cat.id);
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() => toggleHostCategory(cat.id)}
+                              className={`flex min-h-[50px] items-center gap-2 rounded-2xl border px-3 py-1.5 text-left text-xs font-bold transition-all cursor-pointer ${
+                                picked
+                                  ? 'border-[#EC4899] bg-[#EC4899]/12 text-[#EC4899]'
+                                  : 'border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F]'
+                              }`}
+                            >
+                              <span className="text-lg shrink-0">{cat.emoji}</span>
+                              <span className="min-w-0 flex-1 truncate">{cat.shortTitle}</span>
+                              {picked && <Check size={14} className="shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <p className="text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                        Fresh Visuals · Zero Solo Guess Overlap
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        {TOURNAMENT_CATEGORIES.filter((c) => c.group === 'fresh-visual').map((cat) => {
+                          const picked = selectedCats.includes(cat.id);
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              onClick={() => toggleHostCategory(cat.id)}
+                              className={`flex min-h-[50px] items-center gap-2 rounded-2xl border px-3 py-1.5 text-left text-xs font-bold transition-all cursor-pointer ${
+                                picked
+                                  ? 'border-[#EC4899] bg-[#EC4899]/12 text-[#EC4899]'
+                                  : 'border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F]'
+                              }`}
+                            >
+                              <span className="text-lg shrink-0">{cat.emoji}</span>
+                              <span className="min-w-0 flex-1 truncate">{cat.shortTitle}</span>
+                              {picked && <Check size={14} className="shrink-0" />}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
 

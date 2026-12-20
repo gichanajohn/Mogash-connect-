@@ -23,12 +23,12 @@ export function getNaturalVideoConstraints(
   facingMode: 'user' | 'environment',
   options?: { idealFps?: number; maxFps?: number }
 ): MediaTrackConstraints {
-  const idealFps = options?.idealFps ?? 24;
-  const maxFps = options?.maxFps ?? 30;
+  const idealFps = options?.idealFps ?? 30;
+  const maxFps = options?.maxFps ?? 60;
   return {
     facingMode: { ideal: facingMode },
-    width: { ideal: 1280, max: 1920 },
-    height: { ideal: 960, max: 1440 },
+    width: { ideal: 1920, max: 3840 },
+    height: { ideal: 1440, max: 2880 },
     frameRate: { ideal: idealFps, max: maxFps },
   };
 }

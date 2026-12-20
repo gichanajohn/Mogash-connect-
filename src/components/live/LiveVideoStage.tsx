@@ -1,4 +1,4 @@
-import { Loader2, MicOff, VideoOff } from 'lucide-react';
+import { Check, Loader2, MicOff, Plus, UserPlus, VideoOff } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CAMERA_ZOOM_DEFAULT,
@@ -9,11 +9,45 @@ import { computeLiveBeautyCss, type LiveBeautyState } from '../../lib/liveBeauty
 import { Avatar } from '../Avatar';
 import { FilterOverlayLayer } from '../media/FilterStrip';
 
+/**
+ * Mount once at the root of the Live screen so CSS `filter: url(#...)`
+ * applies real-time 8K/4K edge micro-sharpening cleanly across any tile.
+ */
+export function LiveHdFilterDefs() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="0"
+      height="0"
+      className="pointer-events-none absolute h-0 w-0 overflow-hidden"
+    >
+      <defs>
+        <filter id="live-hd-4k-crisp" colorInterpolationFilters="sRGB">
+          <feConvolveMatrix
+            order="3"
+            preserveAlpha="true"
+            kernelMatrix="0 -0.18 0 -0.18 1.72 -0.18 0 -0.18 0"
+          />
+        </filter>
+        <filter id="live-hd-8k-crisp" colorInterpolationFilters="sRGB">
+          <feConvolveMatrix
+            order="3"
+            preserveAlpha="true"
+            kernelMatrix="0 -0.32 0 -0.32 2.28 -0.32 0 -0.32 0"
+          />
+        </filter>
+      </defs>
+    </svg>
+  );
+}
+
 interface LiveVideoTileProps {
   stream: MediaStream | null;
   displayName: string;
   avatarUrl: string | null;
+  userId?: string;
   label?: string;
+  isHost?: boolean;
   isLocal?: boolean;
   mirrored?: boolean;
   mutedAudio?: boolean;
@@ -24,13 +58,19 @@ interface LiveVideoTileProps {
   connecting?: boolean;
   compact?: boolean;
   roundedClass?: string;
+  showFollowPlus?: boolean;
+  isFollowed?: boolean;
+  followBusy?: boolean;
+  onQuickFollow?: (userId: string) => void;
 }
 
 export function LiveVideoTile({
   stream,
   displayName,
   avatarUrl,
+  userId,
   label,
+  isHost = false,
   isLocal = false,
   mirrored = false,
   mutedAudio = false,
@@ -41,6 +81,10 @@ export function LiveVideoTile({
   connecting = false,
   compact = false,
   roundedClass = '',
+  showFollowPlus = false,
+  isFollowed = false,
+  followBusy = false,
+  onQuickFollow,
 }: LiveVideoTileProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -90,9 +134,27 @@ export function LiveVideoTile({
 
   const computedBeauty = useMemo(() => computeLiveBeautyCss(beauty), [beauty]);
 
-  const combinedFilter = [computedFilter?.cssFilter, computedBeauty.filterParts]
-    .filter(Boolean)
-    .join(' ') || undefined;
+  const hdClarityScore = Math.max(
+    computedFilter?.hdClarity ?? 0,
+    computedBeauty.clarityLevel
+  );
+  const sharpenUrl =
+    hdClarityScore >= 72
+      ? 'url(#live-hd-8k-crisp)'
+      : hdClarityScore >= 35
+      ? 'url(#live-hd-4k-crisp)'
+      : '';
+
+  const combinedFilter =
+    [
+      computedFilter?.cssFilter && computedFilter.cssFilter !== 'none'
+        ? computedFilter.cssFilter
+        : '',
+      computedBeauty.filterParts,
+      sharpenUrl,
+    ]
+      .filter(Boolean)
+      .join(' ') || undefined;
 
   const hasLiveVideoTrack = Boolean(
     stream &&
@@ -119,9 +181,16 @@ export function LiveVideoTile({
     .filter(Boolean)
     .join(' ') || undefined;
 
+  const canFollowHere = Boolean(showFollowPlus && userId && onQuickFollow && !isLocal);
+
   return (
     <div
       ref={containerRef}
+      data-live-slot="true"
+      data-live-host={isHost ? 'true' : 'false'}
+      data-live-mirrored={mirrored ? 'true' : 'false'}
+      data-live-rounded={roundedClass ? 'true' : 'false'}
+      data-live-name={label || displayName}
       className={`relative h-full w-full overflow-hidden bg-[#101018] ${roundedClass}`}
     >
       {/* Ambient blurred fill when showing wide/middle uncropped sensor framing */}
@@ -132,7 +201,16 @@ export function LiveVideoTile({
         muted
         aria-hidden="true"
         style={{
-          filter: `${combinedFilter ? `${combinedFilter} ` : ''}blur(26px) brightness(0.62)`,
+          filter: `${
+            [
+              computedFilter?.cssFilter && computedFilter.cssFilter !== 'none'
+                ? computedFilter.cssFilter
+                : '',
+              computedBeauty.filterParts,
+            ]
+              .filter(Boolean)
+              .join(' ')
+          } blur(26px) brightness(0.62)`,
           transform: mirrored ? 'scaleX(-1) scale(1.16)' : 'scale(1.16)',
         }}
         className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
@@ -142,6 +220,7 @@ export function LiveVideoTile({
 
       <video
         ref={videoRef}
+        data-live-main="true"
         autoPlay
         playsInline
         muted={isLocal || mutedAudio}
@@ -235,36 +314,108 @@ export function LiveVideoTile({
 
       {/* Fallback avatar when camera is off or stream is connecting */}
       {!hasLiveVideoTrack && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gradient-to-b from-[#1E1433] via-[#12121D] to-[#0B0B12] text-white px-2 text-center">
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-gradient-to-b from-[#1E1433] via-[#12121D] to-[#0B0B12] text-white px-2 text-center">
           <div className="relative">
-            <Avatar src={avatarUrl} name={displayName} size={compact ? 'md' : 'lg'} ring />
+            <Avatar src={avatarUrl} name={displayName} size={compact ? 'sm' : 'lg'} ring />
             {connecting && (
-              <span className="absolute -bottom-1 -right-1 flex h-6 w-6 items-center justify-center rounded-full bg-black/75">
-                <Loader2 size={13} className="animate-spin text-[#EC4899]" />
+              <span className="absolute -bottom-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/75">
+                <Loader2 size={11} className="animate-spin text-[#EC4899]" />
               </span>
             )}
           </div>
           {!compact && <p className="text-sm font-bold">{displayName}</p>}
-          <p className="inline-flex items-center gap-1 text-[11px] text-white/65">
+          <p className="inline-flex items-center gap-1 text-[10px] text-white/65">
             {connecting ? (
-              <span>{compact ? 'Connecting...' : 'Connecting live video...'}</span>
+              <span>{compact ? 'Joining...' : 'Connecting live video...'}</span>
             ) : (
               <>
-                <VideoOff size={12} />
-                <span>{compact ? 'Off' : 'Camera off'}</span>
+                <VideoOff size={11} />
+                <span>{compact ? 'Cam off' : 'Camera off'}</span>
               </>
             )}
           </p>
         </div>
       )}
 
-      {/* Optional compact corner name badge */}
-      {(label || micOff) && (
-        <div className="pointer-events-none absolute left-2 bottom-2 z-10 inline-flex items-center gap-1 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-bold text-white backdrop-blur-md">
-          {label && <span className="max-w-[120px] truncate">{label}</span>}
-          {micOff && <MicOff size={11} className="text-rose-400" />}
+      {/* Compact Participant Badge + TikTok Direct '+' Follow Button */}
+      {(label || micOff || canFollowHere) && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className="absolute left-1.5 bottom-1.5 z-20 inline-flex max-w-[calc(100%-12px)] items-center gap-1 rounded-full bg-black/68 py-0.5 pl-2 pr-1 text-[10px] font-bold text-white backdrop-blur-md shadow"
+        >
+          {label && (
+            <span className={`${compact ? 'max-w-[78px]' : 'max-w-[120px]'} truncate`}>
+              {label}
+            </span>
+          )}
+          {micOff && <MicOff size={10} className="shrink-0 text-rose-400" />}
+          {canFollowHere && (
+            <button
+              type="button"
+              disabled={followBusy || isFollowed}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (userId && onQuickFollow && !isFollowed) {
+                  onQuickFollow(userId);
+                }
+              }}
+              aria-label={isFollowed ? `Following ${displayName}` : `Follow ${displayName}`}
+              title={isFollowed ? 'Following' : `Follow ${displayName}`}
+              className={`ml-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full transition-all cursor-pointer ${
+                isFollowed
+                  ? 'bg-emerald-500 text-white'
+                  : 'bg-gradient-to-tr from-[#FE2C55] to-[#EC4899] text-white hover:scale-110 active:scale-95 shadow-[0_0_8px_rgba(254,44,85,0.65)]'
+              }`}
+            >
+              {followBusy ? (
+                <Loader2 size={10} className="animate-spin" />
+              ) : isFollowed ? (
+                <Check size={11} strokeWidth={3} />
+              ) : (
+                <Plus size={12} strokeWidth={3} />
+              )}
+            </button>
+          )}
         </div>
       )}
     </div>
+  );
+}
+
+interface LiveEmptyGuestSlotProps {
+  seatNumber: number;
+  isHost: boolean;
+  requested?: boolean;
+  onAction: () => void;
+  roundedClass?: string;
+}
+
+export function LiveEmptyGuestSlot({
+  seatNumber,
+  isHost,
+  requested = false,
+  onAction,
+  roundedClass = 'rounded-2xl',
+}: LiveEmptyGuestSlotProps) {
+  return (
+    <button
+      type="button"
+      data-live-slot="true"
+      data-live-empty="true"
+      data-live-rounded={roundedClass ? 'true' : 'false'}
+      data-live-name={`Seat ${seatNumber}`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onAction();
+      }}
+      className={`group flex h-full w-full flex-col items-center justify-center gap-1 border border-dashed border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/70 transition-colors cursor-pointer ${roundedClass}`}
+    >
+      <span className="flex h-8 w-8 items-center justify-center rounded-full bg-white/10 text-white/80 group-hover:bg-[#EC4899] group-hover:text-white transition-colors">
+        <UserPlus size={14} />
+      </span>
+      <span className="text-[10px] font-bold tracking-tight">
+        {isHost ? `Invite #${seatNumber}` : requested ? 'Requested' : `Join #${seatNumber}`}
+      </span>
+    </button>
   );
 }

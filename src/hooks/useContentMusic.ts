@@ -114,6 +114,18 @@ export function usePostMusicMap(postIds: string[]) {
     }
   }, []);
 
+  useEffect(() => {
+    if (!enabled) return;
+    const onMusicUpdated = (ev: Event) => {
+      const postId = (ev as CustomEvent<{ postId?: string }>).detail?.postId;
+      if (!postId) return;
+      if (!idsKey || !idsKey.split(',').includes(postId)) return;
+      void refreshPostMusic(postId);
+    };
+    window.addEventListener('tc:post-music-updated', onMusicUpdated);
+    return () => window.removeEventListener('tc:post-music-updated', onMusicUpdated);
+  }, [enabled, idsKey, refreshPostMusic]);
+
   const removePostMusicLocal = useCallback((postId: string) => {
     checkedIdsRef.current.delete(postId);
     setRawMap((prev) => {

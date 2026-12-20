@@ -218,6 +218,14 @@ export function useFeed(tab: FeedTab) {
     await fetchPage(0, 'refresh');
   }, [fetchPage]);
 
+  useEffect(() => {
+    const onFeedRefresh = () => {
+      void fetchPage(0, 'refresh');
+    };
+    window.addEventListener('tc:feed-refresh', onFeedRefresh);
+    return () => window.removeEventListener('tc:feed-refresh', onFeedRefresh);
+  }, [fetchPage]);
+
   const loadMore = useCallback(async () => {
     if (loading || loadingMore || refreshing || !hasMore) return;
     await fetchPage(pageRef.current + 1, 'more');

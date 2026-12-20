@@ -9,10 +9,14 @@ import {
   Gem,
   Gift,
   Heart,
+  HelpCircle,
   LayoutGrid,
+  Megaphone,
+  MessageSquarePlus,
   Mic,
   MicOff,
   Pin,
+  Plus,
   Radio,
   RotateCcw,
   Send,
@@ -22,6 +26,7 @@ import {
   Star,
   Swords,
   Target,
+  Timer,
   Trophy,
   UserPlus,
   Users,
@@ -29,6 +34,7 @@ import {
   VideoOff,
   Volume2,
   VolumeX,
+  Wand2,
   X,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
@@ -45,14 +51,22 @@ import {
 } from '../components/live/LiveGiftOverlay';
 import { LiveLayoutSheet } from '../components/live/LiveLayoutSheet';
 import {
+  LiveAskQuestionSheet,
   LiveBattleLaunchSheet,
   LiveGoalSheet,
+  LiveGuestsSheet,
   LivePollSheet,
   LiveSupportersSheet,
+  LiveToolsSheet,
 } from '../components/live/LiveSheets';
-import { LiveVideoTile } from '../components/live/LiveVideoStage';
+import {
+  LiveEmptyGuestSlot,
+  LiveHdFilterDefs,
+  LiveVideoTile,
+} from '../components/live/LiveVideoStage';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../hooks/useAuth';
+import { followUserRpc } from '../hooks/useFollow';
 import { useToast } from '../hooks/useToast';
 import { notifyWalletRefresh, useWallet } from '../hooks/useWallet';
 import {
@@ -70,6 +84,7 @@ import {
   LIVE_LOBBY_CHANNEL,
   LIVE_REACTION_EMOJIS,
   LIVE_STAGE_LAYOUTS,
+  MAX_LIVE_GUESTS,
   type LiveAudience,
   type LiveBroadcastMeta,
   type LiveChatMessage,
@@ -77,8 +92,11 @@ import {
   type LiveGiftEvent,
   type LiveGiftSupporter,
   type LiveGoal,
+  type LiveGuestParticipant,
+  type LiveHypeCountdown,
   type LivePKBattle,
   type LivePoll,
+  type LiveQuestionItem,
   type LiveReactionBurst,
   type LiveRole,
   type LiveStageLayout,
@@ -91,10 +109,16 @@ import {
   type LiveGiftDefinition,
 } from '../lib/liveGifts';
 import {
+  startLiveCompositeRecording,
+  type LiveCompositeRecorderHandle,
+} from '../lib/liveRecorder';
+import {
   playBattleStartSound,
   playBattleVictorySound,
   playGoalReachedSound,
   playLiveGiftSound,
+  playLiveSoundFx,
+  type LiveSoundFxId,
 } from '../lib/liveSound';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { fetchTournamentRtcConfig, TOURNAMENT_RTC_CONFIG } from '../lib/tournamentLive';
@@ -155,7 +179,7 @@ export function LiveStream() {
   // Media State
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [hostRemoteStream, setHostRemoteStream] = useState<MediaStream | null>(null);
-  const [coHostRemoteStream, setCoHostRemoteStream] = useState<MediaStream | null>(null);
+  const [guestRemoteStreams, setGuestRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [micEnabled, setMicEnabled] = useState(true);
   const [camEnabled, setCamEnabled] = useState(true);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
@@ -163,10 +187,10 @@ export function LiveStream() {
   const [mediaError, setMediaError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
 
-  // Recording State (Host local download)
+  // Full-Screen Live Composite Recording State
   const [isRecording, setIsRecording] = useState(false);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const recordedChunksRef = useRef<Blob[]>([]);
+  const compositeRecorderRef = useRef<LiveCompositeRecorderHandle | null>(null);
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Live Interactive State
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -176,17 +200,17 @@ export function LiveStream() {
   const [pinnedMessage, setPinnedMessage] = useState<LiveChatMessage | null>(null);
   const [commentInput, setCommentInput] = useState('');
   const [likesCount, setLikesCount] = useState(0);
+  const [likeMilestoneBanner, setLikeMilestoneBanner] = useState<string | null>(null);
   const [bursts, setBursts] = useState<LiveReactionBurst[]>([]);
   const [coHostRequests, setCoHostRequests] = useState<LiveCoHostRequest[]>([]);
   const [requestedCoHost, setRequestedCoHost] = useState(false);
-  const [activeCoHost, setActiveCoHost] = useState<{
-    userId: string;
-    username: string;
-    displayName: string;
-    avatarUrl: string | null;
-  } | null>(null);
+  const [activeGuests, setActiveGuests] = useState<LiveGuestParticipant[]>([]);
 
-  // TikTok-Level Gifts, Goal, Supporters, PK Battle & Poll State
+  // Direct '+' Follow state for Host & Guest Boxes
+  const [followedIds, setFollowedIds] = useState<Set<string>>(() => new Set());
+  const [followBusyIds, setFollowBusyIds] = useState<Set<string>>(() => new Set());
+
+  // TikTok-Level Gifts, Goal, Supporters, PK Battle, Poll & Special Live Tools State
   const [totalGiftScore, setTotalGiftScore] = useState(0);
   const [totalGems, setTotalGems] = useState(0);
   const [supporters, setSupporters] = useState<LiveGiftSupporter[]>([]);
@@ -201,6 +225,11 @@ export function LiveStream() {
   const [sendingGiftId, setSendingGiftId] = useState<string | null>(null);
   const [giftVaultOffline, setGiftVaultOffline] = useState(false);
   const [giftRecipientId, setGiftRecipientId] = useState('');
+  const [liveQuestions, setLiveQuestions] = useState<LiveQuestionItem[]>([]);
+  const [pinnedQuestion, setPinnedQuestion] = useState<LiveQuestionItem | null>(null);
+  const [announcement, setAnnouncement] = useState<string | null>(null);
+  const [hypeCountdown, setHypeCountdown] = useState<LiveHypeCountdown | null>(null);
+  const [hypeSecondsLeft, setHypeSecondsLeft] = useState(0);
 
   // Sheets & Modals
   const [viewersSheetOpen, setViewersSheetOpen] = useState(false);
@@ -210,31 +239,52 @@ export function LiveStream() {
   const [goalSheetOpen, setGoalSheetOpen] = useState(false);
   const [pollSheetOpen, setPollSheetOpen] = useState(false);
   const [battleSheetOpen, setBattleSheetOpen] = useState(false);
+  const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
+  const [askQuestionOpen, setAskQuestionOpen] = useState(false);
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
-  // Refs for stable event callbacks
+  // Primary guest alias for PK Battle compatibility
+  const activeCoHost = activeGuests[0] ?? null;
+  const coHostRemoteStream = activeCoHost ? guestRemoteStreams[activeCoHost.userId] ?? null : null;
+
+  // Refs for stable event & composite recorder callbacks
   const stageRef = useRef(stage);
   const roleRef = useRef(role);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const guestRemoteStreamsRef = useRef<Record<string, MediaStream>>({});
+  const hostRemoteStreamRef = useRef<MediaStream | null>(null);
   const metaRef = useRef<LiveBroadcastMeta | null>(null);
-  const activeCoHostRef = useRef(activeCoHost);
+  const activeGuestsRef = useRef<LiveGuestParticipant[]>(activeGuests);
+  const activeCoHostRef = useRef<LiveGuestParticipant | null>(activeCoHost);
   const viewersRef = useRef<LiveViewerInfo[]>([]);
   const filterIdRef = useRef(filterId);
   const beautyRef = useRef(beauty);
   const stageLayoutRef = useRef(stageLayout);
   const startedAtRef = useRef<number>(Date.now());
+  const elapsedSecRef = useRef(0);
   const peakViewersRef = useRef(0);
   const likesCountRef = useRef(0);
   const messagesCountRef = useRef(0);
+  const messagesRef = useRef<LiveChatMessage[]>(messages);
+  const pinnedMessageRef = useRef<LiveChatMessage | null>(pinnedMessage);
+  const pinnedQuestionRef = useRef<LiveQuestionItem | null>(pinnedQuestion);
+  const announcementRef = useRef<string | null>(announcement);
+  const hypeCountdownRef = useRef<LiveHypeCountdown | null>(hypeCountdown);
+  const giftBannersRef = useRef<ActiveGiftBanner[]>(giftBanners);
+  const giftTakeoverRef = useRef<ActiveGiftTakeover | null>(giftTakeover);
+  const burstsRef = useRef<LiveReactionBurst[]>(bursts);
   const totalGiftScoreRef = useRef(0);
   const totalGemsRef = useRef(0);
   const goalRef = useRef<LiveGoal | null>(null);
   const pkBattleRef = useRef<LivePKBattle | null>(null);
   const activePollRef = useRef<LivePoll | null>(null);
   const mutedPlaybackRef = useRef(mutedPlayback);
+  const micEnabledRef = useRef(micEnabled);
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
   const seenGiftIdsRef = useRef<Set<string>>(new Set());
+  const shownMilestonesRef = useRef<Set<number>>(new Set());
+  const milestoneTimerRef = useRef<number | null>(null);
   const takeoverTimerRef = useRef<number | null>(null);
   const comboTimerRef = useRef<number | null>(null);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
@@ -249,21 +299,34 @@ export function LiveStream() {
   stageRef.current = stage;
   roleRef.current = role;
   localStreamRef.current = localStream;
+  guestRemoteStreamsRef.current = guestRemoteStreams;
+  hostRemoteStreamRef.current = hostRemoteStream;
   metaRef.current = meta;
+  activeGuestsRef.current = activeGuests;
   activeCoHostRef.current = activeCoHost;
   viewersRef.current = viewers;
   filterIdRef.current = filterId;
   beautyRef.current = beauty;
   stageLayoutRef.current = stageLayout;
+  elapsedSecRef.current = elapsedSec;
   peakViewersRef.current = peakViewers;
   likesCountRef.current = likesCount;
   messagesCountRef.current = messages.length;
+  messagesRef.current = messages;
+  pinnedMessageRef.current = pinnedMessage;
+  pinnedQuestionRef.current = pinnedQuestion;
+  announcementRef.current = announcement;
+  hypeCountdownRef.current = hypeCountdown;
+  giftBannersRef.current = giftBanners;
+  giftTakeoverRef.current = giftTakeover;
+  burstsRef.current = bursts;
   totalGiftScoreRef.current = totalGiftScore;
   totalGemsRef.current = totalGems;
   goalRef.current = goal;
   pkBattleRef.current = pkBattle;
   activePollRef.current = activePoll;
   mutedPlaybackRef.current = mutedPlayback;
+  micEnabledRef.current = micEnabled;
 
   // Helpers
   const pushMessage = useCallback((msg: LiveChatMessage) => {
@@ -610,16 +673,12 @@ export function LiveStream() {
     }
   };
 
-  // Optional local recording for Host
+  // Full-Screen Live Composite Recording (captures stage tiles, filters, HUD overlays, gifts, comments & mixed audio)
   const stopRecording = useCallback(() => {
-    const rec = recorderRef.current;
+    const rec = compositeRecorderRef.current;
     if (!rec) return;
-    try {
-      if (rec.state !== 'inactive') rec.stop();
-    } catch {
-      // ignore
-    }
-    recorderRef.current = null;
+    rec.stop();
+    compositeRecorderRef.current = null;
     setIsRecording(false);
   }, []);
 
@@ -628,51 +687,165 @@ export function LiveStream() {
       stopRecording();
       return;
     }
-    const stream = localStreamRef.current;
-    if (!stream || typeof MediaRecorder === 'undefined') {
+    if (typeof MediaRecorder === 'undefined') {
       showToast('Recording is not supported in this browser.', 'error');
       return;
     }
     try {
-      recordedChunksRef.current = [];
-      const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
-        ? 'video/webm;codecs=vp9,opus'
-        : MediaRecorder.isTypeSupported('video/webm')
-        ? 'video/webm'
-        : '';
-      const rec = mimeType
-        ? new MediaRecorder(stream, { mimeType })
-        : new MediaRecorder(stream);
-
-      rec.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) recordedChunksRef.current.push(ev.data);
-      };
-      rec.onstop = () => {
-        const chunks = recordedChunksRef.current;
-        if (chunks.length > 0) {
-          const blob = new Blob(chunks, { type: rec.mimeType || 'video/webm' });
+      const handle = startLiveCompositeRecording(
+        () => ({
+          stageElement: stageContainerRef.current,
+          hostUsername: metaRef.current?.hostUsername || myUsername,
+          hostDisplayName: metaRef.current?.hostDisplayName || myDisplayName,
+          title: metaRef.current?.title || titleInput.trim() || undefined,
+          elapsedSec: elapsedSecRef.current,
+          viewerCount: viewersRef.current.length,
+          likesCount: likesCountRef.current,
+          totalGiftScore: totalGiftScoreRef.current,
+          filterId: filterIdRef.current,
+          beauty: beautyRef.current,
+          goal: goalRef.current,
+          pkBattle: pkBattleRef.current,
+          activePoll: activePollRef.current,
+          pinnedMessage: pinnedMessageRef.current,
+          pinnedQuestion: pinnedQuestionRef.current,
+          announcement: announcementRef.current,
+          hypeCountdown: hypeCountdownRef.current,
+          messages: messagesRef.current,
+          giftBanners: giftBannersRef.current,
+          giftTakeover: giftTakeoverRef.current,
+          bursts: burstsRef.current,
+          localStream: localStreamRef.current,
+          remoteStreams: [
+            ...(hostRemoteStreamRef.current ? [hostRemoteStreamRef.current] : []),
+            ...Object.values(guestRemoteStreamsRef.current),
+          ],
+          micEnabled: micEnabledRef.current,
+        }),
+        (blob) => {
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = `theophilux-live-${Date.now()}.webm`;
+          a.download = `theophilux-live-full-${Date.now()}.webm`;
           document.body.appendChild(a);
           a.click();
           a.remove();
           window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-          showToast('Saved your live replay download!', 'success');
+          showToast('Saved full-screen live replay with overlays!', 'success');
+        },
+        (errMsg) => {
+          showToast(errMsg, 'error');
+          setIsRecording(false);
+          compositeRecorderRef.current = null;
         }
-        recordedChunksRef.current = [];
-      };
-      rec.start(1000);
-      recorderRef.current = rec;
+      );
+      compositeRecorderRef.current = handle;
       setIsRecording(true);
-      showToast('Recording your live stream...', 'info');
+      showToast('Recording full live screen (video, guests, gifts & chat)...', 'info');
     } catch {
-      showToast('Could not start recording right now.', 'error');
+      showToast('Could not start screen recording right now.', 'error');
     }
   };
 
-  // WebRTC Signaling helpers
+  // Load current user's follow list so '+' follow badges on Host & Guest Boxes stay accurate
+  useEffect(() => {
+    if (!myId || !isSupabaseConfigured) return;
+    let active = true;
+    void supabase
+      .from('follows')
+      .select('following_id')
+      .eq('follower_id', myId)
+      .then(({ data }) => {
+        if (!active || !data) return;
+        const next = new Set<string>();
+        for (const row of data as Array<{ following_id: string }>) {
+          if (row?.following_id) next.add(row.following_id);
+        }
+        setFollowedIds(next);
+      });
+    return () => {
+      active = false;
+    };
+  }, [myId]);
+
+  // Direct TikTok-style '+' Follow handler for any Guest Box or Host
+  const handleQuickFollow = useCallback(
+    async (targetUserId: string, labelName?: string) => {
+      if (!myId || !targetUserId || targetUserId === myId) return;
+      if (followedIds.has(targetUserId) || followBusyIds.has(targetUserId)) return;
+
+      setFollowBusyIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetUserId);
+        return next;
+      });
+      // Optimistic follow update
+      setFollowedIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetUserId);
+        return next;
+      });
+
+      try {
+        await followUserRpc(targetUserId);
+        showToast(labelName ? `Following ${labelName}!` : 'Followed!', 'success');
+      } catch {
+        // Revert only if RPC failed
+        setFollowedIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetUserId);
+          return next;
+        });
+        showToast('Could not follow right now.', 'error');
+      } finally {
+        setFollowBusyIds((prev) => {
+          const next = new Set(prev);
+          next.delete(targetUserId);
+          return next;
+        });
+      }
+    },
+    [followBusyIds, followedIds, myId, showToast]
+  );
+
+  // Like milestone celebration tracker
+  const triggerLikeIncrement = useCallback((delta = 1) => {
+    setLikesCount((prev) => {
+      const next = prev + delta;
+      const milestones = [50, 100, 250, 500, 1000, 2500, 5000, 10000];
+      for (const m of milestones) {
+        if (prev < m && next >= m && !shownMilestonesRef.current.has(m)) {
+          shownMilestonesRef.current.add(m);
+          setLikeMilestoneBanner(`${formatCompactNumber(m)} Live Likes! ❤️🔥`);
+          playLiveSoundFx('sparkle', mutedPlaybackRef.current);
+          if (milestoneTimerRef.current) window.clearTimeout(milestoneTimerRef.current);
+          milestoneTimerRef.current = window.setTimeout(() => setLikeMilestoneBanner(null), 3200);
+          break;
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  // Hype countdown live second tick
+  useEffect(() => {
+    if (!hypeCountdown) {
+      setHypeSecondsLeft(0);
+      return;
+    }
+    const tick = () => {
+      const left = Math.max(0, Math.ceil((hypeCountdown.endsAtMs - Date.now()) / 1000));
+      setHypeSecondsLeft(left);
+      if (left <= 0) {
+        setHypeCountdown(null);
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 500);
+    return () => window.clearInterval(id);
+  }, [hypeCountdown]);
+
+  // WebRTC Signaling helpers (supports Host + up to 8 Guest Boxes)
   const ensurePeerConnection = useCallback(
     (peerId: string, sendRole: 'sender' | 'receiver', channel: RealtimeChannel) => {
       const existing = pcsRef.current.get(peerId);
@@ -713,24 +886,23 @@ export function LiveStream() {
         const currentMeta = metaRef.current;
         if (currentMeta && peerId === currentMeta.hostId) {
           setHostRemoteStream(remoteStream);
-        } else if (
-          activeCoHostRef.current?.userId === peerId ||
-          roleRef.current === 'host'
-        ) {
-          setCoHostRemoteStream(remoteStream);
-        } else if (roleRef.current === 'viewer') {
-          if (!currentMeta || peerId === currentMeta.hostId) {
-            setHostRemoteStream(remoteStream);
-          } else {
-            setCoHostRemoteStream(remoteStream);
-          }
+        } else {
+          setGuestRemoteStreams((prev) => ({
+            ...prev,
+            [peerId]: remoteStream,
+          }));
         }
       };
 
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          if (activeCoHostRef.current?.userId === peerId && pc.connectionState === 'failed') {
-            setCoHostRemoteStream(null);
+          if (pc.connectionState === 'failed') {
+            setGuestRemoteStreams((prev) => {
+              if (!(peerId in prev)) return prev;
+              const next = { ...prev };
+              delete next[peerId];
+              return next;
+            });
           }
         }
       };
@@ -744,10 +916,13 @@ export function LiveStream() {
     async (peerId: string, channel: RealtimeChannel) => {
       if (!localStreamRef.current || !peerId || peerId === myId) return;
       const pc = ensurePeerConnection(peerId, 'sender', channel);
+      const isRemoteBroadcaster =
+        peerId === metaRef.current?.hostId ||
+        activeGuestsRef.current.some((g) => g.userId === peerId);
       try {
         const offer = await pc.createOffer({
-          offerToReceiveAudio: roleRef.current === 'host' || peerId === metaRef.current?.hostId,
-          offerToReceiveVideo: roleRef.current === 'host' || peerId === metaRef.current?.hostId,
+          offerToReceiveAudio: roleRef.current === 'host' || isRemoteBroadcaster,
+          offerToReceiveVideo: roleRef.current === 'host' || isRemoteBroadcaster,
         });
         await pc.setLocalDescription(offer);
         await channel.send({
@@ -772,21 +947,27 @@ export function LiveStream() {
     async (lobbyCh: RealtimeChannel, override?: Partial<LiveBroadcastMeta>) => {
       const m = metaRef.current;
       if (!m || roleRef.current !== 'host') return;
+      const firstGuest = activeGuestsRef.current[0] ?? null;
       const next: LiveBroadcastMeta = {
         ...m,
         viewerCount: viewersRef.current.length,
+        likesCount: likesCountRef.current,
         filterId: filterIdRef.current,
         stageLayout: stageLayoutRef.current,
         beauty: beautyRef.current,
-        coHostId: activeCoHostRef.current?.userId ?? null,
-        coHostDisplayName: activeCoHostRef.current?.displayName ?? null,
-        coHostUsername: activeCoHostRef.current?.username ?? null,
-        coHostAvatarUrl: activeCoHostRef.current?.avatarUrl ?? null,
+        coHostId: firstGuest?.userId ?? null,
+        coHostDisplayName: firstGuest?.displayName ?? null,
+        coHostUsername: firstGuest?.username ?? null,
+        coHostAvatarUrl: firstGuest?.avatarUrl ?? null,
+        guests: activeGuestsRef.current,
         totalGiftScore: totalGiftScoreRef.current,
         totalGems: totalGemsRef.current,
         goal: goalRef.current,
         pkBattle: pkBattleRef.current,
         activePoll: activePollRef.current,
+        pinnedQuestion: pinnedQuestionRef.current,
+        announcement: announcementRef.current,
+        hypeCountdown: hypeCountdownRef.current,
         ...override,
       };
       metaRef.current = next;
@@ -799,7 +980,7 @@ export function LiveStream() {
     []
   );
 
-  // Sync filter, beauty look & stage layout changes to viewers + lobby while Host is live
+  // Sync filter, beauty look, guests & stage layout changes to viewers + lobby while Host is live
   useEffect(() => {
     if (stage !== 'live' || role !== 'host') return;
     if (roomChannelRef.current) {
@@ -810,14 +991,40 @@ export function LiveStream() {
           filterId,
           stageLayout,
           beauty,
-          coHost: activeCoHost,
+          guests: activeGuests,
+          coHost: activeGuests[0] ?? null,
+          likesCount,
+          announcement,
+          pinnedQuestion,
+          hypeCountdown,
         },
       });
     }
     if (lobbyChannelRef.current) {
-      void updateLobbyPresence(lobbyChannelRef.current, { filterId, stageLayout, beauty });
+      void updateLobbyPresence(lobbyChannelRef.current, {
+        filterId,
+        stageLayout,
+        beauty,
+        guests: activeGuests,
+        likesCount,
+        announcement,
+        pinnedQuestion,
+        hypeCountdown,
+      });
     }
-  }, [activeCoHost, beauty, filterId, role, stage, stageLayout, updateLobbyPresence]);
+  }, [
+    activeGuests,
+    announcement,
+    beauty,
+    filterId,
+    hypeCountdown,
+    likesCount,
+    pinnedQuestion,
+    role,
+    stage,
+    stageLayout,
+    updateLobbyPresence,
+  ]);
 
   // Connect to the Live Room (Host starts broadcast OR Viewer joins)
   const connectToRoom = useCallback(
@@ -876,16 +1083,23 @@ export function LiveStream() {
           if (foundHost.beauty) {
             setBeauty(foundHost.beauty);
           }
-          if (foundHost.coHostId) {
-            setActiveCoHost({
-              userId: foundHost.coHostId,
-              username: foundHost.coHostUsername || 'guest',
-              displayName: foundHost.coHostDisplayName || 'Guest',
-              avatarUrl: foundHost.coHostAvatarUrl || null,
-            });
+          if (typeof foundHost.likesCount === 'number' && foundHost.likesCount > likesCountRef.current) {
+            setLikesCount(foundHost.likesCount);
+          }
+          if (Array.isArray(foundHost.guests)) {
+            setActiveGuests(foundHost.guests);
+          } else if (foundHost.coHostId) {
+            setActiveGuests([
+              {
+                userId: foundHost.coHostId,
+                username: foundHost.coHostUsername || 'guest',
+                displayName: foundHost.coHostDisplayName || 'Guest',
+                avatarUrl: foundHost.coHostAvatarUrl || null,
+              },
+            ]);
           } else {
-            setActiveCoHost(null);
-            setCoHostRemoteStream(null);
+            setActiveGuests([]);
+            setGuestRemoteStreams({});
           }
           if (typeof foundHost.totalGiftScore === 'number' && foundHost.totalGiftScore > totalGiftScoreRef.current) {
             setTotalGiftScore(foundHost.totalGiftScore);
@@ -901,6 +1115,15 @@ export function LiveStream() {
           }
           if (foundHost.activePoll && !activePollRef.current) {
             setActivePoll(foundHost.activePoll);
+          }
+          if (foundHost.announcement !== undefined) {
+            setAnnouncement(foundHost.announcement ?? null);
+          }
+          if (foundHost.pinnedQuestion !== undefined) {
+            setPinnedQuestion(foundHost.pinnedQuestion ?? null);
+          }
+          if (foundHost.hypeCountdown !== undefined) {
+            setHypeCountdown(foundHost.hypeCountdown ?? null);
           }
         }
 
@@ -940,10 +1163,13 @@ export function LiveStream() {
             const uid = raw?.userId ? String(raw.userId) : '';
             if (uid) {
               closePeerConnection(uid);
-              if (activeCoHostRef.current?.userId === uid) {
-                setActiveCoHost(null);
-                setCoHostRemoteStream(null);
-              }
+              setActiveGuests((prev) => prev.filter((g) => g.userId !== uid));
+              setGuestRemoteStreams((prev) => {
+                if (!(uid in prev)) return prev;
+                const next = { ...prev };
+                delete next[uid];
+                return next;
+              });
               if (!joiningAsHost && metaRef.current?.hostId === uid) {
                 setEndReason('The host left the broadcast.');
                 setStage('ended');
@@ -1026,8 +1252,25 @@ export function LiveStream() {
         })
         .on('broadcast', { event: 'reaction' }, ({ payload }) => {
           const emoji = String(payload?.emoji || '❤️');
+          const count = Math.max(1, Math.min(20, Number(payload?.count) || 1));
           spawnBurst(emoji);
-          setLikesCount((c) => c + 1);
+          triggerLikeIncrement(count);
+        })
+        .on('broadcast', { event: 'question-submit' }, ({ payload }) => {
+          const q = payload as LiveQuestionItem;
+          if (!q?.id || !q?.text) return;
+          setLiveQuestions((prev) =>
+            prev.some((x) => x.id === q.id) ? prev : [...prev.slice(-30), q]
+          );
+          if (roleRef.current === 'host') {
+            showToast(`Q&A from @${q.username}`, 'info');
+          }
+        })
+        .on('broadcast', { event: 'sound-fx' }, ({ payload }) => {
+          const fx = payload?.fx as LiveSoundFxId | undefined;
+          if (fx) {
+            playLiveSoundFx(fx, mutedPlaybackRef.current);
+          }
         })
         .on('broadcast', { event: 'meta-update' }, ({ payload }) => {
           if (typeof payload?.filterId === 'string') {
@@ -1039,10 +1282,33 @@ export function LiveStream() {
           if (payload?.beauty && typeof payload.beauty === 'object') {
             setBeauty(payload.beauty as LiveBeautyState);
           }
-          if (payload && 'coHost' in payload) {
-            const ch = payload.coHost as typeof activeCoHost;
-            setActiveCoHost(ch ?? null);
-            if (!ch) setCoHostRemoteStream(null);
+          if (typeof payload?.likesCount === 'number' && payload.likesCount > likesCountRef.current) {
+            setLikesCount(payload.likesCount);
+          }
+          if (payload && 'announcement' in payload) {
+            setAnnouncement((payload.announcement as string | null) ?? null);
+          }
+          if (payload && 'pinnedQuestion' in payload) {
+            setPinnedQuestion((payload.pinnedQuestion as LiveQuestionItem | null) ?? null);
+          }
+          if (payload && 'hypeCountdown' in payload) {
+            setHypeCountdown((payload.hypeCountdown as LiveHypeCountdown | null) ?? null);
+          }
+          if (Array.isArray(payload?.guests)) {
+            const nextList = payload.guests as LiveGuestParticipant[];
+            setActiveGuests(nextList);
+            const activeIds = new Set(nextList.map((g) => g.userId));
+            setGuestRemoteStreams((prev) => {
+              const cleaned: Record<string, MediaStream> = {};
+              for (const [k, v] of Object.entries(prev)) {
+                if (activeIds.has(k)) cleaned[k] = v;
+              }
+              return cleaned;
+            });
+          } else if (payload && 'coHost' in payload) {
+            const ch = payload.coHost as LiveGuestParticipant | null;
+            setActiveGuests(ch ? [ch] : []);
+            if (!ch) setGuestRemoteStreams({});
           }
         })
         .on('broadcast', { event: 'cohost-request' }, ({ payload }) => {
@@ -1059,23 +1325,36 @@ export function LiveStream() {
           setRequestedCoHost(false);
           const stream = await acquireCameraMic('user');
           if (!stream) {
-            showToast('Could not access camera to join as co-host.', 'error');
+            showToast('Could not access camera to join as guest.', 'error');
             return;
           }
           setRole('cohost');
           roleRef.current = 'cohost';
-          setActiveCoHost({
-            userId: myId,
-            username: myUsername,
-            displayName: myDisplayName,
-            avatarUrl: myAvatarUrl,
+          setActiveGuests((prev) => {
+            if (prev.some((g) => g.userId === myId)) return prev;
+            return [
+              ...prev,
+              {
+                userId: myId,
+                username: myUsername,
+                displayName: myDisplayName,
+                avatarUrl: myAvatarUrl,
+                isVerified: myVerified,
+                joinedAtMs: Date.now(),
+              },
+            ];
           });
-          showToast("You're now live on split-screen!", 'success');
+          showToast("You're now live in a guest box!", 'success');
 
-          // Connect WebRTC to Host AND every viewer in the room
+          // Mesh WebRTC to Host, active Guests, and all Viewers
           const hostId = metaRef.current?.hostId;
           if (hostId) {
             void sendOfferToPeer(hostId, channel);
+          }
+          for (const g of activeGuestsRef.current) {
+            if (g.userId !== myId) {
+              void sendOfferToPeer(g.userId, channel);
+            }
           }
           for (const v of viewersRef.current) {
             if (v.userId !== myId) {
@@ -1090,18 +1369,21 @@ export function LiveStream() {
             closeAllPeerConnections();
             setRole('viewer');
             roleRef.current = 'viewer';
-            setActiveCoHost(null);
+            setActiveGuests((prev) => prev.filter((g) => g.userId !== myId));
             showToast('You returned to watching live.', 'info');
             void channel.send({
               type: 'broadcast',
               event: 'viewer-ready',
               payload: { userId: myId },
             });
-          } else {
-            if (activeCoHostRef.current?.userId === targetId) {
-              setActiveCoHost(null);
-              setCoHostRemoteStream(null);
-            }
+          } else if (targetId) {
+            setActiveGuests((prev) => prev.filter((g) => g.userId !== targetId));
+            setGuestRemoteStreams((prev) => {
+              if (!(targetId in prev)) return prev;
+              const next = { ...prev };
+              delete next[targetId];
+              return next;
+            });
           }
         })
         .on('broadcast', { event: 'gift' }, ({ payload }) => {
@@ -1154,6 +1436,7 @@ export function LiveStream() {
         })
         .on('broadcast', { event: 'end-live' }, () => {
           if (roleRef.current !== 'host') {
+            stopRecording();
             closeAllPeerConnections();
             stopLocalMedia();
             setEndReason('This live broadcast has ended.');
@@ -1223,6 +1506,8 @@ export function LiveStream() {
       showToast,
       spawnBurst,
       stopLocalMedia,
+      stopRecording,
+      triggerLikeIncrement,
       updateLobbyPresence,
     ]
   );
@@ -1237,6 +1522,7 @@ export function LiveStream() {
     void connectToRoom(paramRoomId, false);
 
     return () => {
+      stopRecording();
       closeAllPeerConnections();
       stopLocalMedia();
       if (roomChannelRef.current) {
@@ -1248,7 +1534,15 @@ export function LiveStream() {
         lobbyChannelRef.current = null;
       }
     };
-  }, [closeAllPeerConnections, connectToRoom, isSetupRoute, myId, paramRoomId, stopLocalMedia]);
+  }, [
+    closeAllPeerConnections,
+    connectToRoom,
+    isSetupRoute,
+    myId,
+    paramRoomId,
+    stopLocalMedia,
+    stopRecording,
+  ]);
 
   // Host triggers Go Live from setup screen
   const handleStartLive = async () => {
@@ -1276,9 +1570,11 @@ export function LiveStream() {
         audience,
         startedAtMs,
         viewerCount: 0,
+        likesCount: 0,
         filterId,
         stageLayout,
         beauty,
+        guests: [],
       };
       metaRef.current = hostMeta;
       setMeta(hostMeta);
@@ -1362,20 +1658,55 @@ export function LiveStream() {
     });
   };
 
-  // Send reaction burst
+  // Send reaction burst (with milestone-aware like counter)
   const handleSendReaction = (emoji: string) => {
     spawnBurst(emoji);
-    setLikesCount((c) => c + 1);
+    triggerLikeIncrement(1);
+    playLiveSoundFx('pop', mutedPlaybackRef.current);
     void roomChannelRef.current?.send({
       type: 'broadcast',
       event: 'reaction',
-      payload: { emoji, userId: myId },
+      payload: { emoji, userId: myId, count: 1 },
     });
   };
 
-  // Viewer requests to co-host
+  // Viewer submits Q&A Question
+  const handleSubmitQuestion = (text: string) => {
+    if (!myId || !roomChannelRef.current) return;
+    const q: LiveQuestionItem = {
+      id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: myId,
+      username: myUsername,
+      displayName: myDisplayName,
+      avatarUrl: myAvatarUrl,
+      text: text.slice(0, 140),
+      createdAtMs: Date.now(),
+    };
+    setLiveQuestions((prev) => [...prev.slice(-30), q]);
+    void roomChannelRef.current.send({
+      type: 'broadcast',
+      event: 'question-submit',
+      payload: q,
+    });
+    showToast('Question sent to host!', 'success');
+  };
+
+  const handlePlaySoundFx = (fx: LiveSoundFxId) => {
+    playLiveSoundFx(fx, mutedPlaybackRef.current);
+    void roomChannelRef.current?.send({
+      type: 'broadcast',
+      event: 'sound-fx',
+      payload: { fx },
+    });
+  };
+
+  // Viewer requests to join Guest Box (up to 8 boxes)
   const handleRequestCoHost = () => {
     if (requestedCoHost || !roomChannelRef.current || !myId) return;
+    if (activeGuests.length >= MAX_LIVE_GUESTS) {
+      showToast(`All ${MAX_LIVE_GUESTS} guest boxes are full right now.`, 'info');
+      return;
+    }
     setRequestedCoHost(true);
     const req: LiveCoHostRequest = {
       userId: myId,
@@ -1390,40 +1721,81 @@ export function LiveStream() {
       event: 'cohost-request',
       payload: req,
     });
-    showToast('Request sent to host!', 'success');
+    showToast('Join request sent to host!', 'success');
   };
 
-  const handleAcceptCoHost = async (req: LiveCoHostRequest) => {
-    setCoHostRequests((prev) => prev.filter((r) => r.userId !== req.userId));
-    setRequestsSheetOpen(false);
-    const nextGuest = {
-      userId: req.userId,
-      username: req.username,
-      displayName: req.displayName,
-      avatarUrl: req.avatarUrl,
-    };
-    setActiveCoHost(nextGuest);
+  const addGuestToStage = async (guest: LiveGuestParticipant) => {
+    if (activeGuestsRef.current.some((g) => g.userId === guest.userId)) return;
+    if (activeGuestsRef.current.length >= MAX_LIVE_GUESTS) {
+      showToast(`Guest Box limit (${MAX_LIVE_GUESTS}) reached.`, 'info');
+      return;
+    }
+    const nextGuests = [...activeGuestsRef.current, guest];
+    setActiveGuests(nextGuests);
+    // Automatically expand stage to Guest Box 8 when 2+ guests are on screen unless already multi-box
+    if (
+      nextGuests.length >= 2 &&
+      stageLayoutRef.current !== 'guest-box-8' &&
+      stageLayoutRef.current !== 'guest-box-4'
+    ) {
+      setStageLayout(nextGuests.length > 3 ? 'guest-box-8' : 'guest-box-4');
+    }
     await roomChannelRef.current?.send({
       type: 'broadcast',
       event: 'cohost-accepted',
-      payload: { userId: req.userId },
+      payload: { userId: guest.userId },
     });
     pushMessage({
-      id: `ch-${Date.now()}`,
-      userId: req.userId,
-      username: req.username,
-      displayName: req.displayName,
-      avatarUrl: req.avatarUrl,
-      isVerified: req.isVerified,
-      text: 'joined the live stream',
+      id: `ch-${Date.now()}-${guest.userId}`,
+      userId: guest.userId,
+      username: guest.username,
+      displayName: guest.displayName,
+      avatarUrl: guest.avatarUrl,
+      isVerified: Boolean(guest.isVerified),
+      text: `joined guest box #${nextGuests.length}`,
       kind: 'cohost_event',
       createdAtMs: Date.now(),
     });
   };
 
+  const handleAcceptCoHost = async (req: LiveCoHostRequest) => {
+    setCoHostRequests((prev) => prev.filter((r) => r.userId !== req.userId));
+    await addGuestToStage({
+      userId: req.userId,
+      username: req.username,
+      displayName: req.displayName,
+      avatarUrl: req.avatarUrl,
+      isVerified: req.isVerified,
+      joinedAtMs: Date.now(),
+    });
+  };
+
+  const handleInviteViewerToBox = async (v: LiveViewerInfo) => {
+    await addGuestToStage({
+      userId: v.userId,
+      username: v.username,
+      displayName: v.displayName,
+      avatarUrl: v.avatarUrl,
+      isVerified: v.isVerified,
+      joinedAtMs: Date.now(),
+    });
+    showToast(`Invited ${v.displayName} into Guest Box!`, 'success');
+  };
+
+  const handleToggleGuestMute = (targetUserId: string) => {
+    setActiveGuests((prev) =>
+      prev.map((g) => (g.userId === targetUserId ? { ...g, micMuted: !g.micMuted } : g))
+    );
+  };
+
   const handleRemoveCoHost = async (targetUserId: string) => {
-    setActiveCoHost(null);
-    setCoHostRemoteStream(null);
+    setActiveGuests((prev) => prev.filter((g) => g.userId !== targetUserId));
+    setGuestRemoteStreams((prev) => {
+      if (!(targetUserId in prev)) return prev;
+      const next = { ...prev };
+      delete next[targetUserId];
+      return next;
+    });
     closePeerConnection(targetUserId);
     await roomChannelRef.current?.send({
       type: 'broadcast',
@@ -1706,6 +2078,7 @@ export function LiveStream() {
   // Cleanup if host navigates away
   useEffect(() => {
     return () => {
+      if (milestoneTimerRef.current) window.clearTimeout(milestoneTimerRef.current);
       stopRecording();
       closeAllPeerConnections();
       if (lobbyChannelRef.current) {
@@ -1717,11 +2090,12 @@ export function LiveStream() {
     };
   }, [closeAllPeerConnections, stopRecording]);
 
-  const isSplitScreen = Boolean(activeCoHost);
+  const isSplitScreen = activeGuests.length > 0;
 
   const stageHostDisplay = useMemo(() => {
     if (role === 'host') {
       return {
+        userId: myId,
         stream: localStream,
         name: myDisplayName,
         avatar: myAvatarUrl,
@@ -1733,6 +2107,7 @@ export function LiveStream() {
       };
     }
     return {
+      userId: meta?.hostId ?? '',
       stream: hostRemoteStream,
       name: meta?.hostDisplayName || 'Host',
       avatar: meta?.hostAvatarUrl ?? null,
@@ -1749,47 +2124,62 @@ export function LiveStream() {
     localStream,
     meta?.hostAvatarUrl,
     meta?.hostDisplayName,
+    meta?.hostId,
     micEnabled,
     myAvatarUrl,
     myDisplayName,
+    myId,
     role,
   ]);
 
-  const stageCoHostDisplay = useMemo(() => {
-    if (!activeCoHost) return null;
-    if (role === 'cohost') {
-      return {
-        stream: localStream,
-        name: myDisplayName,
-        avatar: myAvatarUrl,
-        isLocal: true,
-        mirrored: facingMode === 'user',
-        camOff: !camEnabled,
-        micOff: !micEnabled,
-        connecting: false,
-      };
-    }
-    return {
-      stream: coHostRemoteStream,
-      name: activeCoHost.displayName,
-      avatar: activeCoHost.avatarUrl,
-      isLocal: false,
-      mirrored: false,
-      camOff: false,
-      micOff: false,
-      connecting: !coHostRemoteStream,
-    };
-  }, [
-    activeCoHost,
-    camEnabled,
-    coHostRemoteStream,
-    facingMode,
-    localStream,
-    micEnabled,
-    myAvatarUrl,
-    myDisplayName,
-    role,
-  ]);
+  const stageGuestsList = useMemo(
+    () =>
+      activeGuests.slice(0, MAX_LIVE_GUESTS).map((g) => {
+        const isMe = g.userId === myId && role === 'cohost';
+        if (isMe) {
+          return {
+            userId: g.userId,
+            username: myUsername,
+            stream: localStream,
+            name: myDisplayName,
+            avatar: myAvatarUrl,
+            isLocal: true,
+            mirrored: facingMode === 'user',
+            camOff: !camEnabled,
+            micOff: !micEnabled || Boolean(g.micMuted),
+            connecting: false,
+          };
+        }
+        const remote = guestRemoteStreams[g.userId] ?? null;
+        return {
+          userId: g.userId,
+          username: g.username,
+          stream: remote,
+          name: g.displayName || g.username,
+          avatar: g.avatarUrl,
+          isLocal: false,
+          mirrored: false,
+          camOff: false,
+          micOff: Boolean(g.micMuted),
+          connecting: !remote,
+        };
+      }),
+    [
+      activeGuests,
+      camEnabled,
+      facingMode,
+      guestRemoteStreams,
+      localStream,
+      micEnabled,
+      myAvatarUrl,
+      myDisplayName,
+      myId,
+      myUsername,
+      role,
+    ]
+  );
+
+  const stageCoHostDisplay = stageGuestsList[0] ?? null;
 
   // Double-tap screen for heart reaction
   const handleStageTap = () => {
@@ -1835,8 +2225,8 @@ export function LiveStream() {
                 <p className="text-lg font-extrabold tabular-nums">{summary.peakViewers}</p>
               </div>
               <div className="rounded-2xl border border-white/8 bg-[#0B0B12] p-3">
-                <p className="text-[11px] text-white/55">Reactions</p>
-                <p className="text-lg font-extrabold tabular-nums">{summary.totalLikes}</p>
+                <p className="text-[11px] text-white/55">Live Likes</p>
+                <p className="text-lg font-extrabold tabular-nums">{formatCompactNumber(summary.totalLikes)}</p>
               </div>
               <div className="rounded-2xl border border-white/8 bg-[#0B0B12] p-3">
                 <p className="text-[11px] text-white/55">Comments</p>
@@ -1872,15 +2262,137 @@ export function LiveStream() {
     );
   }
 
+  const hostUserId = meta?.hostId || (role === 'host' ? myId : '');
+  const showHostFollowPlus = Boolean(
+    stage === 'live' && hostUserId && hostUserId !== myId
+  );
+
   return (
     <div className="fixed inset-0 z-50 flex justify-center bg-black text-white">
+      <LiveHdFilterDefs />
       <div
+        ref={stageContainerRef}
         onClick={handleStageTap}
         className="relative flex h-[100dvh] w-full max-w-[480px] flex-col overflow-hidden bg-[#0B0B12]"
       >
-        {/* Full-Screen Single OR Multi-Layout Live Stage */}
+        {/* Full-Screen Single OR Multi-Layout / Guest Box 8 Live Stage */}
         {(() => {
           const layoutMeta = LIVE_STAGE_LAYOUTS.find((l) => l.id === stageLayout);
+          const isMultiGuestMode =
+            stage === 'live' &&
+            (stageLayout === 'guest-box-8' ||
+              stageLayout === 'guest-box-4' ||
+              stageGuestsList.length >= 2);
+
+          if (isMultiGuestMode) {
+            const targetBoxes =
+              stageLayout === 'guest-box-4' && stageGuestsList.length <= 3
+                ? 4
+                : 9;
+            const gridColsRows =
+              targetBoxes === 4
+                ? 'grid-cols-2 grid-rows-2'
+                : 'grid-cols-3 grid-rows-3';
+            const emptySeatCount = Math.max(0, targetBoxes - 1 - stageGuestsList.length);
+
+            return (
+              <div
+                className={`absolute inset-0 grid ${gridColsRows} gap-1.5 bg-gradient-to-b from-[#1A102E] via-[#0B0B14] to-[#1A0C1D] px-2 pt-[70px] pb-[118px]`}
+              >
+                {/* Box #1: Host */}
+                <div className="relative h-full w-full overflow-hidden rounded-2xl border border-[#EC4899]/40 shadow-lg">
+                  <LiveVideoTile
+                    stream={stageHostDisplay.stream}
+                    displayName={stageHostDisplay.name}
+                    avatarUrl={stageHostDisplay.avatar}
+                    userId={stageHostDisplay.userId}
+                    label={`${stageHostDisplay.name} · Host`}
+                    isHost
+                    isLocal={stageHostDisplay.isLocal}
+                    mirrored={stageHostDisplay.mirrored}
+                    mutedAudio={mutedPlayback}
+                    camOff={stageHostDisplay.camOff}
+                    micOff={stageHostDisplay.micOff}
+                    filterId={filterId}
+                    beauty={beauty}
+                    connecting={stageHostDisplay.connecting}
+                    compact
+                    roundedClass="rounded-2xl"
+                    showFollowPlus={showHostFollowPlus}
+                    isFollowed={followedIds.has(hostUserId)}
+                    followBusy={followBusyIds.has(hostUserId)}
+                    onQuickFollow={(uid) => void handleQuickFollow(uid, stageHostDisplay.name)}
+                  />
+                </div>
+
+                {/* Occupied Guest Boxes (up to 8 Guests) */}
+                {stageGuestsList.map((g) => {
+                  const canManageBox = role === 'host' || g.userId === myId;
+                  return (
+                    <div
+                      key={g.userId}
+                      className="relative h-full w-full overflow-hidden rounded-2xl border border-white/15 bg-black shadow-lg"
+                    >
+                      <LiveVideoTile
+                        stream={g.stream}
+                        displayName={g.name}
+                        avatarUrl={g.avatar}
+                        userId={g.userId}
+                        label={g.name}
+                        isLocal={g.isLocal}
+                        mirrored={g.mirrored}
+                        mutedAudio={mutedPlayback || g.micOff}
+                        camOff={g.camOff}
+                        micOff={g.micOff}
+                        filterId="normal"
+                        connecting={g.connecting}
+                        compact
+                        roundedClass="rounded-2xl"
+                        showFollowPlus={g.userId !== myId}
+                        isFollowed={followedIds.has(g.userId)}
+                        followBusy={followBusyIds.has(g.userId)}
+                        onQuickFollow={(uid) => void handleQuickFollow(uid, g.name)}
+                      />
+                      {canManageBox && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleRemoveCoHost(g.userId);
+                          }}
+                          aria-label={role === 'host' ? `Remove ${g.name}` : 'Leave guest box'}
+                          className="absolute right-1.5 top-1.5 z-20 flex h-6 w-6 items-center justify-center rounded-full bg-black/75 text-rose-300 backdrop-blur-md hover:bg-rose-600 hover:text-white cursor-pointer"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+
+                {/* Open Interactive Empty Guest Seats up to Box 8 */}
+                {Array.from({ length: emptySeatCount }).map((_, idx) => {
+                  const seatNumber = stageGuestsList.length + idx + 1;
+                  return (
+                    <LiveEmptyGuestSlot
+                      key={`empty-seat-${seatNumber}`}
+                      seatNumber={seatNumber}
+                      isHost={role === 'host'}
+                      requested={requestedCoHost}
+                      onAction={() => {
+                        if (role === 'host') {
+                          setRequestsSheetOpen(true);
+                        } else {
+                          handleRequestCoHost();
+                        }
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            );
+          }
+
           const effectiveLayout: LiveStageLayout =
             stage !== 'live'
               ? stageLayout === 'card-frame'
@@ -1895,12 +2407,12 @@ export function LiveStream() {
               : 'solo';
 
           const removeBtn =
-            (role === 'host' || role === 'cohost') && activeCoHost ? (
+            (role === 'host' || role === 'cohost') && stageCoHostDisplay ? (
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
-                  void handleRemoveCoHost(activeCoHost.userId);
+                  void handleRemoveCoHost(stageCoHostDisplay.userId);
                 }}
                 className="absolute right-2.5 top-2.5 z-20 inline-flex min-h-[28px] items-center gap-1 rounded-full bg-black/70 px-2.5 text-[10px] font-bold text-rose-300 backdrop-blur-md hover:bg-black/85 cursor-pointer"
               >
@@ -1917,6 +2429,8 @@ export function LiveStream() {
                     stream={stageHostDisplay.stream}
                     displayName={stageHostDisplay.name}
                     avatarUrl={stageHostDisplay.avatar}
+                    userId={stageHostDisplay.userId}
+                    isHost
                     isLocal={stageHostDisplay.isLocal}
                     mirrored={stageHostDisplay.mirrored}
                     mutedAudio={mutedPlayback}
@@ -1926,6 +2440,10 @@ export function LiveStream() {
                     beauty={beauty}
                     connecting={stageHostDisplay.connecting}
                     roundedClass="rounded-3xl"
+                    showFollowPlus={showHostFollowPlus}
+                    isFollowed={followedIds.has(hostUserId)}
+                    followBusy={followBusyIds.has(hostUserId)}
+                    onQuickFollow={(uid) => void handleQuickFollow(uid, stageHostDisplay.name)}
                   />
                 </div>
               </div>
@@ -1940,7 +2458,9 @@ export function LiveStream() {
                     stream={stageHostDisplay.stream}
                     displayName={stageHostDisplay.name}
                     avatarUrl={stageHostDisplay.avatar}
+                    userId={stageHostDisplay.userId}
                     label={`${stageHostDisplay.name} (Host)`}
+                    isHost
                     isLocal={stageHostDisplay.isLocal}
                     mirrored={stageHostDisplay.mirrored}
                     mutedAudio={mutedPlayback}
@@ -1950,6 +2470,10 @@ export function LiveStream() {
                     beauty={beauty}
                     connecting={stageHostDisplay.connecting}
                     roundedClass="rounded-3xl"
+                    showFollowPlus={showHostFollowPlus}
+                    isFollowed={followedIds.has(hostUserId)}
+                    followBusy={followBusyIds.has(hostUserId)}
+                    onQuickFollow={(uid) => void handleQuickFollow(uid, stageHostDisplay.name)}
                   />
                 </div>
                 <div className="relative aspect-[3/5] w-full overflow-hidden rounded-3xl border border-white/15 shadow-2xl">
@@ -1957,15 +2481,20 @@ export function LiveStream() {
                     stream={stageCoHostDisplay.stream}
                     displayName={stageCoHostDisplay.name}
                     avatarUrl={stageCoHostDisplay.avatar}
+                    userId={stageCoHostDisplay.userId}
                     label={stageCoHostDisplay.name}
                     isLocal={stageCoHostDisplay.isLocal}
                     mirrored={stageCoHostDisplay.mirrored}
-                    mutedAudio={mutedPlayback}
+                    mutedAudio={mutedPlayback || stageCoHostDisplay.micOff}
                     camOff={stageCoHostDisplay.camOff}
                     micOff={stageCoHostDisplay.micOff}
                     filterId="normal"
                     connecting={stageCoHostDisplay.connecting}
                     roundedClass="rounded-3xl"
+                    showFollowPlus={stageCoHostDisplay.userId !== myId}
+                    isFollowed={followedIds.has(stageCoHostDisplay.userId)}
+                    followBusy={followBusyIds.has(stageCoHostDisplay.userId)}
+                    onQuickFollow={(uid) => void handleQuickFollow(uid, stageCoHostDisplay.name)}
                   />
                   {removeBtn}
                 </div>
@@ -1983,14 +2512,20 @@ export function LiveStream() {
                   stream={mainTile.stream}
                   displayName={mainTile.name}
                   avatarUrl={mainTile.avatar}
+                  userId={mainTile.userId}
+                  isHost={hostIsMain}
                   isLocal={mainTile.isLocal}
                   mirrored={mainTile.mirrored}
-                  mutedAudio={mutedPlayback}
+                  mutedAudio={mutedPlayback || mainTile.micOff}
                   camOff={mainTile.camOff}
                   micOff={mainTile.micOff}
                   filterId={hostIsMain ? filterId : 'normal'}
                   beauty={hostIsMain ? beauty : null}
                   connecting={mainTile.connecting}
+                  showFollowPlus={mainTile.userId !== myId}
+                  isFollowed={followedIds.has(mainTile.userId)}
+                  followBusy={followBusyIds.has(mainTile.userId)}
+                  onQuickFollow={(uid) => void handleQuickFollow(uid, mainTile.name)}
                 />
                 <div
                   onClick={(e) => {
@@ -2005,10 +2540,12 @@ export function LiveStream() {
                     stream={pipTile.stream}
                     displayName={pipTile.name}
                     avatarUrl={pipTile.avatar}
+                    userId={pipTile.userId}
                     label={pipTile.name}
+                    isHost={!hostIsMain}
                     isLocal={pipTile.isLocal}
                     mirrored={pipTile.mirrored}
-                    mutedAudio={mutedPlayback}
+                    mutedAudio={mutedPlayback || pipTile.micOff}
                     camOff={pipTile.camOff}
                     micOff={pipTile.micOff}
                     filterId={hostIsMain ? 'normal' : filterId}
@@ -2016,6 +2553,10 @@ export function LiveStream() {
                     connecting={pipTile.connecting}
                     compact
                     roundedClass="rounded-2xl"
+                    showFollowPlus={pipTile.userId !== myId}
+                    isFollowed={followedIds.has(pipTile.userId)}
+                    followBusy={followBusyIds.has(pipTile.userId)}
+                    onQuickFollow={(uid) => void handleQuickFollow(uid, pipTile.name)}
                   />
                   {removeBtn}
                 </div>
@@ -2031,7 +2572,9 @@ export function LiveStream() {
                     stream={stageHostDisplay.stream}
                     displayName={stageHostDisplay.name}
                     avatarUrl={stageHostDisplay.avatar}
+                    userId={stageHostDisplay.userId}
                     label={`${stageHostDisplay.name} (Host)`}
+                    isHost
                     isLocal={stageHostDisplay.isLocal}
                     mirrored={stageHostDisplay.mirrored}
                     mutedAudio={mutedPlayback}
@@ -2040,6 +2583,10 @@ export function LiveStream() {
                     filterId={filterId}
                     beauty={beauty}
                     connecting={stageHostDisplay.connecting}
+                    showFollowPlus={showHostFollowPlus}
+                    isFollowed={followedIds.has(hostUserId)}
+                    followBusy={followBusyIds.has(hostUserId)}
+                    onQuickFollow={(uid) => void handleQuickFollow(uid, stageHostDisplay.name)}
                   />
                 </div>
                 <div className="relative flex-[3]">
@@ -2047,15 +2594,20 @@ export function LiveStream() {
                     stream={stageCoHostDisplay.stream}
                     displayName={stageCoHostDisplay.name}
                     avatarUrl={stageCoHostDisplay.avatar}
+                    userId={stageCoHostDisplay.userId}
                     label={stageCoHostDisplay.name}
                     isLocal={stageCoHostDisplay.isLocal}
                     mirrored={stageCoHostDisplay.mirrored}
-                    mutedAudio={mutedPlayback}
+                    mutedAudio={mutedPlayback || stageCoHostDisplay.micOff}
                     camOff={stageCoHostDisplay.camOff}
                     micOff={stageCoHostDisplay.micOff}
                     filterId="normal"
                     connecting={stageCoHostDisplay.connecting}
                     compact
+                    showFollowPlus={stageCoHostDisplay.userId !== myId}
+                    isFollowed={followedIds.has(stageCoHostDisplay.userId)}
+                    followBusy={followBusyIds.has(stageCoHostDisplay.userId)}
+                    onQuickFollow={(uid) => void handleQuickFollow(uid, stageCoHostDisplay.name)}
                   />
                   {removeBtn}
                 </div>
@@ -2076,7 +2628,9 @@ export function LiveStream() {
                 stream={stageHostDisplay.stream}
                 displayName={stageHostDisplay.name}
                 avatarUrl={stageHostDisplay.avatar}
+                userId={stageHostDisplay.userId}
                 label={stageCoHostDisplay && stage === 'live' ? `${stageHostDisplay.name} (Host)` : undefined}
+                isHost
                 isLocal={stageHostDisplay.isLocal}
                 mirrored={stageHostDisplay.mirrored}
                 mutedAudio={mutedPlayback}
@@ -2085,6 +2639,10 @@ export function LiveStream() {
                 filterId={filterId}
                 beauty={beauty}
                 connecting={stageHostDisplay.connecting}
+                showFollowPlus={showHostFollowPlus && Boolean(stageCoHostDisplay)}
+                isFollowed={followedIds.has(hostUserId)}
+                followBusy={followBusyIds.has(hostUserId)}
+                onQuickFollow={(uid) => void handleQuickFollow(uid, stageHostDisplay.name)}
               />
 
               {stageCoHostDisplay && stage === 'live' && (
@@ -2093,14 +2651,19 @@ export function LiveStream() {
                     stream={stageCoHostDisplay.stream}
                     displayName={stageCoHostDisplay.name}
                     avatarUrl={stageCoHostDisplay.avatar}
+                    userId={stageCoHostDisplay.userId}
                     label={stageCoHostDisplay.name}
                     isLocal={stageCoHostDisplay.isLocal}
                     mirrored={stageCoHostDisplay.mirrored}
-                    mutedAudio={mutedPlayback}
+                    mutedAudio={mutedPlayback || stageCoHostDisplay.micOff}
                     camOff={stageCoHostDisplay.camOff}
                     micOff={stageCoHostDisplay.micOff}
                     filterId="normal"
                     connecting={stageCoHostDisplay.connecting}
+                    showFollowPlus={stageCoHostDisplay.userId !== myId}
+                    isFollowed={followedIds.has(stageCoHostDisplay.userId)}
+                    followBusy={followBusyIds.has(stageCoHostDisplay.userId)}
+                    onQuickFollow={(uid) => void handleQuickFollow(uid, stageCoHostDisplay.name)}
                   />
                   {removeBtn}
                 </div>
@@ -2141,7 +2704,7 @@ export function LiveStream() {
         {/* TOP BAR */}
         <header
           onClick={(e) => e.stopPropagation()}
-          className="relative z-30 flex items-center justify-between gap-2 px-3.5 pt-3.5 pb-2 pt-safe"
+          className="relative z-30 flex items-center justify-between gap-1.5 px-3 pt-3 pb-1.5 pt-safe"
         >
           {stage === 'setup' ? (
             <>
@@ -2166,8 +2729,8 @@ export function LiveStream() {
             </>
           ) : (
             <>
-              <div className="flex min-w-0 items-center gap-2">
-                <div className="flex min-w-0 items-center gap-2 rounded-full bg-black/50 py-1 pl-1 pr-3 backdrop-blur-md">
+              <div className="flex min-w-0 items-center gap-1.5">
+                <div className="flex min-w-0 items-center gap-1.5 rounded-full bg-black/55 py-1 pl-1 pr-2 backdrop-blur-md">
                   <Avatar
                     src={meta?.hostAvatarUrl ?? myAvatarUrl}
                     name={meta?.hostDisplayName ?? myDisplayName}
@@ -2175,12 +2738,12 @@ export function LiveStream() {
                   />
                   <div className="min-w-0">
                     <p className="flex items-center gap-1 truncate text-xs font-bold leading-tight">
-                      <span className="truncate max-w-[90px]">
+                      <span className="truncate max-w-[78px]">
                         {meta?.hostUsername ?? myUsername}
                       </span>
                       {(meta?.hostVerified ?? myVerified) && <VerifiedBadge size={12} />}
                     </p>
-                    <p className="flex items-center gap-1.5 text-[10px] font-semibold text-amber-300 tabular-nums">
+                    <p className="flex items-center gap-1 text-[10px] font-semibold text-amber-300 tabular-nums">
                       <span>{formatLiveDuration(elapsedSec)}</span>
                       <span className="text-white/40">·</span>
                       <span className="inline-flex items-center gap-0.5">
@@ -2189,6 +2752,17 @@ export function LiveStream() {
                       </span>
                     </p>
                   </div>
+                  {showHostFollowPlus && !followedIds.has(hostUserId) && (
+                    <button
+                      type="button"
+                      disabled={followBusyIds.has(hostUserId)}
+                      onClick={() => void handleQuickFollow(hostUserId, meta?.hostDisplayName)}
+                      aria-label="Follow host"
+                      className="ml-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-[#FE2C55] to-[#EC4899] text-white shadow cursor-pointer"
+                    >
+                      <Plus size={13} strokeWidth={3} />
+                    </button>
+                  )}
                 </div>
 
                 <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-rose-600 px-1.5 py-1 text-[10px] font-extrabold tracking-wide text-white shadow">
@@ -2199,20 +2773,31 @@ export function LiveStream() {
                 <button
                   type="button"
                   onClick={() => setViewersSheetOpen(true)}
-                  className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-md bg-black/50 px-2 text-[11px] font-bold text-white backdrop-blur-md tabular-nums cursor-pointer"
+                  aria-label="Viewers"
+                  className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-md bg-black/55 px-1.5 text-[11px] font-bold text-white backdrop-blur-md tabular-nums cursor-pointer"
                 >
-                  <Eye size={12} />
-                  <span>{viewers.length}</span>
+                  <Eye size={11} />
+                  <span>{formatCompactNumber(viewers.length)}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSendReaction('❤️')}
+                  aria-label="Live likes count"
+                  className="inline-flex min-h-[28px] shrink-0 items-center gap-1 rounded-md bg-[#EC4899]/25 border border-[#EC4899]/40 px-1.5 text-[11px] font-bold text-rose-100 backdrop-blur-md tabular-nums active:scale-110 transition-transform cursor-pointer"
+                >
+                  <Heart size={11} className="fill-[#EC4899] text-[#EC4899]" />
+                  <span>{formatCompactNumber(likesCount)}</span>
                 </button>
               </div>
 
-              <div className="flex items-center gap-1.5 shrink-0">
+              <div className="flex items-center gap-1 shrink-0">
                 {/* Top Supporters Podium Cluster */}
                 <button
                   type="button"
                   onClick={() => setSupportersSheetOpen(true)}
                   aria-label="Top supporters leaderboard"
-                  className="flex h-9 items-center gap-1 rounded-full bg-black/50 px-2 backdrop-blur-md cursor-pointer"
+                  className="flex h-8 items-center gap-1 rounded-full bg-black/50 px-2 backdrop-blur-md cursor-pointer"
                 >
                   {supporters.length > 0 ? (
                     <div className="flex -space-x-2">
@@ -2232,7 +2817,7 @@ export function LiveStream() {
                       ))}
                     </div>
                   ) : (
-                    <Trophy size={15} className="text-amber-300" />
+                    <Trophy size={14} className="text-amber-300" />
                   )}
                 </button>
 
@@ -2240,9 +2825,9 @@ export function LiveStream() {
                   type="button"
                   onClick={() => setMutedPlayback((m) => !m)}
                   aria-label={mutedPlayback ? 'Unmute audio and sound effects' : 'Mute audio and sound effects'}
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md cursor-pointer"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md cursor-pointer"
                 >
-                  {mutedPlayback ? <VolumeX size={16} /> : <Volume2 size={16} />}
+                  {mutedPlayback ? <VolumeX size={15} /> : <Volume2 size={15} />}
                 </button>
 
                 <button
@@ -2251,24 +2836,39 @@ export function LiveStream() {
                     if (role === 'host') {
                       setConfirmEndOpen(true);
                     } else {
+                      stopRecording();
                       closeAllPeerConnections();
                       stopLocalMedia();
                       navigate('/home', { replace: true });
                     }
                   }}
                   aria-label={role === 'host' ? 'End live stream' : 'Leave live stream'}
-                  className={`flex h-9 items-center justify-center rounded-full text-xs font-bold backdrop-blur-md cursor-pointer ${
+                  className={`flex h-8 items-center justify-center rounded-full text-xs font-bold backdrop-blur-md cursor-pointer ${
                     role === 'host'
-                      ? 'bg-rose-600 px-3 text-white hover:bg-rose-500'
-                      : 'w-9 bg-black/50 text-white'
+                      ? 'bg-rose-600 px-2.5 text-white hover:bg-rose-500'
+                      : 'w-8 bg-black/50 text-white'
                   }`}
                 >
-                  {role === 'host' ? 'End' : <X size={18} />}
+                  {role === 'host' ? 'End' : <X size={16} />}
                 </button>
               </div>
             </>
           )}
         </header>
+
+        {/* Like Milestone Celebration Pill */}
+        <AnimatePresence>
+          {stage === 'live' && likeMilestoneBanner && (
+            <motion.div
+              initial={{ opacity: 0, y: -12, scale: 0.9 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -10, scale: 0.9 }}
+              className="pointer-events-none relative z-30 mx-auto mt-1 rounded-full bg-gradient-to-r from-[#FE2C55] via-[#EC4899] to-[#F59E0B] px-3.5 py-1 text-[11px] font-black text-white shadow-lg"
+            >
+              {likeMilestoneBanner}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* TikTok Gift Combo Banners + Full-Screen Luxury/Legend Takeover */}
         {stage === 'live' && (
@@ -2279,6 +2879,29 @@ export function LiveStream() {
           />
         )}
 
+        {/* Host Pinned Topic / Announcement Banner */}
+        {stage === 'live' && announcement && (
+          <div className="relative z-30 mx-3.5 mt-1 flex items-center gap-2 rounded-2xl border border-violet-400/40 bg-violet-950/75 px-3 py-1.5 backdrop-blur-md">
+            <Megaphone size={13} className="shrink-0 text-violet-300" />
+            <p className="min-w-0 flex-1 truncate text-[11px] font-bold text-white">
+              {announcement}
+            </p>
+            {role === 'host' && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setAnnouncement(null);
+                }}
+                aria-label="Clear announcement"
+                className="text-white/60 hover:text-white cursor-pointer"
+              >
+                <X size={12} />
+              </button>
+            )}
+          </div>
+        )}
+
         {/* LIVE GOAL BAR (Top Floating Progress Tracker) */}
         {stage === 'live' && goal && (
           <button
@@ -2287,7 +2910,7 @@ export function LiveStream() {
               e.stopPropagation();
               if (role === 'host') setGoalSheetOpen(true);
             }}
-            className="relative z-30 mx-3.5 mt-0.5 flex items-center gap-2 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 backdrop-blur-md text-left cursor-pointer"
+            className="relative z-30 mx-3.5 mt-1 flex items-center gap-2 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 backdrop-blur-md text-left cursor-pointer"
           >
             <Target size={12} className="shrink-0 text-[#EC4899]" />
             <div className="min-w-0 flex-1 space-y-0.5">
@@ -2308,6 +2931,45 @@ export function LiveStream() {
               </div>
             </div>
           </button>
+        )}
+
+        {/* Hype Countdown Blitz Pill */}
+        {stage === 'live' && hypeCountdown && hypeSecondsLeft > 0 && (
+          <div className="relative z-30 mx-3.5 mt-1 inline-flex w-fit items-center gap-1.5 rounded-full bg-amber-400 px-3 py-1 text-[11px] font-black text-[#111118] shadow-lg">
+            <Timer size={12} />
+            <span>{hypeCountdown.label}</span>
+            <span className="tabular-nums rounded bg-black/15 px-1.5 py-0.5 text-[10px]">
+              {hypeSecondsLeft}s
+            </span>
+          </div>
+        )}
+
+        {/* Pinned Q&A Question Card */}
+        {stage === 'live' && pinnedQuestion && (
+          <div className="relative z-30 mx-3.5 mt-1.5 mr-14 rounded-2xl border border-sky-400/50 bg-slate-950/85 p-2.5 backdrop-blur-md shadow-xl">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-sky-300">
+                <HelpCircle size={11} />
+                Q&amp;A · @{pinnedQuestion.username}
+              </span>
+              {role === 'host' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setPinnedQuestion(null);
+                  }}
+                  aria-label="Unpin question"
+                  className="text-white/60 hover:text-white cursor-pointer"
+                >
+                  <X size={12} />
+                </button>
+              )}
+            </div>
+            <p className="mt-0.5 text-xs font-bold text-white leading-snug">
+              {pinnedQuestion.text}
+            </p>
+          </div>
         )}
 
         {/* SPLIT-SCREEN PK BATTLE BAR */}
@@ -2331,70 +2993,91 @@ export function LiveStream() {
           </div>
         )}
 
-        {/* Right Side Rail Controls (Setup & Host/Co-Host) */}
-        {(stage === 'setup' || role === 'host' || role === 'cohost') && (
+        {/* Right Side Rail Controls */}
+        {(stage === 'setup' || stage === 'live') && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="absolute right-3 top-24 z-30 flex flex-col items-center gap-2.5"
+            className="absolute right-2.5 top-20 z-30 flex flex-col items-center gap-2"
           >
-            <button
-              type="button"
-              onClick={handleFlipCamera}
-              aria-label="Flip camera"
-              className="flex h-11 w-11 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md cursor-pointer"
-            >
-              <RotateCcw size={18} />
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleMic}
-              aria-label={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
-              className={`flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
-                micEnabled ? 'bg-black/50 text-white' : 'bg-rose-600 text-white'
-              }`}
-            >
-              {micEnabled ? <Mic size={18} /> : <MicOff size={18} />}
-            </button>
-            <button
-              type="button"
-              onClick={handleToggleCam}
-              aria-label={camEnabled ? 'Turn camera off' : 'Turn camera on'}
-              className={`flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
-                camEnabled ? 'bg-black/50 text-white' : 'bg-rose-600 text-white'
-              }`}
-            >
-              {camEnabled ? <Video size={18} /> : <VideoOff size={18} />}
-            </button>
+            {(stage === 'setup' || role === 'host' || role === 'cohost') && (
+              <>
+                <button
+                  type="button"
+                  onClick={handleFlipCamera}
+                  aria-label="Flip camera"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md cursor-pointer"
+                >
+                  <RotateCcw size={17} />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleMic}
+                  aria-label={micEnabled ? 'Mute microphone' : 'Unmute microphone'}
+                  className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
+                    micEnabled ? 'bg-black/50 text-white' : 'bg-rose-600 text-white'
+                  }`}
+                >
+                  {micEnabled ? <Mic size={17} /> : <MicOff size={17} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleCam}
+                  aria-label={camEnabled ? 'Turn camera off' : 'Turn camera on'}
+                  className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
+                    camEnabled ? 'bg-black/50 text-white' : 'bg-rose-600 text-white'
+                  }`}
+                >
+                  {camEnabled ? <Video size={17} /> : <VideoOff size={17} />}
+                </button>
+              </>
+            )}
             {role === 'host' && (
               <>
                 <button
                   type="button"
                   onClick={() => setShowFilters((s) => !s)}
-                  aria-label="Open beauty looks and filters"
-                  className={`flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
+                  aria-label="Open 8K beauty looks and filters"
+                  className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
                     showFilters || filterId !== 'normal' || isLiveBeautyActive(beauty)
                       ? 'bg-[#EC4899] text-white shadow-[0_0_16px_rgba(236,72,153,0.45)]'
                       : 'bg-black/50 text-white'
                   }`}
                 >
-                  <Sparkles size={18} />
+                  <Sparkles size={17} />
                 </button>
                 <button
                   type="button"
                   onClick={() => setLayoutSheetOpen(true)}
-                  aria-label="Choose stage layout"
-                  className={`flex h-11 w-11 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
+                  aria-label="Choose stage layout & guest box 8"
+                  className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
                     layoutSheetOpen || stageLayout !== 'solo'
                       ? 'bg-[#7C3AED] text-white'
                       : 'bg-black/50 text-white'
                   }`}
                 >
-                  <LayoutGrid size={18} />
+                  <LayoutGrid size={17} />
                 </button>
               </>
             )}
             {stage === 'live' && role === 'host' && (
               <>
+                <button
+                  type="button"
+                  onClick={() => setToolsSheetOpen(true)}
+                  aria-label="Open live creator tools"
+                  className={`relative flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
+                    toolsSheetOpen || announcement || pinnedQuestion || hypeCountdown
+                      ? 'bg-gradient-to-tr from-[#EC4899] to-[#7C3AED] text-white'
+                      : 'bg-black/50 text-white'
+                  }`}
+                >
+                  <Wand2 size={17} />
+                  {liveQuestions.length > 0 && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-sky-500 px-1 text-[9px] font-black text-white">
+                      {liveQuestions.length}
+                    </span>
+                  )}
+                </button>
                 <button
                   type="button"
                   onClick={() => setGoalSheetOpen(true)}
@@ -2403,7 +3086,7 @@ export function LiveStream() {
                     goal ? 'bg-amber-500/85 text-[#111118]' : 'bg-black/50 text-white'
                   }`}
                 >
-                  <Target size={17} />
+                  <Target size={16} />
                 </button>
                 <button
                   type="button"
@@ -2413,7 +3096,7 @@ export function LiveStream() {
                     activePoll ? 'bg-[#7C3AED] text-white' : 'bg-black/50 text-white'
                   }`}
                 >
-                  <BarChart3 size={17} />
+                  <BarChart3 size={16} />
                 </button>
                 {activeCoHost && (
                   <button
@@ -2426,43 +3109,46 @@ export function LiveStream() {
                         : 'bg-black/50 text-amber-300'
                     }`}
                   >
-                    <Swords size={17} />
+                    <Swords size={16} />
                   </button>
                 )}
                 <button
                   type="button"
-                  onClick={handleToggleRecording}
-                  aria-label={isRecording ? 'Stop recording' : 'Record live broadcast'}
-                  className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
-                    isRecording ? 'bg-rose-600 text-white animate-pulse' : 'bg-black/50 text-white'
-                  }`}
-                >
-                  {isRecording ? <Square size={14} className="fill-white" /> : <Circle size={16} />}
-                </button>
-                <button
-                  type="button"
                   onClick={() => setRequestsSheetOpen(true)}
-                  aria-label="Co-host requests"
+                  aria-label="Guest box manager & requests"
                   className="relative flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md cursor-pointer"
                 >
-                  <UserPlus size={17} />
-                  {coHostRequests.length > 0 && (
-                    <span className="absolute -right-1 -top-1 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#EC4899] px-1 text-[10px] font-extrabold text-white tabular-nums">
-                      {coHostRequests.length}
+                  <UserPlus size={16} />
+                  {(coHostRequests.length > 0 || activeGuests.length > 0) && (
+                    <span className="absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#EC4899] px-1 text-[9px] font-extrabold text-white tabular-nums">
+                      {coHostRequests.length > 0 ? coHostRequests.length : activeGuests.length}
                     </span>
                   )}
                 </button>
               </>
             )}
             {stage === 'live' && (
-              <button
-                type="button"
-                onClick={() => void handleCopyShareLink()}
-                aria-label="Share live link"
-                className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md cursor-pointer"
-              >
-                {copiedLink ? <Check size={17} className="text-emerald-400" /> : <Share2 size={16} />}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={handleToggleRecording}
+                  aria-label={isRecording ? 'Stop full screen recording' : 'Record full live screen'}
+                  title={isRecording ? 'Stop live screen recording' : 'Record full live screen'}
+                  className={`flex h-10 w-10 items-center justify-center rounded-full backdrop-blur-md cursor-pointer ${
+                    isRecording ? 'bg-rose-600 text-white animate-pulse shadow-[0_0_16px_rgba(225,29,72,0.75)]' : 'bg-black/50 text-white'
+                  }`}
+                >
+                  {isRecording ? <Square size={14} className="fill-white" /> : <Circle size={16} />}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyShareLink()}
+                  aria-label="Share live link"
+                  className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md cursor-pointer"
+                >
+                  {copiedLink ? <Check size={16} className="text-emerald-400" /> : <Share2 size={16} />}
+                </button>
+              </>
             )}
           </div>
         )}
@@ -2478,8 +3164,6 @@ export function LiveStream() {
                 {mediaError}
               </div>
             )}
-
-            {/* Beauty & Filter controls open in LiveBeautySheet */}
 
             <input
               type="text"
@@ -2537,8 +3221,6 @@ export function LiveStream() {
                 {meta.title}
               </p>
             )}
-
-            {/* Live Beauty Studio opens in LiveBeautySheet */}
 
             {/* Pinned Comment */}
             {pinnedMessage && (
@@ -2616,7 +3298,7 @@ export function LiveStream() {
             {/* Scrolling Live Comments Stream */}
             <div
               ref={chatScrollRef}
-              className="no-scrollbar max-h-40 overflow-y-auto space-y-2 pr-14"
+              className="no-scrollbar max-h-36 overflow-y-auto space-y-2 pr-14"
             >
               {messages.map((m) => (
                 <button
@@ -2655,7 +3337,7 @@ export function LiveStream() {
               ))}
             </div>
 
-            {/* Quick Reaction Chips */}
+            {/* Quick Reaction Chips + Ask Q&A + Join Guest Box 8 */}
             <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
               {LIVE_REACTION_EMOJIS.map((em) => (
                 <button
@@ -2669,7 +3351,18 @@ export function LiveStream() {
                 </button>
               ))}
 
-              {role === 'viewer' && !activeCoHost && (
+              {role !== 'host' && (
+                <button
+                  type="button"
+                  onClick={() => setAskQuestionOpen(true)}
+                  className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-full bg-sky-500/25 border border-sky-400/35 px-2.5 text-[11px] font-bold text-sky-100 backdrop-blur-md hover:bg-sky-500/40 cursor-pointer whitespace-nowrap"
+                >
+                  <MessageSquarePlus size={13} />
+                  <span>Q&amp;A</span>
+                </button>
+              )}
+
+              {role === 'viewer' && activeGuests.length < MAX_LIVE_GUESTS && (
                 <button
                   type="button"
                   disabled={requestedCoHost}
@@ -2677,7 +3370,11 @@ export function LiveStream() {
                   className="ml-auto inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full bg-white/18 px-3 text-[11px] font-bold text-white backdrop-blur-md hover:bg-white/28 disabled:opacity-60 cursor-pointer whitespace-nowrap"
                 >
                   <UserPlus size={13} />
-                  <span>{requestedCoHost ? 'Requested' : 'Join live'}</span>
+                  <span>
+                    {requestedCoHost
+                      ? 'Requested'
+                      : `Join Box (${activeGuests.length}/${MAX_LIVE_GUESTS})`}
+                  </span>
                 </button>
               )}
             </div>
@@ -2716,7 +3413,7 @@ export function LiveStream() {
               )}
             </AnimatePresence>
 
-            {/* Comment Composer + Gift Trigger */}
+            {/* Comment Composer + Gift Trigger + Like Tapper */}
             <form onSubmit={handleSendComment} className="flex items-center gap-2">
               <input
                 type="text"
@@ -2754,9 +3451,14 @@ export function LiveStream() {
                   type="button"
                   onClick={() => handleSendReaction('❤️')}
                   aria-label="Send heart"
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black/50 text-[#EC4899] backdrop-blur-md active:scale-125 transition-transform cursor-pointer"
+                  className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-black/55 text-[#EC4899] backdrop-blur-md active:scale-125 transition-transform cursor-pointer"
                 >
                   <Heart size={20} className="fill-[#EC4899]" />
+                  {likesCount > 0 && (
+                    <span className="absolute -top-1.5 left-1/2 -translate-x-1/2 rounded-full bg-[#FE2C55] px-1.5 text-[8.5px] font-black text-white tabular-nums shadow">
+                      {formatCompactNumber(likesCount)}
+                    </span>
+                  )}
                 </button>
               )}
             </form>
@@ -2800,9 +3502,21 @@ export function LiveStream() {
                           <p className="truncate text-[11px] text-white/55">@{v.username}</p>
                         </div>
                       </div>
-                      {v.role === 'cohost' && (
-                        <span className="text-[11px] font-bold text-[#EC4899]">Co-host</span>
-                      )}
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {v.role === 'cohost' && (
+                          <span className="text-[11px] font-bold text-[#EC4899]">Guest</span>
+                        )}
+                        {v.userId !== myId && !followedIds.has(v.userId) && (
+                          <button
+                            type="button"
+                            onClick={() => void handleQuickFollow(v.userId, v.displayName)}
+                            aria-label={`Follow ${v.displayName}`}
+                            className="flex h-7 w-7 items-center justify-center rounded-full bg-gradient-to-tr from-[#FE2C55] to-[#EC4899] text-white cursor-pointer"
+                          >
+                            <Plus size={13} strokeWidth={3} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -2819,68 +3533,50 @@ export function LiveStream() {
           </div>
         )}
 
-        {/* Co-Host Requests Sheet (Host only) */}
-        {requestsSheetOpen && role === 'host' && (
-          <div
-            onClick={() => setRequestsSheetOpen(false)}
-            className="fixed inset-0 z-40 flex items-end justify-center bg-black/60 backdrop-blur-sm"
-          >
-            <div
-              onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[480px] max-h-[60dvh] rounded-t-3xl border-t border-white/12 bg-[#15151F] p-5 space-y-3 overflow-y-auto pb-safe"
-            >
-              <div className="flex items-center justify-between">
-                <h3 className="font-display text-sm font-bold">
-                  Co-Host Requests ({coHostRequests.length})
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setRequestsSheetOpen(false)}
-                  className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
-                >
-                  <X size={18} />
-                </button>
-              </div>
-              {coHostRequests.length === 0 ? (
-                <p className="py-6 text-center text-xs text-white/60">
-                  When viewers tap &ldquo;Join live&rdquo;, their requests show up here.
-                </p>
-              ) : (
-                <div className="space-y-2.5">
-                  {coHostRequests.map((req) => (
-                    <div key={req.userId} className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <Avatar src={req.avatarUrl} name={req.displayName} size="sm" />
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-bold">{req.displayName}</p>
-                          <p className="truncate text-[11px] text-white/55">@{req.username}</p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-1.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setCoHostRequests((prev) => prev.filter((r) => r.userId !== req.userId))
-                          }
-                          className="min-h-[34px] rounded-full border border-white/15 px-3 text-[11px] font-bold text-white/75 cursor-pointer"
-                        >
-                          Decline
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleAcceptCoHost(req)}
-                          className="min-h-[34px] rounded-full bg-brand-gradient px-3 text-[11px] font-bold text-white cursor-pointer"
-                        >
-                          Accept
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+        {/* Multi-Guest Box 8 Manager & Requests Sheet (Host only) */}
+        <LiveGuestsSheet
+          open={requestsSheetOpen && role === 'host'}
+          onClose={() => setRequestsSheetOpen(false)}
+          guests={activeGuests}
+          requests={coHostRequests}
+          viewers={viewers}
+          onAcceptRequest={(req) => void handleAcceptCoHost(req)}
+          onDeclineRequest={(uid) =>
+            setCoHostRequests((prev) => prev.filter((r) => r.userId !== uid))
+          }
+          onInviteViewer={(v) => void handleInviteViewerToBox(v)}
+          onRemoveGuest={(uid) => void handleRemoveCoHost(uid)}
+          onToggleMuteGuest={handleToggleGuestMute}
+        />
+
+        {/* Host Special Creator Tools Sheet */}
+        <LiveToolsSheet
+          open={toolsSheetOpen && role === 'host'}
+          onClose={() => setToolsSheetOpen(false)}
+          announcement={announcement}
+          onSetAnnouncement={(text) => setAnnouncement(text)}
+          questions={liveQuestions}
+          pinnedQuestion={pinnedQuestion}
+          onPinQuestion={(q) => setPinnedQuestion(q)}
+          onStartHype={(label, durationSec) =>
+            setHypeCountdown({
+              id: `hype-${Date.now()}`,
+              label,
+              durationSec,
+              endsAtMs: Date.now() + durationSec * 1000,
+            })
+          }
+          onClearHype={() => setHypeCountdown(null)}
+          hypeActive={Boolean(hypeCountdown && hypeSecondsLeft > 0)}
+          onPlaySoundFx={handlePlaySoundFx}
+        />
+
+        {/* Viewer Ask Q&A Sheet */}
+        <LiveAskQuestionSheet
+          open={askQuestionOpen}
+          onClose={() => setAskQuestionOpen(false)}
+          onSubmitQuestion={handleSubmitQuestion}
+        />
 
         {/* Confirm End Broadcast Modal */}
         {confirmEndOpen && (
@@ -2938,15 +3634,11 @@ export function LiveStream() {
                     role: 'host' as const,
                   },
                 ]),
-            ...(activeCoHost
-              ? [
-                  {
-                    userId: activeCoHost.userId,
-                    name: activeCoHost.username || activeCoHost.displayName,
-                    role: 'cohost' as const,
-                  },
-                ]
-              : []),
+            ...activeGuests.map((g) => ({
+              userId: g.userId,
+              name: g.username || g.displayName,
+              role: 'cohost' as const,
+            })),
           ]}
           selectedRecipientId={giftRecipientId || meta?.hostId || myId}
           onSelectRecipient={setGiftRecipientId}
@@ -2994,7 +3686,7 @@ export function LiveStream() {
           />
         )}
 
-        {/* Pro Beauty Looks, Retouch Sliders, Ring Light & Color Filters Sheet */}
+        {/* Pro 8K Beauty Looks, Retouch Sliders, Ring Light & Color Filters Sheet */}
         <LiveBeautySheet
           open={role === 'host' && showFilters}
           onClose={() => setShowFilters(false)}
@@ -3009,7 +3701,7 @@ export function LiveStream() {
           open={role === 'host' && layoutSheetOpen}
           onClose={() => setLayoutSheetOpen(false)}
           layout={stageLayout}
-          hasCoHost={Boolean(activeCoHost)}
+          hasCoHost={activeGuests.length > 0}
           onSelectLayout={(nextLayout) => {
             setStageLayout(nextLayout);
             showToast(

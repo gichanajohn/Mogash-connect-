@@ -2,7 +2,9 @@ import { CheckCircle2, Download, FileText, Sparkles, Trash2, Trophy } from 'luci
 import { useMemo, useState } from 'react';
 import {
   exportScorecardPdf,
+  exportTournamentTotalResultsPdf,
   type QuestionScoreEntry,
+  type TotalTournamentReportMeta,
   type TournamentScorecardMeta,
 } from '../../lib/tournamentScorecard';
 
@@ -10,21 +12,22 @@ interface TournamentScorecardPanelProps {
   meta: TournamentScorecardMeta;
   entries: QuestionScoreEntry[];
   onAutoDelete: () => void;
+  totalReport?: TotalTournamentReportMeta | null;
 }
 
 /**
- * Automatic personal Question-by-Question Scorecard table showing how each question scored,
- * cumulative running points, and a one-tap PDF export that automatically deletes the
- * scorecard from app memory immediately after saving.
+ * Automatic personal Question-by-Question Scorecard + Full 6-Round Total Tournament Results PDF export.
  */
 export function TournamentScorecardPanel({
   meta,
   entries,
   onAutoDelete,
+  totalReport,
 }: TournamentScorecardPanelProps) {
   const [selectedRound, setSelectedRound] = useState<'all' | number>('all');
   const [justDeletedMsg, setJustDeletedMsg] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [downloadingTotal, setDownloadingTotal] = useState(false);
 
   const sorted = useMemo(
     () =>
@@ -99,12 +102,46 @@ export function TournamentScorecardPanel({
     }
   };
 
+  const handleDownloadTotalPdf = () => {
+    if (!totalReport || downloadingTotal) return;
+    setDownloadingTotal(true);
+    try {
+      const savedName = exportTournamentTotalResultsPdf({
+        ...totalReport,
+        personalEntries: sorted.length > 0 ? sorted : totalReport.personalEntries,
+        personalPlayerName: meta.playerName,
+      });
+      setJustDeletedMsg(`Downloaded Official Total Results PDF: "${savedName}".`);
+    } finally {
+      window.setTimeout(() => setDownloadingTotal(false), 450);
+    }
+  };
+
   if (sorted.length === 0) {
-    if (!justDeletedMsg) return null;
+    if (!justDeletedMsg && !totalReport) return null;
     return (
-      <div className="rounded-3xl border border-emerald-500/35 bg-emerald-500/10 p-4 flex items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-200">
-        <CheckCircle2 size={16} className="shrink-0 text-emerald-500" />
-        <p className="font-semibold leading-snug">{justDeletedMsg}</p>
+      <div className="space-y-2.5">
+        {totalReport && totalReport.standings.length > 0 && (
+          <button
+            type="button"
+            disabled={downloadingTotal}
+            onClick={handleDownloadTotalPdf}
+            className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-pink-500 px-4 text-xs font-extrabold text-white shadow-lg cursor-pointer hover:brightness-105 active:scale-[0.99] disabled:opacity-60"
+          >
+            <Download size={16} />
+            <span>
+              {downloadingTotal
+                ? 'Preparing Official Total Results PDF…'
+                : 'Download Total Results PDF (All 6 Rounds & Winner)'}
+            </span>
+          </button>
+        )}
+        {justDeletedMsg && (
+          <div className="rounded-3xl border border-emerald-500/35 bg-emerald-500/10 p-4 flex items-center gap-2.5 text-xs text-emerald-700 dark:text-emerald-200">
+            <CheckCircle2 size={16} className="shrink-0 text-emerald-500" />
+            <p className="font-semibold leading-snug">{justDeletedMsg}</p>
+          </div>
+        )}
       </div>
     );
   }
@@ -281,8 +318,23 @@ export function TournamentScorecardPanel({
         </div>
       </div>
 
-      {/* Download Beautiful PDF & Auto-Delete Footer */}
+      {/* Download Official Total Results + Personal Scorecard PDF Footer */}
       <div className="px-4 pb-4 space-y-2">
+        {totalReport && totalReport.standings.length > 0 && (
+          <button
+            type="button"
+            disabled={downloadingTotal}
+            onClick={handleDownloadTotalPdf}
+            className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 via-orange-500 to-pink-500 px-4 text-xs font-extrabold text-white shadow-lg cursor-pointer hover:brightness-105 active:scale-[0.99] disabled:opacity-60"
+          >
+            <Download size={15} />
+            <span>
+              {downloadingTotal
+                ? 'Creating Total Results PDF…'
+                : 'Download Total Results PDF (All 6 Rounds & Winner)'}
+            </span>
+          </button>
+        )}
         <div className="grid grid-cols-[1fr_auto] gap-2">
           <button
             type="button"
@@ -292,7 +344,7 @@ export function TournamentScorecardPanel({
           >
             <Download size={15} />
             <span>
-              {downloading ? 'Creating PDF…' : 'Download PDF Scorecard & Auto-Delete'}
+              {downloading ? 'Creating PDF…' : 'Download Personal Scorecard & Auto-Delete'}
             </span>
           </button>
           <button
@@ -311,7 +363,7 @@ export function TournamentScorecardPanel({
         <p className="flex items-center gap-1.5 text-[10.5px] text-[#76768C] dark:text-[#9898B0]">
           <Sparkles size={11} className="shrink-0 text-[#EC4899]" />
           <span>
-            Downloads your full question-by-question PDF report and automatically deletes it from app memory.
+            Export the full 6-round standings matrix PDF or download &amp; auto-delete your question log.
           </span>
         </p>
       </div>

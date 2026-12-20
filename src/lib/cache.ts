@@ -36,6 +36,30 @@ export function setCached<T>(key: string, value: T): void {
   }
 }
 
+export function removeCachedByPrefix(prefix: string): void {
+  for (const key of Array.from(memoryCache.keys())) {
+    if (key.startsWith(prefix)) {
+      memoryCache.delete(key);
+    }
+  }
+  if (typeof window === 'undefined') return;
+  try {
+    const targetPrefix = `${STORAGE_PREFIX}${prefix}`;
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(targetPrefix)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function clearAllCaches(): void {
   memoryCache.clear();
   if (typeof window === 'undefined') return;

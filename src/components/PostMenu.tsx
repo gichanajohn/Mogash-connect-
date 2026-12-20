@@ -20,10 +20,11 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { useMusicStatus } from '../hooks/useMusicStatus';
 import { useToast } from '../hooks/useToast';
-import { buildAppShareUrl } from '../lib/cache';
+import { buildAppShareUrl, removeCachedByPrefix } from '../lib/cache';
 import {
   deletePostMusic,
   resolveSongs,
+  stripEmbeddedAudioTag,
   upsertPostMusic,
   type ContentMusicAttachment,
   type MusicSelectionDraft,
@@ -104,11 +105,10 @@ export function PostMenu({
     };
   }, [mode, musicAttachment]);
 
-  // Edit fields
-  const cleanCaption = post.caption
-    ? post.caption.replace(/\[audio:(.*?)\|(.*?)\|(.*?)\]/, '').trim()
-    : '';
-  const audioTag = post.caption?.match(/\[audio:(.*?)\|(.*?)\|(.*?)\]/)?.[0] || '';
+  // Edit fields — preserve embedded [audio:...] and [filter:...] tags safely
+  const cleanCaption = stripEmbeddedAudioTag(post.caption);
+  const audioTag = post.caption?.match(/\[audio:[^\]]*\]/)?.[0] || '';
+  const filterTag = post.caption?.match(/\[filter:[a-z0-9_-]+:\d{1,3}\]/i)?.[0] || '';
   const [editCaption, setEditCaption] = useState(cleanCaption);
   const [editLocation, setEditLocation] = useState(post.location || '');
 
@@ -208,7 +208,7 @@ export function PostMenu({
     if (!user || !isSupabaseConfigured || busy) return;
     setBusy(true);
     try {
-      const finalCaption = `${editCaption.trim()} ${audioTag}`.trim() || null;
+      const finalCaption = [editCaption.trim(), filterTag, audioTag].filter(Boolean).join(' ').trim() || null;
       const finalLocation = editLocation.trim().slice(0, 60) || null;
       const { error } = await supabase
         .from('posts')
@@ -300,6 +300,10 @@ export function PostMenu({
           try {
             await upsertPostMusic(post.id, sel);
             onMusicUpdated?.(post.id);
+            removeCachedByPrefix('feed_');
+            window.dispatchEvent(
+              new CustomEvent('tc:post-music-updated', { detail: { postId: post.id } })
+            );
             const { data: freshPost } = await supabase
               .from('posts')
               .select('caption')

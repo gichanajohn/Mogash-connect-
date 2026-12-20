@@ -62,6 +62,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useMusicStatus } from '../hooks/useMusicStatus';
 import { useToast } from '../hooks/useToast';
 import { stopAllMusic } from '../lib/audioPreview';
+import { removeCachedByPrefix } from '../lib/cache';
 import {
   buildEmbeddedFilterTag,
   DEFAULT_FILTER_STATE,
@@ -73,7 +74,13 @@ import {
   isVideoFile,
 } from '../lib/imageUtils';
 import { uploadMedia } from '../lib/mediaUpload';
-import { resolveSongs, upsertPostMusic, type MusicSelectionDraft } from '../lib/music';
+import {
+  buildEmbeddedAudioTag,
+  resolveSongs,
+  upsertPostMusic,
+  warmTrackCache,
+  type MusicSelectionDraft,
+} from '../lib/music';
 import { CURATED_REELS } from '../lib/reelsData';
 import {
   computeTimelineOffsets,
@@ -824,7 +831,11 @@ export function Studio() {
     try {
       const tag = buildEmbeddedFilterTag(filter);
       const promptTag = addYoursPrompt ? `[Add Yours: ${addYoursPrompt}]` : '';
-      const finalCaption = [caption.trim(), promptTag, tag].filter(Boolean).join(' ');
+      const audioTag = musicEnabled && musicDraft ? buildEmbeddedAudioTag(musicDraft) : '';
+      if (musicEnabled && musicDraft) {
+        warmTrackCache(musicDraft.track);
+      }
+      const finalCaption = [caption.trim(), promptTag, tag, audioTag].filter(Boolean).join(' ');
 
       let finalVideoUrl = exportedUrl || '';
 
@@ -885,6 +896,8 @@ export function Studio() {
         localStorage.setItem('theophilux_user_reels', JSON.stringify([localReel, ...existing]));
       }
 
+      removeCachedByPrefix('feed_');
+      window.dispatchEvent(new CustomEvent('tc:feed-refresh'));
       showToast('Reel published!', 'success');
       navigate('/reels', { replace: true });
     } catch (err) {

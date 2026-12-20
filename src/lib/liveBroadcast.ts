@@ -12,7 +12,11 @@ export type LiveStageLayout =
   | 'pip-host-small'
   | 'spotlight'
   | 'card-frame'
-  | 'dual-rounded';
+  | 'dual-rounded'
+  | 'guest-box-4'
+  | 'guest-box-8';
+
+export const MAX_LIVE_GUESTS = 8;
 
 export const LIVE_STAGE_LAYOUTS: Array<{
   id: LiveStageLayout;
@@ -28,7 +32,36 @@ export const LIVE_STAGE_LAYOUTS: Array<{
   { id: 'pip-corner', label: 'Guest PiP', description: 'Guest floating corner', needsCoHost: true },
   { id: 'pip-host-small', label: 'Host PiP', description: 'Host floating corner', needsCoHost: true },
   { id: 'spotlight', label: 'Spotlight', description: 'Big host, wide guest', needsCoHost: true },
+  { id: 'guest-box-4', label: 'Party 4-Box', description: '4-box multi-guest' },
+  { id: 'guest-box-8', label: 'Guest Box 8', description: 'Up to 8 guest boxes' },
 ];
+
+export interface LiveGuestParticipant {
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  isVerified?: boolean;
+  micMuted?: boolean;
+  joinedAtMs?: number;
+}
+
+export interface LiveQuestionItem {
+  id: string;
+  userId: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  text: string;
+  createdAtMs: number;
+}
+
+export interface LiveHypeCountdown {
+  id: string;
+  label: string;
+  endsAtMs: number;
+  durationSec: number;
+}
 
 export interface LiveGoal {
   title: string;
@@ -102,6 +135,7 @@ export interface LiveBroadcastMeta {
   audience: LiveAudience;
   startedAtMs: number;
   viewerCount: number;
+  likesCount?: number;
   filterId: string;
   stageLayout?: LiveStageLayout;
   beauty?: LiveBeautyState;
@@ -109,11 +143,15 @@ export interface LiveBroadcastMeta {
   coHostDisplayName?: string | null;
   coHostUsername?: string | null;
   coHostAvatarUrl?: string | null;
+  guests?: LiveGuestParticipant[];
   totalGiftScore?: number;
   totalGems?: number;
   goal?: LiveGoal | null;
   pkBattle?: LivePKBattle | null;
   activePoll?: LivePoll | null;
+  pinnedQuestion?: LiveQuestionItem | null;
+  announcement?: string | null;
+  hypeCountdown?: LiveHypeCountdown | null;
 }
 
 export interface LiveViewerInfo {

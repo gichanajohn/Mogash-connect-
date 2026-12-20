@@ -1222,3 +1222,81 @@ export async function loadCategoryItems(categoryId: GuessCategoryId): Promise<Gu
       return WORLD_FLAGS_ITEMS;
   }
 }
+
+function normalizeExclusionKey(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/['’`]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const STATIC_SOLO_ARRAYS: GuessItem[][] = [
+  ACTORS_ITEMS,
+  MUSIC_STARS_ITEMS,
+  SPORTS_ICONS_ITEMS,
+  AFRICAN_ICONS_ITEMS,
+  LEADERS_INNOVATORS_ITEMS,
+  STADIUMS_ITEMS,
+  AFRICAN_FLAGS_ITEMS,
+  EUROPEAN_FLAGS_ITEMS,
+  AMERICAS_ASIA_FLAGS_ITEMS,
+  WORLD_FLAGS_ITEMS,
+  LANDMARKS_ITEMS,
+  CLUB_LOGOS_ITEMS,
+  TECH_APPS_ITEMS,
+  CAR_BRANDS_ITEMS,
+  FASHION_SPORTSWEAR_ITEMS,
+  FOOD_DRINKS_ITEMS,
+  WILD_ANIMALS_ITEMS,
+  BIRDS_SEA_LIFE_ITEMS,
+  GAMING_BRANDS_ITEMS,
+];
+
+let cachedStaticSoloKeys: Set<string> | null = null;
+let cachedAllSoloKeys: Set<string> | null = null;
+
+/**
+ * Synchronous set of normalized answers, aliases, wiki titles, slugs, and country codes
+ * used by the solo Face & Logo Guess game. Super Tournament filters every round against
+ * this set so zero solo questions can ever appear in tournaments.
+ */
+export function getStaticSoloGuessKeys(): Set<string> {
+  if (cachedStaticSoloKeys) return cachedStaticSoloKeys;
+  const set = new Set<string>();
+  for (const list of STATIC_SOLO_ARRAYS) {
+    for (const item of list) {
+      for (const candidate of [item.answer, item.wikiTitle, item.slug, item.iso2, ...(item.aliases ?? [])]) {
+        if (!candidate) continue;
+        const norm = normalizeExclusionKey(candidate);
+        if (norm) set.add(norm);
+      }
+    }
+  }
+  cachedStaticSoloKeys = set;
+  return set;
+}
+
+/**
+ * Full async exclusion set combining static Guess Arena categories plus every footballer
+ * from Guess Footballer / Football Guess modes.
+ */
+export async function getAllSoloGuessKeys(): Promise<Set<string>> {
+  if (cachedAllSoloKeys) return cachedAllSoloKeys;
+  const set = new Set<string>(getStaticSoloGuessKeys());
+  try {
+    const csvPlayers = await loadCsvFootballers();
+    for (const p of csvPlayers) {
+      const norm = normalizeExclusionKey(p.name);
+      if (norm) set.add(norm);
+    }
+  } catch {
+    // fallback cleanly to static keys
+  }
+  cachedAllSoloKeys = set;
+  return set;
+}
+

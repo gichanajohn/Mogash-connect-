@@ -148,6 +148,9 @@ function getAudioElement(): HTMLAudioElement {
     if (rawDur) {
       currentState = { ...currentState, durationSec: rawDur };
       emitState();
+      if (activeMeta.startSec >= rawDur - 1.5) {
+        activeMeta.startSec = 0;
+      }
     }
     const maxSafeStart = rawDur ? Math.max(0, rawDur - 0.5) : activeMeta.startSec;
     const target = Math.max(0, Math.min(activeMeta.startSec, maxSafeStart));
@@ -167,9 +170,8 @@ function getAudioElement(): HTMLAudioElement {
     }
   });
 
-  audio.addEventListener('error', async () => {
-    const meta = activeMeta;
-    if (!meta) return;
+  async function attemptRecovery(audioEl: HTMLAudioElement, meta: ActivePlaybackMeta): Promise<boolean> {
+    if (activeMeta?.key !== meta.key) return false;
 
     // 1. If previewUrl expired, refresh once via lookup and retry
     if (meta.songId && !meta.retriedExpired) {
@@ -178,9 +180,9 @@ function getAudioElement(): HTMLAudioElement {
         const { tracksById } = await resolveSongs([meta.songId], true);
         const freshUrl = tracksById[meta.songId]?.previewUrl;
         if (freshUrl && activeMeta?.key === meta.key) {
-          audio.src = freshUrl;
-          await audio.play();
-          return;
+          audioEl.src = freshUrl;
+          await audioEl.play();
+          return true;
         }
       } catch {
         // fall through to search fallback
@@ -194,13 +196,24 @@ function getAudioElement(): HTMLAudioElement {
         const matches = await searchGlobalMusicCatalog({ q: meta.fallbackQuery, region: 'kenya', limit: 5 });
         const playable = matches.find((t) => Boolean(t.previewUrl));
         if (playable?.previewUrl && activeMeta?.key === meta.key) {
-          audio.src = playable.previewUrl;
-          await audio.play();
-          return;
+          audioEl.src = playable.previewUrl;
+          await audioEl.play();
+          return true;
         }
       } catch {
         // fall through to clean stop
       }
+    }
+
+    return false;
+  }
+
+  audio.addEventListener('error', async () => {
+    const meta = activeMeta;
+    if (!meta) return;
+
+    if (await attemptRecovery(audio, meta)) {
+      return;
     }
 
     const errCb = meta.onError;
@@ -418,7 +431,6 @@ export async function startAudioSegment(options: {
   try {
     if (!isSameSrc) {
       audio.src = resolvedUrl;
-      audio.load();
     }
     audio.volume = Math.min(1, Math.max(0, volume));
     audio.muted = typeof muted === 'boolean' ? muted : globalMuted;
@@ -441,7 +453,9 @@ export async function startAudioSegment(options: {
     return true;
   } catch (err) {
     const isNotAllowed = err instanceof DOMException && err.name === 'NotAllowedError';
-    if (activeMeta?.key === key) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    const meta = activeMeta;
+    if (meta?.key === key) {
       if (isNotAllowed) {
         currentState = {
           ...currentState,
@@ -450,8 +464,42 @@ export async function startAudioSegment(options: {
           blockedKey: key,
         };
         emitState();
+      } else if (!isAbort) {
+        // Try refreshing the song URL or searching by title + artist before giving up
+        if (!meta.retriedExpired && meta.songId) {
+          meta.retriedExpired = true;
+          try {
+            const { tracksById } = await resolveSongs([meta.songId], true);
+            const freshUrl = tracksById[meta.songId]?.previewUrl;
+            if (freshUrl && activeMeta?.key === key) {
+              audio.src = freshUrl;
+              await audio.play();
+              return true;
+            }
+          } catch {
+            // fall through to catalog search
+          }
+        }
+        if (!meta.retriedFallback && meta.fallbackQuery) {
+          meta.retriedFallback = true;
+          try {
+            const matches = await searchGlobalMusicCatalog({ q: meta.fallbackQuery, region: 'kenya', limit: 5 });
+            const playable = matches.find((t) => Boolean(t.previewUrl));
+            if (playable?.previewUrl && activeMeta?.key === key) {
+              audio.src = playable.previewUrl;
+              await audio.play();
+              return true;
+            }
+          } catch {
+            // fall through
+          }
+        }
+        if (activeMeta?.key === key) {
+          const errCb = meta.onError;
+          stopAllMusic();
+          errCb?.();
+        }
       } else {
-        // Let the error handler retry or cleanly notify
         currentState = {
           ...currentState,
           playing: false,

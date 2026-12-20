@@ -41,6 +41,7 @@ export interface PhotoFilterPreset {
   hueRotate: number; // degrees
   fade?: number; // 0..0.35 lifted blacks
   vignette?: number; // 0..0.6 radial edge darkening
+  hdClarity?: number; // 0..100 crispness / 8K micro-sharpening
   overlay?: FilterOverlay;
 }
 
@@ -76,6 +77,92 @@ export const PHOTO_FILTER_PRESETS: PhotoFilterPreset[] = [
     sepia: 0,
     grayscale: 0,
     hueRotate: 0,
+  },
+  {
+    id: 'hd-8k',
+    name: '8K Ultra HD',
+    categories: ['trending'],
+    brightness: 1.07,
+    contrast: 1.19,
+    saturate: 1.24,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: -2,
+    vignette: 0.08,
+    hdClarity: 92,
+    overlay: {
+      type: 'linear',
+      color: 'linear-gradient(155deg, rgba(255, 255, 255, 0.14), rgba(56, 189, 248, 0.08))',
+      blendMode: 'soft-light',
+      opacity: 0.65,
+      canvasStops: [
+        { offset: 0, color: 'rgba(255, 255, 255, 0.14)' },
+        { offset: 1, color: 'rgba(56, 189, 248, 0.08)' },
+      ],
+    },
+  },
+  {
+    id: 'cinema-8k',
+    name: 'Cinema 8K',
+    categories: ['trending', 'moody'],
+    brightness: 1.04,
+    contrast: 1.28,
+    saturate: 1.22,
+    sepia: 0.04,
+    grayscale: 0,
+    hueRotate: -4,
+    vignette: 0.22,
+    hdClarity: 88,
+    overlay: {
+      type: 'linear',
+      color: 'linear-gradient(140deg, rgba(14, 165, 233, 0.16), rgba(245, 158, 11, 0.12))',
+      blendMode: 'soft-light',
+      opacity: 0.78,
+      canvasStops: [
+        { offset: 0, color: 'rgba(14, 165, 233, 0.16)' },
+        { offset: 1, color: 'rgba(245, 158, 11, 0.12)' },
+      ],
+    },
+  },
+  {
+    id: 'crystal-hdr',
+    name: 'Crystal HDR',
+    categories: ['trending', 'warm'],
+    brightness: 1.1,
+    contrast: 1.16,
+    saturate: 1.32,
+    sepia: 0.03,
+    grayscale: 0,
+    hueRotate: -2,
+    hdClarity: 84,
+    overlay: {
+      type: 'solid',
+      color: 'rgba(255, 242, 224, 0.12)',
+      blendMode: 'soft-light',
+      opacity: 0.72,
+    },
+  },
+  {
+    id: 'studio-4k',
+    name: 'Studio 4K',
+    categories: ['trending'],
+    brightness: 1.09,
+    contrast: 1.14,
+    saturate: 1.16,
+    sepia: 0,
+    grayscale: 0,
+    hueRotate: 1,
+    hdClarity: 78,
+    overlay: {
+      type: 'linear',
+      color: 'linear-gradient(180deg, rgba(244, 244, 255, 0.12), rgba(236, 72, 153, 0.06))',
+      blendMode: 'screen',
+      opacity: 0.5,
+      canvasStops: [
+        { offset: 0, color: 'rgba(244, 244, 255, 0.12)' },
+        { offset: 1, color: 'rgba(236, 72, 153, 0.06)' },
+      ],
+    },
   },
   {
     id: 'clarendon',
@@ -282,6 +369,7 @@ export const PHOTO_FILTER_PRESETS: PhotoFilterPreset[] = [
     grayscale: 0,
     hueRotate: 0,
     vignette: 0.08,
+    hdClarity: 45,
   },
   {
     id: 'aden',
@@ -389,6 +477,7 @@ export const PHOTO_FILTER_PRESETS: PhotoFilterPreset[] = [
     grayscale: 1,
     hueRotate: 0,
     vignette: 0.38,
+    hdClarity: 55,
   },
 ];
 
@@ -428,6 +517,7 @@ export function computeFilterValues(state: ActiveFilterState) {
   const baseHue = lerp(0, preset.hueRotate, t);
   const baseFade = lerp(0, preset.fade ?? 0, t);
   const baseVignette = lerp(0, preset.vignette ?? 0, t);
+  const hdClarity = Math.round(lerp(0, preset.hdClarity ?? 0, t));
 
   const adjBrightness = 1 + a.brightness / 100; // 0.5..1.5
   const adjContrast = 1 + a.contrast / 100; // 0.5..1.5
@@ -461,6 +551,7 @@ export function computeFilterValues(state: ActiveFilterState) {
   return {
     preset,
     cssFilter: cssFilter || 'none',
+    hdClarity,
     fade,
     vignette,
     overlay: preset.overlay && overlayOpacity > 0.01 ? preset.overlay : null,

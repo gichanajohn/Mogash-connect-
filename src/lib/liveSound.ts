@@ -107,3 +107,64 @@ export function playGoalReachedSound(muted = false) {
     playTone(ctx, f, i * 0.08, 0.45, 0.08, 'sine');
   });
 }
+
+export type LiveSoundFxId = 'applause' | 'airhorn' | 'drumroll' | 'sparkle' | 'hype' | 'pop';
+
+export const LIVE_SOUNDBOARD_PRESETS: Array<{
+  id: LiveSoundFxId;
+  emoji: string;
+  label: string;
+}> = [
+  { id: 'applause', emoji: '👏', label: 'Applause' },
+  { id: 'airhorn', emoji: '📢', label: 'Airhorn' },
+  { id: 'drumroll', emoji: '🥁', label: 'Drumroll' },
+  { id: 'sparkle', emoji: '✨', label: 'Sparkle' },
+  { id: 'hype', emoji: '🚀', label: 'Hype Drop' },
+  { id: 'pop', emoji: '💖', label: 'Like Pop' },
+];
+
+export function playLiveSoundFx(fx: LiveSoundFxId, muted = false) {
+  if (muted) return;
+  const ctx = getAudioContext();
+  if (!ctx) return;
+
+  switch (fx) {
+    case 'applause': {
+      [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => {
+        playTone(ctx, f, i * 0.055, 0.28, 0.06, 'triangle');
+      });
+      break;
+    }
+    case 'airhorn': {
+      [349.23, 440, 523.25].forEach((f) => {
+        playTone(ctx, f, 0, 0.16, 0.065, 'sawtooth');
+        playTone(ctx, f, 0.18, 0.42, 0.075, 'sawtooth');
+      });
+      break;
+    }
+    case 'drumroll': {
+      for (let i = 0; i < 8; i++) {
+        playTone(ctx, 130 + i * 18, i * 0.065, 0.07, 0.07, 'triangle');
+      }
+      playTone(ctx, 698.46, 0.56, 0.45, 0.09, 'sine');
+      break;
+    }
+    case 'sparkle': {
+      [880, 1174.66, 1567.98, 2093].forEach((f, i) => {
+        playTone(ctx, f, i * 0.045, 0.26, 0.055, 'sine');
+      });
+      break;
+    }
+    case 'hype': {
+      [261.63, 392, 523.25, 783.99].forEach((f, i) => {
+        playTone(ctx, f, i * 0.07, 0.34, 0.08, 'sawtooth');
+      });
+      break;
+    }
+    case 'pop': {
+      playTone(ctx, 660, 0, 0.07, 0.045, 'sine');
+      playTone(ctx, 990, 0.03, 0.08, 0.04, 'sine');
+      break;
+    }
+  }
+}
