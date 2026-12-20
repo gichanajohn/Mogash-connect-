@@ -32,12 +32,21 @@ import {
   stopAllMusic,
   subscribeAudioPlayback,
 } from '../../lib/audioPreview';
+import {
+  computeFilterValues,
+  DEFAULT_FILTER_STATE,
+  drawFilterOverlaysOnCanvas,
+  isFilterActive,
+  type ActiveFilterState,
+} from '../../lib/filters';
 import { compressCanvasToBudget, isImageFile, loadImageElement } from '../../lib/imageUtils';
 import { extractUploadErrorDetails, MediaUploadError, uploadMedia } from '../../lib/mediaUpload';
 import { upsertStoryMusic, type MusicSelectionDraft } from '../../lib/music';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { StoryAudience } from '../../lib/types';
 import { GradientButton } from '../GradientButton';
+import { FilterOverlayLayer, FilterStrip } from '../media/FilterStrip';
+import { InAppCameraModal } from '../media/InAppCameraModal';
 import { MusicPicker } from '../music/MusicPicker';
 import { CloseFriendsManager } from './CloseFriendsManager';
 
@@ -108,6 +117,12 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
   const [gradientIdx, setGradientIdx] = useState(0);
   const [fontIdx, setFontIdx] = useState(0);
   const [storyFrame, setStoryFrame] = useState<StoryFrameId>('none');
+  const [photoFilter, setPhotoFilter] = useState<ActiveFilterState>(() => ({
+    ...DEFAULT_FILTER_STATE,
+    adjustments: { ...DEFAULT_FILTER_STATE.adjustments },
+  }));
+  const [comparingOriginal, setComparingOriginal] = useState(false);
+  const [liveCameraOpen, setLiveCameraOpen] = useState(false);
 
   const [caption, setCaption] = useState('');
   const [audience, setAudience] = useState<StoryAudience>('everyone');
@@ -191,6 +206,11 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
     setAudience('everyone');
     setMode('photo');
     setStoryFrame('none');
+    setPhotoFilter({
+      ...DEFAULT_FILTER_STATE,
+      adjustments: { ...DEFAULT_FILTER_STATE.adjustments },
+    });
+    setComparingOriginal(false);
     onClose();
   };
 
@@ -249,11 +269,19 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
       ctx.fillStyle = '#0B0B12';
       ctx.fillRect(0, 0, width, height);
 
-      // Cover crop or fit nicely
+      // Cover crop or fit nicely + apply selected filter & overlays directly onto canvas
       const scale = Math.max(width / img.naturalWidth, height / img.naturalHeight);
       const drawW = img.naturalWidth * scale;
       const drawH = img.naturalHeight * scale;
+      const computed = computeFilterValues(photoFilter);
+      if (isFilterActive(photoFilter)) {
+        ctx.filter = computed.cssFilter;
+      }
       ctx.drawImage(img, (width - drawW) / 2, (height - drawH) / 2, drawW, drawH);
+      ctx.filter = 'none';
+      if (isFilterActive(photoFilter)) {
+        drawFilterOverlaysOnCanvas(ctx, photoFilter, width, height);
+      }
     } else {
       const grad = STORY_GRADIENTS[gradientIdx];
       const bg = ctx.createLinearGradient(0, 0, width, height);
@@ -589,11 +617,49 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
             >
               {mode === 'photo' ? (
                 photoSrc ? (
-                  <img
-                    src={photoSrc}
-                    alt="Story draft"
-                    className="h-full w-full object-cover"
-                  />
+                  (() => {
+                    const computed = computeFilterValues(photoFilter);
+                    const showFiltered = isFilterActive(photoFilter) && !comparingOriginal;
+                    return (
+                      <div className="relative h-full w-full">
+                        <img
+                          src={photoSrc}
+                          alt="Story draft"
+                          style={showFiltered ? { filter: computed.cssFilter } : undefined}
+                          className="h-full w-full object-cover"
+                        />
+                        {showFiltered && (
+                          <FilterOverlayLayer
+                            overlay={computed.overlay}
+                            overlayOpacity={computed.overlayOpacity}
+                            fade={computed.fade}
+                            vignette={computed.vignette}
+                            coolTintOpacity={computed.coolTintOpacity}
+                            warmTintOpacity={computed.warmTintOpacity}
+                          />
+                        )}
+                        {isFilterActive(photoFilter) && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => {
+                              e.stopPropagation();
+                              setComparingOriginal(true);
+                            }}
+                            onPointerUp={(e) => {
+                              e.stopPropagation();
+                              setComparingOriginal(false);
+                            }}
+                            onPointerLeave={() => setComparingOriginal(false)}
+                            onPointerCancel={() => setComparingOriginal(false)}
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute bottom-3 right-3 z-20 rounded-full bg-black/65 px-2.5 py-1 text-[10.5px] font-bold text-white backdrop-blur-md cursor-pointer select-none"
+                          >
+                            {comparingOriginal ? 'Original' : 'Hold: Original'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()
                 ) : (
                   <div className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center">
                     <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white/10">
@@ -616,11 +682,11 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
                       </button>
                       <button
                         type="button"
-                        onClick={() => cameraInputRef.current?.click()}
+                        onClick={() => setLiveCameraOpen(true)}
                         className="flex min-h-[44px] items-center gap-2 rounded-full border border-white/20 bg-white/10 px-4 text-xs font-bold text-white cursor-pointer"
                       >
                         <Camera size={15} />
-                        <span>Take photo</span>
+                        <span>Live camera</span>
                       </button>
                     </div>
                   </div>
@@ -871,6 +937,19 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
               </div>
             )}
 
+            {/* Instagram-Style Photo Filters & Adjustments */}
+            {mode === 'photo' && photoSrc && (
+              <FilterStrip
+                previewSrc={photoSrc}
+                value={photoFilter}
+                variant="dark"
+                onChange={(next) => {
+                  resetDraftCache();
+                  setPhotoFilter(next);
+                }}
+              />
+            )}
+
             {/* Studio Border Frame Selector */}
             <div className="flex items-center justify-between gap-2 border-t border-white/10 px-4 py-2">
               <span className="text-[11px] font-bold text-white/65">Studio Frame</span>
@@ -908,7 +987,7 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
                 <span className="text-white/30">·</span>
                 <button
                   type="button"
-                  onClick={() => cameraInputRef.current?.click()}
+                  onClick={() => setLiveCameraOpen(true)}
                   className="text-xs font-semibold text-white/80 hover:text-white underline cursor-pointer"
                 >
                   Retake
@@ -1098,6 +1177,19 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
           onClose={() => setMusicPickerOpen(false)}
         />
       )}
+
+      <InAppCameraModal
+        open={liveCameraOpen}
+        onClose={() => setLiveCameraOpen(false)}
+        initialMode="photo"
+        allowModeSwitch={false}
+        onCapture={(res) => {
+          if (photoSrc?.startsWith('blob:')) URL.revokeObjectURL(photoSrc);
+          resetDraftCache();
+          setPhotoSrc(URL.createObjectURL(res.file));
+          setMode('photo');
+        }}
+      />
     </>
   );
 }

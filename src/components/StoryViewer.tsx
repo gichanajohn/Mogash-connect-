@@ -35,8 +35,11 @@ import {
 } from '../lib/audioPreview';
 import {
   deleteStoryMusic,
+  parseEmbeddedAudioAttachment,
   resolveSongs,
+  stripEmbeddedAudioTag,
   upsertStoryMusic,
+  type ContentMusicAttachment,
   type MusicSelectionDraft,
 } from '../lib/music';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -90,6 +93,9 @@ export function StoryViewer({
   const [soundSheetOpen, setSoundSheetOpen] = useState(false);
   const [musicPickerOpen, setMusicPickerOpen] = useState(false);
   const [initialMusicDraft, setInitialMusicDraft] = useState<MusicSelectionDraft | null>(null);
+  const [localStoryMusicOverrides, setLocalStoryMusicOverrides] = useState<
+    Record<string, ContentMusicAttachment | null>
+  >({});
 
   const [globalMuted, setGlobalMuted] = useState(() => getGlobalMediaMuted());
   const [audioPlayback, setAudioPlayback] = useState(() => getAudioPlaybackState());
@@ -125,8 +131,16 @@ export function StoryViewer({
     refreshStoryMusic,
     removeStoryMusicLocal,
   } = useStoryMusicMap(groupStoryIds);
-  const currentMusic = currentStoryId ? storyMusicMap[currentStoryId] ?? null : null;
+  const embeddedStoryMusic = currentStory
+    ? parseEmbeddedAudioAttachment(currentStory.id, currentStory.caption)
+    : null;
+  const currentMusic = currentStoryId
+    ? currentStoryId in localStoryMusicOverrides
+      ? localStoryMusicOverrides[currentStoryId]
+      : (storyMusicMap[currentStoryId] ?? embeddedStoryMusic ?? null)
+    : null;
   const activeMusicAttachment = storyAudioUnavailable ? null : currentMusic;
+  const cleanStoryCaption = stripEmbeddedAudioTag(currentStory?.caption) || null;
 
   useEffect(() => {
     const unsubMute = subscribeGlobalMediaMuted(setGlobalMuted);
@@ -440,6 +454,7 @@ export function StoryViewer({
     try {
       await deleteStoryMusic(currentStory.id);
       removeStoryMusicLocal(currentStory.id);
+      setLocalStoryMusicOverrides((prev) => ({ ...prev, [currentStory.id]: null }));
       stopAllMusic();
       showToast('Music removed', 'info');
     } catch {
@@ -551,7 +566,7 @@ export function StoryViewer({
         {/* Story Image */}
         <img
           src={currentStory.media_url}
-          alt={currentStory.caption || `${currentGroup.username}'s story`}
+          alt={cleanStoryCaption || `${currentGroup.username}'s story`}
           referrerPolicy="no-referrer"
           className="absolute inset-0 h-full w-full object-cover"
         />
@@ -814,9 +829,9 @@ export function StoryViewer({
           onPointerDown={(e) => e.stopPropagation()}
           className="relative z-20 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-4 pt-10 pb-5 pb-safe space-y-3"
         >
-          {currentStory.caption && (
+          {cleanStoryCaption && (
             <p className="text-center text-sm font-medium leading-relaxed text-white drop-shadow">
-              {currentStory.caption}
+              {cleanStoryCaption}
             </p>
           )}
 
@@ -934,6 +949,24 @@ export function StoryViewer({
             try {
               await upsertStoryMusic(currentStory.id, sel);
               await refreshStoryMusic(currentStory.id);
+              setLocalStoryMusicOverrides((prev) => ({
+                ...prev,
+                [currentStory.id]: {
+                  contentId: currentStory.id,
+                  song_id: sel.track.id,
+                  title: sel.track.title,
+                  artist_name: sel.track.artist,
+                  duration_sec: sel.track.durationSec || 30,
+                  explicit: sel.track.explicit,
+                  unavailable: false,
+                  blocked: false,
+                  start_sec: sel.start_sec,
+                  clip_sec: sel.clip_sec,
+                  music_volume: sel.music_volume,
+                  original_volume: sel.original_volume,
+                  artwork: sel.track.artwork,
+                },
+              }));
               showToast(`Updated story music to "${sel.track.title}" 🎵`, 'success');
               setMusicPickerOpen(false);
             } catch {

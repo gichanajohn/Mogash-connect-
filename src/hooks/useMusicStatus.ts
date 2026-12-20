@@ -10,10 +10,11 @@ import {
 import { useAuth } from './useAuth';
 
 const DEFAULT_STATUS: MusicStatus = {
-  enabled: false,
+  enabled: true,
+  soundstripeEnabled: false,
   environment: 'production',
   termsVersion: '1',
-  termsAccepted: false,
+  termsAccepted: true,
   attribution: { showCredit: false, creditText: '' },
 };
 

@@ -57,6 +57,12 @@ const Dating = lazy(() => import('./pages/Dating').then((m) => ({ default: m.Dat
 const StoryArchive = lazy(() =>
   import('./pages/StoryArchive').then((m) => ({ default: m.StoryArchive }))
 );
+const LiveStream = lazy(() =>
+  import('./pages/LiveStream').then((m) => ({ default: m.LiveStream }))
+);
+const Studio = lazy(() =>
+  import('./pages/Studio').then((m) => ({ default: m.Studio }))
+);
 const TermsPage = lazy(() =>
   import('./pages/legal/Terms').then((m) => ({ default: m.TermsPage }))
 );
@@ -423,6 +429,30 @@ function AppRoutes() {
             element={
               <RequireAuth>
                 <Reels />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/studio"
+            element={
+              <RequireAuth>
+                <Studio />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/live/go"
+            element={
+              <RequireAuth>
+                <LiveStream />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/live/:roomId"
+            element={
+              <RequireAuth>
+                <LiveStream />
               </RequireAuth>
             }
           />

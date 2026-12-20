@@ -1,6 +1,8 @@
 import { Plus } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { useLiveLobby } from '../hooks/useLiveLobby';
 import { isFounderIdentity, requestSuperProgressBatch, useSuperProgress } from '../hooks/useSuperPerks';
 import { getSuperPerkById } from '../lib/superPerks';
 import { getSeedStoryGroups } from '../lib/seedUsers200';
@@ -38,7 +40,9 @@ interface StoriesRowProps {
 }
 
 export function StoriesRow({ onOpenStories, refreshTrigger = 0 }: StoriesRowProps) {
+  const navigate = useNavigate();
   const { user, profile, isOwner } = useAuth();
+  const { activeLives } = useLiveLobby();
   const userId = user?.id ?? null;
   const mySuper = useSuperProgress(userId, {
     isFounder: isFounderIdentity({
@@ -236,6 +240,38 @@ export function StoriesRow({ onOpenStories, refreshTrigger = 0 }: StoriesRowProp
               Your story
             </span>
           </div>
+
+          {/* Active Live Broadcasts */}
+          {activeLives
+            .filter((live) => live.hostId !== userId)
+            .map((live) => (
+              <button
+                key={live.roomId}
+                type="button"
+                onClick={() => navigate(`/live/${live.roomId}`)}
+                aria-label={`Watch ${live.hostDisplayName} live`}
+                className="flex w-16 shrink-0 flex-col items-center gap-1.5 cursor-pointer group focus-visible:outline-none"
+              >
+                <div className="relative">
+                  <div className="flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-tr from-[#F43F5E] via-[#EC4899] to-[#A855F7] p-[2.5px] shadow-[0_0_16px_rgba(244,63,94,0.4)] transition-transform group-active:scale-95 animate-pulse">
+                    <div className="h-full w-full overflow-hidden rounded-full ring-2 ring-[#F6F6FA] dark:ring-[#0B0B12]">
+                      <Avatar
+                        src={live.hostAvatarUrl}
+                        name={live.hostDisplayName || live.hostUsername}
+                        size="md"
+                        className="!h-full !w-full"
+                      />
+                    </div>
+                  </div>
+                  <span className="absolute -bottom-1 left-1/2 -translate-x-1/2 rounded-sm border-2 border-[#F6F6FA] dark:border-[#0B0B12] bg-gradient-to-r from-rose-500 to-pink-600 px-1.5 py-[1px] text-[8px] font-black tracking-wider text-white uppercase leading-none shadow-sm">
+                    LIVE
+                  </span>
+                </div>
+                <span className="w-full truncate text-center text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                  {live.hostUsername}
+                </span>
+              </button>
+            ))}
 
           {/* Skeleton placeholders while loading */}
           {loading &&

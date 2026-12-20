@@ -4,7 +4,7 @@ import { getInitials } from '../lib/imageUtils';
 interface AvatarProps {
   src?: string | null;
   name?: string;
-  size?: 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
   ring?: boolean;
   isActive?: boolean;
   className?: string;
@@ -21,6 +21,7 @@ export function Avatar({
   const [imgError, setImgError] = useState(false);
 
   const sizeMap = {
+    xs: 'h-7 w-7 text-[10px]',
     sm: 'h-9 w-9 text-xs',
     md: 'h-12 w-12 text-sm',
     lg: 'h-20 w-20 text-xl',
@@ -28,6 +29,7 @@ export function Avatar({
   };
 
   const dotSizeMap = {
+    xs: 'h-2 w-2 right-0 bottom-0',
     sm: 'h-2.5 w-2.5 right-0 bottom-0',
     md: 'h-3 w-3 right-0 bottom-0',
     lg: 'h-3.5 w-3.5 right-1 bottom-1',

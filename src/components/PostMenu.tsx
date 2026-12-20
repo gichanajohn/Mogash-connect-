@@ -277,6 +277,9 @@ export function PostMenu({
     try {
       await deletePostMusic(post.id);
       onMusicRemoved?.(post.id);
+      onPostUpdated?.(post.id, {
+        caption: post.caption ? post.caption.replace(/\s*\[audio:[^\]]*\]/g, '').trim() || null : null,
+      });
       showToast('Music removed', 'info');
       onClose();
     } catch {
@@ -297,6 +300,16 @@ export function PostMenu({
           try {
             await upsertPostMusic(post.id, sel);
             onMusicUpdated?.(post.id);
+            const { data: freshPost } = await supabase
+              .from('posts')
+              .select('caption')
+              .eq('id', post.id)
+              .maybeSingle();
+            if (freshPost && 'caption' in freshPost) {
+              onPostUpdated?.(post.id, {
+                caption: (freshPost as { caption: string | null }).caption ?? null,
+              });
+            }
             showToast(`Updated music to "${sel.track.title}" 🎵`, 'success');
             onClose();
           } catch {

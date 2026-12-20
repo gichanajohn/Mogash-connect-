@@ -197,14 +197,27 @@ export function SoundSheet({
               This song is currently unavailable.
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={handleUseSound}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-brand-gradient px-5 text-sm font-bold text-white shadow-brand-glow cursor-pointer"
-            >
-              <Sparkles size={16} />
-              <span>Use this sound</span>
-            </button>
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={handleUseSound}
+                className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-full bg-brand-gradient px-4 text-xs font-bold text-white shadow-brand-glow cursor-pointer"
+              >
+                <Sparkles size={14} />
+                <span>Use sound</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  stopAllMusic();
+                  onClose();
+                  navigate(`/studio?songId=${encodeURIComponent(songId)}`);
+                }}
+                className="flex min-h-[46px] items-center justify-center rounded-full border border-black/12 dark:border-white/15 bg-[#F6F6FA] dark:bg-[#0B0B12] px-4 text-xs font-bold text-[#111118] dark:text-white cursor-pointer"
+              >
+                Open in Studio
+              </button>
+            </div>
           )}
         </div>
 

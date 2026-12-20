@@ -9,14 +9,13 @@ import { useMusicStatus } from './useMusicStatus';
 
 function filterByAudienceAndAvailability(
   rawMap: Record<string, ContentMusicAttachment>,
-  adultReady: boolean,
-  isAdult: boolean
+  isConfirmedMinor: boolean
 ): Record<string, ContentMusicAttachment> {
   const out: Record<string, ContentMusicAttachment> = {};
   for (const [id, item] of Object.entries(rawMap)) {
     if (item.unavailable || item.blocked) continue;
-    // Hide explicit tracks for under-18 or unverified age members
-    if (item.explicit && (!adultReady || !isAdult)) continue;
+    // Hide explicit tracks only for confirmed under-18 members
+    if (item.explicit && isConfirmedMinor) continue;
     out[id] = item;
   }
   return out;
@@ -24,7 +23,8 @@ function filterByAudienceAndAvailability(
 
 export function usePostMusicMap(postIds: string[]) {
   const { enabled } = useMusicStatus();
-  const { ready: adultReady, isAdult } = useIsAdultUser();
+  const { ready: adultReady, isAdult, age } = useIsAdultUser();
+  const isConfirmedMinor = adultReady && age > 0 && !isAdult;
   const [rawMap, setRawMap] = useState<Record<string, ContentMusicAttachment>>({});
   const checkedIdsRef = useRef<Set<string>>(new Set());
 
@@ -125,15 +125,16 @@ export function usePostMusicMap(postIds: string[]) {
 
   const musicMap = useMemo(() => {
     if (!enabled) return {};
-    return filterByAudienceAndAvailability(rawMap, adultReady, isAdult);
-  }, [adultReady, enabled, isAdult, rawMap]);
+    return filterByAudienceAndAvailability(rawMap, isConfirmedMinor);
+  }, [enabled, isConfirmedMinor, rawMap]);
 
   return { musicMap, refreshPostMusic, removePostMusicLocal };
 }
 
 export function useStoryMusicMap(storyIds: string[]) {
   const { enabled } = useMusicStatus();
-  const { ready: adultReady, isAdult } = useIsAdultUser();
+  const { ready: adultReady, isAdult, age } = useIsAdultUser();
+  const isConfirmedMinor = adultReady && age > 0 && !isAdult;
   const [rawMap, setRawMap] = useState<Record<string, ContentMusicAttachment>>({});
   const checkedIdsRef = useRef<Set<string>>(new Set());
 
@@ -222,8 +223,8 @@ export function useStoryMusicMap(storyIds: string[]) {
 
   const musicMap = useMemo(() => {
     if (!enabled) return {};
-    return filterByAudienceAndAvailability(rawMap, adultReady, isAdult);
-  }, [adultReady, enabled, isAdult, rawMap]);
+    return filterByAudienceAndAvailability(rawMap, isConfirmedMinor);
+  }, [enabled, isConfirmedMinor, rawMap]);
 
   return { musicMap, refreshStoryMusic, removeStoryMusicLocal };
 }

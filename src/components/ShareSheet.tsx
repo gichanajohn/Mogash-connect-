@@ -4,6 +4,7 @@ import { useAuth } from '../hooks/useAuth';
 import { notifyInboxRefresh } from '../hooks/useConversations';
 import { useToast } from '../hooks/useToast';
 import { buildAppShareUrl } from '../lib/cache';
+import { stripEmbeddedAudioTag } from '../lib/music';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { ConversationInboxItem, FeedPost, PersonSummary } from '../lib/types';
 import { Avatar } from './Avatar';
@@ -183,7 +184,7 @@ export function ShareSheet({ post, onClose }: ShareSheetProps) {
       try {
         await navigator.share({
           title: `@${post.username} on Theophilux Connect`,
-          text: post.caption || 'Check out this post on Theophilux Connect!',
+          text: stripEmbeddedAudioTag(post.caption) || 'Check out this post on Theophilux Connect!',
           url: postUrl,
         });
       } catch {

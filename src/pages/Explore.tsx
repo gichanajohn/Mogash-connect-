@@ -31,6 +31,7 @@ import {
 } from '../hooks/useFollow';
 import { seedProfileStyles } from '../hooks/useProfileStyles';
 import { useToast } from '../hooks/useToast';
+import { stripEmbeddedAudioTag } from '../lib/music';
 import { getAllSeedFeedPosts, getSeedPeopleDirectory } from '../lib/seedUsers200';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type {
@@ -41,7 +42,7 @@ import type {
   RingStyle,
 } from '../lib/types';
 
-type SearchTab = 'top' | 'accounts' | 'tags';
+type SearchTab = 'top' | 'posts' | 'accounts' | 'tags';
 const PAGE_SIZE = 18;
 
 export function Explore() {
@@ -63,6 +64,7 @@ export function Explore() {
 
   // Search results state
   const [searching, setSearching] = useState(false);
+  const [postResults, setPostResults] = useState<FeedPost[]>([]);
   const [accountResults, setAccountResults] = useState<PersonSummary[]>([]);
   const [tagResults, setTagResults] = useState<HashtagItem[]>([]);
   const [followStateMap, setFollowStateMap] = useState<Record<string, FollowRelationStatus>>({});
@@ -70,12 +72,17 @@ export function Explore() {
 
   // Scrollable post viewer modal
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
+  const [viewerSource, setViewerSource] = useState<'explore' | 'search'>('explore');
   const [activeCommentsPost, setActiveCommentsPost] = useState<FeedPost | null>(null);
   const viewerRef = useRef<HTMLDivElement | null>(null);
   const boostedIdsRef = useRef<Set<string>>(new Set());
+  const viewerPosts = useMemo(
+    () => (viewerSource === 'search' ? postResults : explorePosts),
+    [explorePosts, postResults, viewerSource]
+  );
   const explorePostIds = useMemo(
-    () => (viewerIndex !== null ? explorePosts.map((p) => p.id) : []),
-    [explorePosts, viewerIndex]
+    () => (viewerIndex !== null ? viewerPosts.map((p) => p.id) : []),
+    [viewerIndex, viewerPosts]
   );
   const { musicMap, refreshPostMusic, removePostMusicLocal } = usePostMusicMap(explorePostIds);
 
@@ -187,18 +194,31 @@ export function Explore() {
     return () => observer.disconnect();
   }, [exploreLoading, fetchTrendingAndExplore, hasMore, loadingMore, query]);
 
-  // Search accounts & tags when typing
+  // Search posts, accounts & tags when typing
   useEffect(() => {
     const trimmed = query.trim();
     if (!trimmed) {
+      setPostResults([]);
       setAccountResults([]);
       setTagResults([]);
       setSearching(false);
       return;
     }
 
+    const filterPostsLocally = (pool: FeedPost[], term: string): FeedPost[] => {
+      const qLower = term.replace(/^#|^@/, '').toLowerCase();
+      return pool.filter(
+        (p) =>
+          stripEmbeddedAudioTag(p.caption).toLowerCase().includes(qLower) ||
+          p.username.toLowerCase().includes(qLower) ||
+          p.display_name.toLowerCase().includes(qLower) ||
+          (p.location || '').toLowerCase().includes(qLower)
+      );
+    };
+
     if (!isSupabaseConfigured) {
       const cleanLower = trimmed.replace(/^#|^@/, '').toLowerCase();
+      setPostResults(filterPostsLocally(getAllSeedFeedPosts(), trimmed).slice(0, 30));
       setAccountResults(
         getSeedPeopleDirectory()
           .filter(
@@ -220,7 +240,17 @@ export function Explore() {
     const timer = window.setTimeout(async () => {
       try {
         const clean = trimmed.replace(/^#|^@/, '').replace(/[%_]/g, '');
-        const [accRes, dirRes, tagRes, followsRes] = await Promise.all([
+        const [postsSearchRes, accRes, dirRes, tagRes, followsRes] = await Promise.all([
+          supabase
+            .from('feed_posts')
+            .select(
+              'id, user_id, class_id, media_url, media, caption, location, is_reel, comments_off, hide_likes, pinned, is_verified, saved_by_me, created_at, username, display_name, avatar_url, county, likes_count, comments_count, liked_by_me'
+            )
+            .or(
+              `caption.ilike.%${clean}%,username.ilike.%${clean}%,display_name.ilike.%${clean}%,location.ilike.%${clean}%`
+            )
+            .order('created_at', { ascending: false })
+            .limit(30),
           supabase
             .from('profiles')
             .select('id, username, display_name, avatar_url, county, is_verified, ring_style, custom_title')
@@ -234,6 +264,15 @@ export function Explore() {
         ]);
 
         if (cancelled) return;
+
+        const matchedPosts =
+          !postsSearchRes.error && Array.isArray(postsSearchRes.data) && postsSearchRes.data.length > 0
+            ? (postsSearchRes.data as FeedPost[]).map((p) => ({
+                ...p,
+                is_boosted: p.is_boosted || boostedIdsRef.current.has(p.id),
+              }))
+            : filterPostsLocally(explorePosts, trimmed).slice(0, 30);
+        setPostResults(matchedPosts);
 
         const spotlightMap = new Map<string, boolean>();
         if (!dirRes.error && Array.isArray(dirRes.data)) {
@@ -296,6 +335,7 @@ export function Explore() {
       } catch {
         if (!cancelled) {
           const cleanLower = trimmed.replace(/^#|^@/, '').toLowerCase();
+          setPostResults(filterPostsLocally(getAllSeedFeedPosts(), trimmed).slice(0, 30));
           setAccountResults(
             getSeedPeopleDirectory()
               .filter(
@@ -317,7 +357,7 @@ export function Explore() {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, user]);
+  }, [explorePosts, query, user]);
 
   // Scroll viewer to tapped post
   useEffect(() => {
@@ -355,18 +395,20 @@ export function Explore() {
   };
 
   const handleToggleLike = async (postId: string) => {
-    const target = explorePosts.find((p) => p.id === postId);
+    const target =
+      explorePosts.find((p) => p.id === postId) || postResults.find((p) => p.id === postId);
     if (!target || !user || !isSupabaseConfigured) return;
     const nextLiked = !target.liked_by_me;
     const delta = nextLiked ? 1 : -1;
 
-    setExplorePosts((prev) =>
-      prev.map((p) =>
+    const applyLike = (list: FeedPost[]) =>
+      list.map((p) =>
         p.id === postId
           ? { ...p, liked_by_me: nextLiked, likes_count: Math.max(0, p.likes_count + delta) }
           : p
-      )
-    );
+      );
+    setExplorePosts(applyLike);
+    setPostResults(applyLike);
 
     try {
       if (nextLiked) {
@@ -379,24 +421,27 @@ export function Explore() {
           .eq('user_id', user.id);
       }
     } catch {
-      setExplorePosts((prev) =>
-        prev.map((p) =>
+      const revertLike = (list: FeedPost[]) =>
+        list.map((p) =>
           p.id === postId
             ? { ...p, liked_by_me: target.liked_by_me, likes_count: target.likes_count }
             : p
-        )
-      );
+        );
+      setExplorePosts(revertLike);
+      setPostResults(revertLike);
     }
   };
 
   const handleToggleSave = async (postId: string) => {
-    const target = explorePosts.find((p) => p.id === postId);
+    const target =
+      explorePosts.find((p) => p.id === postId) || postResults.find((p) => p.id === postId);
     if (!target || !user || !isSupabaseConfigured) return;
     const nextSaved = !target.saved_by_me;
 
-    setExplorePosts((prev) =>
-      prev.map((p) => (p.id === postId ? { ...p, saved_by_me: nextSaved } : p))
-    );
+    const applySave = (list: FeedPost[]) =>
+      list.map((p) => (p.id === postId ? { ...p, saved_by_me: nextSaved } : p));
+    setExplorePosts(applySave);
+    setPostResults(applySave);
 
     try {
       if (nextSaved) {
@@ -411,9 +456,10 @@ export function Explore() {
         showToast('Removed from saved', 'info');
       }
     } catch {
-      setExplorePosts((prev) =>
-        prev.map((p) => (p.id === postId ? { ...p, saved_by_me: target.saved_by_me } : p))
-      );
+      const revertSave = (list: FeedPost[]) =>
+        list.map((p) => (p.id === postId ? { ...p, saved_by_me: target.saved_by_me } : p));
+      setExplorePosts(revertSave);
+      setPostResults(revertSave);
     }
   };
 
@@ -431,8 +477,8 @@ export function Explore() {
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search people, #tags, or vibes..."
-                aria-label="Search Explore"
+                placeholder="Search posts, people, or #tags..."
+                aria-label="Search posts, people, or tags"
                 className="w-full min-h-[42px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
               />
               {query && (
@@ -459,10 +505,11 @@ export function Explore() {
           </div>
 
           {/* Search Tabs */}
-          <div role="tablist" className="grid grid-cols-3">
+          <div role="tablist" className="grid grid-cols-4">
             {(
               [
                 { id: 'top', label: 'Top' },
+                { id: 'posts', label: 'Posts' },
                 { id: 'accounts', label: 'Accounts' },
                 { id: 'tags', label: 'Tags' },
               ] as const
@@ -629,11 +676,72 @@ export function Explore() {
                     </section>
                   )}
 
-                  {tab === 'top' && accountResults.length === 0 && tagResults.length === 0 && (
-                    <p className="py-12 text-center text-sm text-[#76768C] dark:text-[#9898B0]">
-                      Nothing matched &ldquo;{query.trim()}&rdquo;. Try another keyword!
-                    </p>
+                  {/* Posts Section */}
+                  {(tab === 'top' || tab === 'posts') && (
+                    <section className="space-y-2">
+                      {tab === 'top' && postResults.length > 0 && (
+                        <h2 className="text-xs font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+                          Posts
+                        </h2>
+                      )}
+                      {postResults.length === 0 ? (
+                        tab === 'posts' && (
+                          <p className="py-10 text-center text-sm text-[#76768C] dark:text-[#9898B0]">
+                            No posts found for &ldquo;{query.trim()}&rdquo;
+                          </p>
+                        )
+                      ) : (
+                        <div className="grid grid-cols-3 gap-1 overflow-hidden rounded-2xl">
+                          {(tab === 'top' ? postResults.slice(0, 6) : postResults).map(
+                            (post, idx) => {
+                              const isMulti = Array.isArray(post.media) && post.media.length > 1;
+                              const isVid =
+                                post.is_reel ||
+                                (Array.isArray(post.media) && post.media[0]?.kind === 'video') ||
+                                post.media_url.includes('video');
+                              return (
+                                <button
+                                  key={`search-post-${post.id}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setViewerSource('search');
+                                    setViewerIndex(idx);
+                                  }}
+                                  className="group relative aspect-square overflow-hidden bg-black/10 dark:bg-white/5 cursor-pointer"
+                                >
+                                  <img
+                                    src={post.media_url}
+                                    alt={stripEmbeddedAudioTag(post.caption) || `Post by @${post.username}`}
+                                    loading="lazy"
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                                  />
+                                  {(isMulti || isVid) && (
+                                    <span className="absolute right-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
+                                      {isVid ? (
+                                        <Play size={12} className="fill-white ml-0.5" />
+                                      ) : (
+                                        <Layers size={12} />
+                                      )}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            }
+                          )}
+                        </div>
+                      )}
+                    </section>
                   )}
+
+                  {tab === 'top' &&
+                    postResults.length === 0 &&
+                    accountResults.length === 0 &&
+                    tagResults.length === 0 && (
+                      <p className="py-12 text-center text-sm text-[#76768C] dark:text-[#9898B0]">
+                        Nothing matched &ldquo;{query.trim()}&rdquo;. Try another keyword!
+                      </p>
+                    )}
                 </>
               )}
             </div>
@@ -695,12 +803,15 @@ export function Explore() {
                         <button
                           key={post.id}
                           type="button"
-                          onClick={() => setViewerIndex(idx)}
+                          onClick={() => {
+                            setViewerSource('explore');
+                            setViewerIndex(idx);
+                          }}
                           className="group relative aspect-square overflow-hidden bg-black/10 dark:bg-white/5 cursor-pointer"
                         >
                           <img
                             src={post.media_url}
-                            alt={post.caption || `Post by @${post.username}`}
+                            alt={stripEmbeddedAudioTag(post.caption) || `Post by @${post.username}`}
                             loading="lazy"
                             referrerPolicy="no-referrer"
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
@@ -756,7 +867,7 @@ export function Explore() {
           </header>
 
           <div ref={viewerRef} className="flex-1 overflow-y-auto pb-10">
-            {explorePosts.map((post, idx) => (
+            {viewerPosts.map((post, idx) => (
               <div key={post.id} id={`explore-viewer-post-${idx}`}>
                 <PostCard
                   post={post}
@@ -766,20 +877,26 @@ export function Explore() {
                   onToggleLike={handleToggleLike}
                   onToggleSave={handleToggleSave}
                   onOpenComments={setActiveCommentsPost}
-                  onPostUpdated={(id, patch) =>
+                  onPostUpdated={(id, patch) => {
                     setExplorePosts((prev) =>
                       prev.map((p) => (p.id === id ? { ...p, ...patch } : p))
-                    )
-                  }
-                  onDeletePost={(id) =>
-                    setExplorePosts((prev) => prev.filter((p) => p.id !== id))
-                  }
-                  onUserBlocked={(blockedId) =>
-                    setExplorePosts((prev) => prev.filter((p) => p.user_id !== blockedId))
-                  }
-                  onNotInterested={(id) =>
-                    setExplorePosts((prev) => prev.filter((p) => p.id !== id))
-                  }
+                    );
+                    setPostResults((prev) =>
+                      prev.map((p) => (p.id === id ? { ...p, ...patch } : p))
+                    );
+                  }}
+                  onDeletePost={(id) => {
+                    setExplorePosts((prev) => prev.filter((p) => p.id !== id));
+                    setPostResults((prev) => prev.filter((p) => p.id !== id));
+                  }}
+                  onUserBlocked={(blockedId) => {
+                    setExplorePosts((prev) => prev.filter((p) => p.user_id !== blockedId));
+                    setPostResults((prev) => prev.filter((p) => p.user_id !== blockedId));
+                  }}
+                  onNotInterested={(id) => {
+                    setExplorePosts((prev) => prev.filter((p) => p.id !== id));
+                    setPostResults((prev) => prev.filter((p) => p.id !== id));
+                  }}
                 />
               </div>
             ))}
@@ -792,15 +909,16 @@ export function Explore() {
           <CommentsSheet
             post={activeCommentsPost}
             onClose={() => setActiveCommentsPost(null)}
-            onCommentCountChange={(postId, delta) =>
-              setExplorePosts((prev) =>
-                prev.map((p) =>
+            onCommentCountChange={(postId, delta) => {
+              const applyDelta = (list: FeedPost[]) =>
+                list.map((p) =>
                   p.id === postId
                     ? { ...p, comments_count: Math.max(0, p.comments_count + delta) }
                     : p
-                )
-              )
-            }
+                );
+              setExplorePosts(applyDelta);
+              setPostResults(applyDelta);
+            }}
           />
         )}
       </AnimatePresence>

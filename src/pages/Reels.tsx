@@ -12,6 +12,7 @@ import {
   Music,
   Pause,
   Play,
+  Scissors,
   Send,
   Volume2,
   VolumeX,
@@ -20,6 +21,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
+import { BottomNav } from '../components/BottomNav';
 import { CommentsSheet } from '../components/CommentsSheet';
 import { MobileShell } from '../components/MobileShell';
 import { MusicChip } from '../components/music/MusicChip';
@@ -44,10 +46,14 @@ import {
   stopAllMusic,
   subscribeGlobalMediaMuted,
 } from '../lib/audioPreview';
+import { FilterOverlayLayer } from '../components/media/FilterStrip';
+import { computeFilterValues, parseEmbeddedFilter } from '../lib/filters';
 import { parseSocialEmbed } from '../lib/socialEmbeds';
 import { deleteMedia } from '../lib/mediaDelete';
 import {
+  parseEmbeddedAudioAttachment,
   resolveSongs,
+  stripEmbeddedAudioTag,
   type ContentMusicAttachment,
 } from '../lib/music';
 import { CURATED_REELS } from '../lib/reelsData';
@@ -102,6 +108,7 @@ function mapSeedReels(): ReelFeedEntry[] {
         audioTitle: r.audioTitle ? String(r.audioTitle) : 'Original Audio',
         audioArtist: r.audioArtist ? String(r.audioArtist) : 'You',
         audioCoverUrl: r.audioCoverUrl ? String(r.audioCoverUrl) : undefined,
+        audioUrl: r.audioUrl ? String(r.audioUrl) : undefined,
       }));
     }
   } catch {}
@@ -203,7 +210,13 @@ function ReelSlide({
   const [resolvedAudioUrl, setResolvedAudioUrl] = useState<string | null>(null);
   const [musicUnavailable, setMusicUnavailable] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState<1 | 1.5 | 2>(1);
   const lastTapRef = useRef(0);
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (v) v.playbackRate = playbackSpeed;
+  }, [playbackSpeed]);
 
   useEffect(() => {
     setVideoFailed(false);
@@ -406,30 +419,51 @@ function ReelSlide({
             </button>
           </div>
         ) : (
-          <video
-            ref={videoRef}
-            src={reel.videoUrl}
-            poster={reel.posterUrl}
-            preload={preloadMode}
-            playsInline
-            loop
-            muted={muted}
-            onError={() => {
-              console.warn('REEL_VIDEO_FAILED', reel.videoUrl);
-              setVideoFailed(true);
-            }}
-            onTimeUpdate={(e) => {
-              const v = e.currentTarget;
-              if (v.duration) setProgress((v.currentTime / v.duration) * 100);
-              if (hasSoundstripe && musicAttachment && audioRef.current) {
-                if (prevVidTimeRef.current > 2 && v.currentTime < 0.5) {
-                  audioRef.current.currentTime = musicAttachment.start_sec;
-                }
-              }
-              prevVidTimeRef.current = v.currentTime;
-            }}
-            className="h-full w-full object-cover"
-          />
+          (() => {
+            const parsedReelFilter = parseEmbeddedFilter(reel.caption);
+            const computedReelFilter = parsedReelFilter
+              ? computeFilterValues(parsedReelFilter)
+              : null;
+            return (
+              <>
+                <video
+                  ref={videoRef}
+                  src={reel.videoUrl}
+                  poster={reel.posterUrl}
+                  preload={preloadMode}
+                  playsInline
+                  loop
+                  muted={muted}
+                  style={computedReelFilter ? { filter: computedReelFilter.cssFilter } : undefined}
+                  onError={() => {
+                    console.warn('REEL_VIDEO_FAILED', reel.videoUrl);
+                    setVideoFailed(true);
+                  }}
+                  onTimeUpdate={(e) => {
+                    const v = e.currentTarget;
+                    if (v.duration) setProgress((v.currentTime / v.duration) * 100);
+                    if (hasSoundstripe && musicAttachment && audioRef.current) {
+                      if (prevVidTimeRef.current > 2 && v.currentTime < 0.5) {
+                        audioRef.current.currentTime = musicAttachment.start_sec;
+                      }
+                    }
+                    prevVidTimeRef.current = v.currentTime;
+                  }}
+                  className="h-full w-full object-cover"
+                />
+                {computedReelFilter && (
+                  <FilterOverlayLayer
+                    overlay={computedReelFilter.overlay}
+                    overlayOpacity={computedReelFilter.overlayOpacity}
+                    fade={computedReelFilter.fade}
+                    vignette={computedReelFilter.vignette}
+                    coolTintOpacity={computedReelFilter.coolTintOpacity}
+                    warmTintOpacity={computedReelFilter.warmTintOpacity}
+                  />
+                )}
+              </>
+            );
+          })()
         )}
 
         {activeAudioSrc && (
@@ -528,18 +562,33 @@ function ReelSlide({
           )}
         </AnimatePresence>
 
-        {/* Mute Pill */}
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onToggleMute();
-          }}
-          aria-label={muted ? 'Unmute sound' : 'Mute sound'}
-          className="absolute right-4 top-16 z-20 flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md border border-white/15 cursor-pointer"
-        >
-          {muted ? <VolumeX size={17} /> : <Volume2 size={17} className="text-[#EC4899]" />}
-        </button>
+        {/* Speed & Mute Controls */}
+        <div className="absolute right-4 top-16 z-20 flex items-center gap-2">
+          {!socialEmbed && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPlaybackSpeed((s) => (s === 1 ? 1.5 : s === 1.5 ? 2 : 1));
+              }}
+              aria-label={`Playback speed ${playbackSpeed}x`}
+              className="flex h-9 min-w-[38px] items-center justify-center rounded-full bg-black/55 px-2 text-[11px] font-bold text-white backdrop-blur-md border border-white/15 tabular-nums cursor-pointer"
+            >
+              {playbackSpeed}×
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleMute();
+            }}
+            aria-label={muted ? 'Unmute sound' : 'Mute sound'}
+            className="flex h-9 w-9 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-md border border-white/15 cursor-pointer"
+          >
+            {muted ? <VolumeX size={17} /> : <Volume2 size={17} className="text-[#EC4899]" />}
+          </button>
+        </div>
 
         {/* Bottom-left metadata */}
         <div
@@ -583,22 +632,26 @@ function ReelSlide({
             )}
           </div>
 
-          {reel.caption && (
-            <div className="text-sm leading-snug text-white/95">
-              <p className={expandedCaption ? 'whitespace-pre-line' : 'line-clamp-2'}>
-                <RichText text={reel.caption} />
-              </p>
-              {reel.caption.length > 80 && (
-                <button
-                  type="button"
-                  onClick={() => setExpandedCaption((p) => !p)}
-                  className="text-xs font-semibold text-white/70 hover:text-white cursor-pointer"
-                >
-                  {expandedCaption ? 'less' : 'more'}
-                </button>
-              )}
-            </div>
-          )}
+          {(() => {
+            const cleanReelCaption = stripEmbeddedAudioTag(reel.caption);
+            if (!cleanReelCaption) return null;
+            return (
+              <div className="text-sm leading-snug text-white/95">
+                <p className={expandedCaption ? 'whitespace-pre-line' : 'line-clamp-2'}>
+                  <RichText text={cleanReelCaption} />
+                </p>
+                {cleanReelCaption.length > 80 && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandedCaption((p) => !p)}
+                    className="text-xs font-semibold text-white/70 hover:text-white cursor-pointer"
+                  >
+                    {expandedCaption ? 'less' : 'more'}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="flex flex-wrap items-center gap-2.5 text-xs text-white/85">
             {reel.location && (
@@ -684,6 +737,20 @@ function ReelSlide({
             />
           </button>
 
+          {!socialEmbed && (
+            <button
+              type="button"
+              onClick={() => navigate(`/studio?remix=${encodeURIComponent(reel.id)}`)}
+              aria-label="Duet or Remix in Studio"
+              className="flex flex-col items-center gap-0.5 cursor-pointer"
+            >
+              <div className="flex h-11 w-11 items-center justify-center">
+                <Scissors size={23} />
+              </div>
+              <span className="text-[10.5px] font-bold drop-shadow">Duet</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onOpenMenu(reel)}
@@ -694,12 +761,25 @@ function ReelSlide({
           </button>
         </div>
 
-        {/* Thin bottom playback progress bar */}
-        <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-20 h-[3px] bg-white/20">
-          <div
-            className="h-full bg-brand-gradient transition-all duration-100 ease-linear"
-            style={{ width: `${progress}%` }}
-          />
+        {/* Interactive bottom playback scrubber */}
+        <div
+          onClick={(e) => {
+            e.stopPropagation();
+            const v = videoRef.current;
+            if (!v || !Number.isFinite(v.duration) || v.duration <= 0) return;
+            const rect = e.currentTarget.getBoundingClientRect();
+            const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+            v.currentTime = ratio * v.duration;
+            setProgress(ratio * 100);
+          }}
+          className="absolute bottom-0 left-0 right-0 z-20 flex h-5 items-end cursor-pointer"
+        >
+          <div className="h-[3px] w-full bg-white/20">
+            <div
+              className="h-full bg-brand-gradient transition-all duration-100 ease-linear"
+              style={{ width: `${progress}%` }}
+            />
+          </div>
         </div>
       </div>
     </section>
@@ -725,6 +805,14 @@ export function Reels() {
   const [sharePost, setSharePost] = useState<FeedPost | null>(null);
   const [menuPost, setMenuPost] = useState<FeedPost | null>(null);
   const [activeSound, setActiveSound] = useState<ContentMusicAttachment | null>(null);
+  const [feedTab, setFeedTab] = useState<'for_you' | 'following'>('for_you');
+
+  const visibleReels = useMemo(() => {
+    if (feedTab === 'for_you') return reels;
+    return reels.filter(
+      (r) => followStateMap[r.user_id] === 'following' || r.isFollowing
+    );
+  }, [feedTab, followStateMap, reels]);
 
   const reelIds = useMemo(() => reels.map((r) => r.id), [reels]);
   const { musicMap, refreshPostMusic, removePostMusicLocal } = usePostMusicMap(reelIds);
@@ -811,9 +899,9 @@ export function Reels() {
     const el = containerRef.current;
     if (!el || el.clientHeight === 0) return;
     const idx = Math.round(el.scrollTop / el.clientHeight);
-    if (idx !== activeIndex && idx >= 0 && idx < reels.length) {
+    if (idx !== activeIndex && idx >= 0 && idx < visibleReels.length) {
       setActiveIndex(idx);
-      if (idx >= reels.length - 2 && hasMore && !loadingMore) {
+      if (feedTab === 'for_you' && idx >= visibleReels.length - 2 && hasMore && !loadingMore) {
         fetchReelsPage(skipRef.current, true);
       }
     }
@@ -905,7 +993,7 @@ export function Reels() {
 
   return (
     <MobileShell>
-      <div className="relative h-dvh w-full overflow-hidden bg-black text-white">
+      <div className="relative h-dvh sm:h-[calc(100dvh-2rem)] w-full overflow-hidden bg-black text-white pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]">
         {/* Top Bar Overlay */}
         <header className="pointer-events-none absolute top-0 left-0 right-0 z-30 flex h-14 items-center justify-between px-4 bg-gradient-to-b from-black/75 via-black/30 to-transparent">
           <div className="pointer-events-auto flex items-center gap-2">
@@ -917,13 +1005,44 @@ export function Reels() {
             >
               <ArrowLeft size={20} />
             </button>
-            <h1 className="font-display text-lg font-extrabold tracking-tight">Reels</h1>
+          </div>
+          <div className="pointer-events-auto flex items-center gap-4 text-sm font-bold">
+            <button
+              type="button"
+              onClick={() => {
+                setFeedTab('for_you');
+                setActiveIndex(0);
+              }}
+              className={`relative py-1 whitespace-nowrap cursor-pointer ${
+                feedTab === 'for_you' ? 'text-white' : 'text-white/55 hover:text-white/85'
+              }`}
+            >
+              For You
+              {feedTab === 'for_you' && (
+                <span className="absolute bottom-0 left-1/2 h-0.5 w-5 -translate-x-1/2 rounded-full bg-[#EC4899]" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setFeedTab('following');
+                setActiveIndex(0);
+              }}
+              className={`relative py-1 whitespace-nowrap cursor-pointer ${
+                feedTab === 'following' ? 'text-white' : 'text-white/55 hover:text-white/85'
+              }`}
+            >
+              Following
+              {feedTab === 'following' && (
+                <span className="absolute bottom-0 left-1/2 h-0.5 w-5 -translate-x-1/2 rounded-full bg-[#EC4899]" />
+              )}
+            </button>
           </div>
 
           <button
             type="button"
-            onClick={() => navigate('/add?type=reel')}
-            aria-label="Create reel"
+            onClick={() => navigate('/studio')}
+            aria-label="Open Video Studio"
             className="pointer-events-auto flex h-10 w-10 items-center justify-center rounded-full bg-white/15 backdrop-blur-md text-white hover:bg-white/25 cursor-pointer"
           >
             <Camera size={19} />
@@ -934,17 +1053,32 @@ export function Reels() {
           <div className="flex h-full items-center justify-center">
             <Loader2 className="h-8 w-8 animate-spin text-[#EC4899]" />
           </div>
+        ) : visibleReels.length === 0 ? (
+          <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
+            <p className="text-sm font-semibold text-white/80">
+              No Reels from accounts you follow yet.
+            </p>
+            <button
+              type="button"
+              onClick={() => setFeedTab('for_you')}
+              className="min-h-[40px] rounded-xl bg-[#EC4899] px-4 text-xs font-bold text-white cursor-pointer"
+            >
+              Switch to For You
+            </button>
+          </div>
         ) : (
           <div
             ref={containerRef}
             onScroll={handleScroll}
             className="no-scrollbar h-full w-full snap-y snap-mandatory overflow-y-auto"
           >
-            {reels.map((reel, idx) => (
+            {visibleReels.map((reel, idx) => (
               <ReelSlide
                 key={reel.id}
                 reel={reel}
-                musicAttachment={musicMap[reel.id] ?? null}
+                musicAttachment={
+                  musicMap[reel.id] ?? parseEmbeddedAudioAttachment(reel.id, reel.caption)
+                }
                 isActive={idx === activeIndex}
                 isNextPreload={idx === activeIndex + 1}
                 modalPaused={Boolean(activeSound || menuPost || activeCommentsPost || sharePost)}
@@ -991,7 +1125,9 @@ export function Reels() {
       {menuPost && (
         <PostMenu
           post={menuPost}
-          musicAttachment={musicMap[menuPost.id] ?? null}
+          musicAttachment={
+            musicMap[menuPost.id] ?? parseEmbeddedAudioAttachment(menuPost.id, menuPost.caption)
+          }
           onMusicUpdated={refreshPostMusic}
           onMusicRemoved={removePostMusicLocal}
           onClose={() => setMenuPost(null)}
@@ -1037,6 +1173,8 @@ export function Reels() {
           onClose={() => setActiveSound(null)}
         />
       )}
+
+      <BottomNav />
     </MobileShell>
   );
 }

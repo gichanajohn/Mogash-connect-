@@ -56,7 +56,7 @@ export function SharedPostCard({ postId, storyId, isMine, hasBody }: SharedPostC
           id: String(data.id),
           media_url: String(data.media_url),
           caption: data.caption
-            ? String(data.caption).replace(/\[audio:(.*?)\|(.*?)\|(.*?)\]/, '').trim()
+            ? String(data.caption).replace(/\s*\[audio:[^\]]*\]/g, '').trim()
             : null,
           username: String(data.username ?? 'member'),
           avatar_url: data.avatar_url ? String(data.avatar_url) : null,

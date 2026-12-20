@@ -19,6 +19,7 @@ import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
 import { useDataSaver } from '../hooks/useDataSaver';
 import { useProfileStyle } from '../hooks/useProfileStyles';
+import { useToast } from '../hooks/useToast';
 import {
   getAudioPlaybackState,
   getGlobalMediaMuted,
@@ -26,10 +27,17 @@ import {
   setCurrentMusicVolume,
   setGlobalMediaMuted,
   startAudioSegment,
+  stopAllMusic,
   subscribeAudioPlayback,
   subscribeGlobalMediaMuted,
 } from '../lib/audioPreview';
-import type { ContentMusicAttachment } from '../lib/music';
+import { parseEmbeddedFilter } from '../lib/filters';
+import {
+  parseEmbeddedAudioAttachment,
+  resolveSongs,
+  stripEmbeddedAudioTag,
+  type ContentMusicAttachment,
+} from '../lib/music';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { formatTimeAgo } from '../lib/timeUtils';
 import type { FeedPost, PostTagUser } from '../lib/types';
@@ -72,6 +80,7 @@ export function PostCard({
   const navigate = useNavigate();
   const { user } = useAuth();
   const { dataSaver } = useDataSaver();
+  const { showToast } = useToast();
   const authorStyle = useProfileStyle(post.user_id);
 
   // If caller already batched post_music, pass [] to avoid extra query
@@ -81,8 +90,10 @@ export function PostCard({
     removePostMusicLocal: fallbackRemoveMusic,
   } = usePostMusicMap(musicAttachment === undefined ? [post.id] : []);
 
+  const embeddedMusic = parseEmbeddedAudioAttachment(post.id, post.caption);
   const effectiveMusic =
-    musicAttachment !== undefined ? musicAttachment : (fallbackMusicMap[post.id] ?? null);
+    (musicAttachment !== undefined ? musicAttachment : (fallbackMusicMap[post.id] ?? null)) ??
+    embeddedMusic;
 
   const [menuOpen, setMenuOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -91,21 +102,20 @@ export function PostCard({
   const [taggedUsers, setTaggedUsers] = useState<PostTagUser[]>([]);
   const [tagsModalOpen, setTagsModalOpen] = useState(false);
 
-  // Legacy [audio:title|artist|url] fallback for posts without post_music rows
+  // Legacy [audio:title|artist|url] fallback for posts without post_music or itunes tags
   const audioMatch = post.caption?.match(/\[audio:(.*?)\|(.*?)\|(.*?)\]/);
   const legacySongTitle = !effectiveMusic ? post.audio_title || (audioMatch ? audioMatch[1] : null) : null;
   const legacySongArtist = !effectiveMusic ? post.audio_artist || (audioMatch ? audioMatch[2] : null) : null;
   const legacySongUrl = !effectiveMusic ? post.audio_url || (audioMatch ? audioMatch[3] : null) : null;
-  const displayCaption = post.caption
-    ? post.caption.replace(/\[audio:(.*?)\|(.*?)\|(.*?)\]/, '').trim()
-    : null;
+  const displayCaption = stripEmbeddedAudioTag(post.caption) || null;
 
   const articleRef = useRef<HTMLElement | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const mediaContainerRef = useRef<HTMLDivElement | null>(null);
   const videoPlayingRef = useRef(false);
   const userStartedVideoRef = useRef(false);
+  const isImageVisibleRef = useRef(false);
+  const userPausedHereRef = useRef(false);
 
-  const [legacyAudioPlaying, setLegacyAudioPlaying] = useState(false);
   const [playback, setPlayback] = useState(() => getAudioPlaybackState());
   const [globalMuted, setGlobalMuted] = useState(() => getGlobalMediaMuted());
   const [unavailableAudio, setUnavailableAudio] = useState(false);
@@ -130,28 +140,46 @@ export function PostCard({
     };
   }, []);
 
-  // Pause this post's audio when scrolled offscreen (<50% visible)
+  // Silently pre-warm previewUrl in memory (NO autoplay) so tapping Play fires synchronously inside the user gesture
   useEffect(() => {
-    const el = articleRef.current;
-    if (!el || (!effectiveMusic && !legacySongUrl)) return;
+    if (!effectiveMusic?.song_id || hasVideo || dataSaver) return;
+    resolveSongs([effectiveMusic.song_id], false).catch(() => {});
+  }, [dataSaver, effectiveMusic?.song_id, hasVideo]);
+
+  // Stop manually started song automatically only when genuinely scrolled offscreen
+  useEffect(() => {
+    const el = mediaContainerRef.current ?? articleRef.current;
+    const hasAttachedMusic = Boolean(effectiveMusic || legacySongUrl);
+    if (!el || !hasAttachedMusic) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
-        const ratio = entries[0]?.intersectionRatio ?? 0;
-        if (ratio < 0.5) {
+        const entry = entries[0];
+        const ratio = entry?.intersectionRatio ?? 0;
+        const reached = Boolean(entry?.isIntersecting && ratio >= 0.35);
+        const passed = !entry?.isIntersecting || ratio < 0.08;
+
+        if (reached) {
+          isImageVisibleRef.current = true;
+        } else if (passed) {
+          isImageVisibleRef.current = false;
+          userPausedHereRef.current = false;
           if (getAudioPlaybackState().activeKey === musicKey) {
-            pauseCurrentMusic();
-          }
-          if (audioRef.current && !audioRef.current.paused) {
-            audioRef.current.pause();
-            setLegacyAudioPlaying(false);
+            stopAllMusic();
           }
         }
       },
-      { threshold: [0, 0.5] }
+      { threshold: [0, 0.08, 0.35] }
     );
+
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      isImageVisibleRef.current = false;
+      observer.disconnect();
+      if (getAudioPlaybackState().activeKey === musicKey) {
+        stopAllMusic();
+      }
+    };
   }, [effectiveMusic, legacySongUrl, musicKey]);
 
   const isMine = user?.id === post.user_id;
@@ -194,27 +222,39 @@ export function PostCard({
   }, [post.id]);
 
   const startSoundstripeAudio = useCallback(
-    async (explicitUserUnmute = false) => {
-      if (!effectiveMusic || unavailableAudio) return;
+    async (explicitUserUnmute = false, forceRefresh = false) => {
+      if (!effectiveMusic) return;
+      if (unavailableAudio) setUnavailableAudio(false);
       const mutedArg = hasVideo ? (explicitUserUnmute ? false : getGlobalMediaMuted()) : false;
-      await startAudioSegment({
+      const fallbackQuery = `${effectiveMusic.title} ${effectiveMusic.artist_name}`.trim();
+      const ok = await startAudioSegment({
         key: musicKey,
         previewUrl: null,
         songId: effectiveMusic.song_id,
+        fallbackQuery: fallbackQuery || undefined,
         startSec: effectiveMusic.start_sec,
         clipSec: effectiveMusic.clip_sec,
-        volume: effectiveMusic.music_volume,
+        volume: effectiveMusic.music_volume > 0 ? effectiveMusic.music_volume : 1,
         muted: mutedArg,
         loop: true,
         maxPreviewSec: hasVideo ? 90 : 30,
-        onError: () => setUnavailableAudio(true),
+        forceRefresh,
+        onError: () => {
+          setUnavailableAudio(true);
+          if (explicitUserUnmute) {
+            showToast('Could not load song preview. Tap again to retry.', 'error');
+          }
+        },
       });
+      if (!ok && explicitUserUnmute && getAudioPlaybackState().blockedKey === musicKey) {
+        showToast('Tap the speaker icon on the image to allow sound.', 'info');
+      }
     },
-    [effectiveMusic, hasVideo, musicKey, unavailableAudio]
+    [effectiveMusic, hasVideo, musicKey, showToast, unavailableAudio]
   );
 
   const handleChipTogglePlay = async () => {
-    if (!effectiveMusic || unavailableAudio) return;
+    if (!effectiveMusic) return;
 
     if (hasVideo) {
       const nextMuted = !globalMuted;
@@ -225,19 +265,21 @@ export function PostCard({
         if (getAudioPlaybackState().activeKey === musicKey) {
           setCurrentMusicVolume(effectiveMusic.music_volume, false);
         } else {
-          await startSoundstripeAudio(true);
+          await startSoundstripeAudio(true, unavailableAudio);
         }
       } else {
-        await startSoundstripeAudio(true);
+        await startSoundstripeAudio(true, unavailableAudio);
       }
       return;
     }
 
     const activePlaying = playback.activeKey === musicKey && playback.playing;
     if (activePlaying) {
+      userPausedHereRef.current = true;
       pauseCurrentMusic();
     } else {
-      await startSoundstripeAudio(true);
+      userPausedHereRef.current = false;
+      await startSoundstripeAudio(true, unavailableAudio);
     }
   };
 
@@ -282,19 +324,28 @@ export function PostCard({
     }
   }, [effectiveMusic, startSoundstripeAudio, unavailableAudio]);
 
-  const toggleLegacySongPlayback = (e: React.MouseEvent) => {
+  const legacyAudioPlaying =
+    Boolean(legacySongUrl) && playback.activeKey === musicKey && playback.playing;
+
+  const toggleLegacySongPlayback = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!audioRef.current || !legacySongUrl) return;
+    if (!legacySongUrl) return;
 
     if (legacyAudioPlaying) {
-      audioRef.current.pause();
-      setLegacyAudioPlaying(false);
+      userPausedHereRef.current = true;
+      pauseCurrentMusic();
     } else {
-      audioRef.current.volume = 1.0;
-      audioRef.current
-        .play()
-        .then(() => setLegacyAudioPlaying(true))
-        .catch(() => {});
+      userPausedHereRef.current = false;
+      await startAudioSegment({
+        key: musicKey,
+        previewUrl: legacySongUrl,
+        startSec: 0,
+        clipSec: 120,
+        volume: 1,
+        muted: false,
+        loop: true,
+        maxPreviewSec: 120,
+      });
     }
   };
 
@@ -308,7 +359,7 @@ export function PostCard({
       (displayCaption.length > 105 || displayCaption.split('\n').length > 2)
   );
 
-  const showSoundstripeChip = Boolean(effectiveMusic && !unavailableAudio);
+  const showSoundstripeChip = Boolean(effectiveMusic);
   const chipPlaying = hasVideo
     ? playback.activeKey === musicKey && playback.playing && !globalMuted
     : playback.activeKey === musicKey && playback.playing;
@@ -319,15 +370,6 @@ export function PostCard({
       ref={articleRef}
       className="border-b border-black/6 dark:border-white/8 bg-white dark:bg-[#0B0B12]"
     >
-      {legacySongUrl && (
-        <audio
-          ref={audioRef}
-          src={legacySongUrl}
-          controlsList="nodownload"
-          loop
-          onEnded={() => setLegacyAudioPlaying(false)}
-        />
-      )}
 
       {/* Post Header */}
       <div className="flex items-center justify-between px-4 py-3">
@@ -454,24 +496,74 @@ export function PostCard({
       )}
 
       {/* Media Carousel (Single or Multi-Slide Image/Video) */}
-      <MediaCarousel
-        media={post.media}
-        fallbackUrl={post.media_url}
-        fallbackType={post.media_type}
-        altText={displayCaption || `Post by ${post.username}`}
-        videoOriginalVolume={showSoundstripeChip && effectiveMusic ? effectiveMusic.original_volume : 1}
-        onVideoPlayStateChange={handleVideoPlayStateChange}
-        onVideoLoopRestart={handleVideoLoopRestart}
-        onMuteStateChange={handleVideoMuteChange}
-        onUserDataSaverStart={() => {
-          userStartedVideoRef.current = true;
-        }}
-        onDoubleTapLike={() => {
-          if (!post.liked_by_me) {
-            onToggleLike(post.id);
-          }
-        }}
-      />
+      <div ref={mediaContainerRef} className="relative">
+        <MediaCarousel
+          media={post.media}
+          fallbackUrl={post.media_url}
+          fallbackType={post.media_type}
+          altText={displayCaption || `Post by ${post.username}`}
+          videoFilter={parseEmbeddedFilter(post.caption)}
+          videoOriginalVolume={showSoundstripeChip && effectiveMusic ? effectiveMusic.original_volume : 1}
+          onVideoPlayStateChange={handleVideoPlayStateChange}
+          onVideoLoopRestart={handleVideoLoopRestart}
+          onMuteStateChange={handleVideoMuteChange}
+          onUserDataSaverStart={() => {
+            userStartedVideoRef.current = true;
+          }}
+          onDoubleTapLike={() => {
+            if (!post.liked_by_me) {
+              onToggleLike(post.id);
+            }
+          }}
+        />
+        {!hasVideo && (effectiveMusic || legacySongUrl) && (
+          <>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                if (effectiveMusic) {
+                  void handleChipTogglePlay();
+                } else {
+                  void toggleLegacySongPlayback(e);
+                }
+              }}
+              aria-label={chipPlaying || legacyAudioPlaying ? 'Pause image music' : 'Play image music'}
+              className={`absolute bottom-3 right-3 z-10 inline-flex h-10 min-w-[40px] items-center gap-1.5 rounded-full px-3 text-xs font-semibold text-white shadow-md backdrop-blur-md transition-all cursor-pointer ${
+                chipPlaying || legacyAudioPlaying
+                  ? 'bg-[#EC4899]/92 hover:bg-[#EC4899]'
+                  : 'bg-black/68 hover:bg-black/85 border border-white/15'
+              }`}
+            >
+              {chipLoading ? (
+                <Music size={14} className="animate-pulse text-white" />
+              ) : chipPlaying || legacyAudioPlaying ? (
+                <Pause size={14} className="fill-white" />
+              ) : (
+                <Play size={14} className="ml-0.5 fill-white" />
+              )}
+              <span className="max-w-[120px] truncate">
+                {chipLoading
+                  ? 'Loading...'
+                  : chipPlaying || legacyAudioPlaying
+                  ? 'Playing'
+                  : unavailableAudio
+                  ? 'Retry'
+                  : 'Play song'}
+              </span>
+            </button>
+
+            {(chipPlaying || legacyAudioPlaying) && playback.activeKey === musicKey && (
+              <div className="pointer-events-none absolute bottom-0 left-0 right-0 z-10 h-[3px] bg-black/30">
+                <div
+                  className="h-full bg-[#EC4899] transition-all duration-150 ease-linear"
+                  style={{ width: `${Math.round((playback.progress || 0) * 100)}%` }}
+                />
+              </div>
+            )}
+          </>
+        )}
+      </div>
 
       {/* Actions Row */}
       <div className="px-4 pt-2 pb-4 space-y-1.5">

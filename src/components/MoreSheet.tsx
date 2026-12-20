@@ -188,6 +188,7 @@ export function MoreSheet({
     if (tile.badgeKey === 'notifications') return badges.unreadNotifications;
     if (tile.badgeKey === 'dares') return badges.pendingDares;
     if (tile.badgeKey === 'followRequests') return badges.pendingFollowRequests;
+    if (tile.badgeKey === 'chats') return badges.unreadChats;
     return 0;
   };
 

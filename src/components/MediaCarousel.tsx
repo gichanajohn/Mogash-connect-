@@ -17,14 +17,17 @@ import {
   setGlobalMediaMuted,
   subscribeGlobalMediaMuted,
 } from '../lib/audioPreview';
+import { computeFilterValues, type ActiveFilterState } from '../lib/filters';
 import { parseSocialEmbed } from '../lib/socialEmbeds';
 import type { PostMediaItem } from '../lib/types';
+import { FilterOverlayLayer } from './media/FilterStrip';
 
 interface MediaCarouselProps {
   media?: PostMediaItem[] | null;
   fallbackUrl: string;
   fallbackType?: 'image' | 'video';
   altText?: string;
+  videoFilter?: ActiveFilterState | null;
   onDoubleTapLike?: () => void;
   videoOriginalVolume?: number;
   onVideoPlayStateChange?: (playing: boolean) => void;
@@ -47,6 +50,7 @@ function VideoSlide({
   url,
   posterUrl,
   isActive,
+  videoFilter,
   onTapVideo,
   videoOriginalVolume = 1,
   onVideoPlayStateChange,
@@ -57,6 +61,7 @@ function VideoSlide({
   url: string;
   posterUrl?: string;
   isActive: boolean;
+  videoFilter?: ActiveFilterState | null;
   onTapVideo: () => void;
   videoOriginalVolume?: number;
   onVideoPlayStateChange?: (playing: boolean) => void;
@@ -64,6 +69,10 @@ function VideoSlide({
   onMuteStateChange?: (muted: boolean) => void;
   onUserDataSaverStart?: () => void;
 }) {
+  const computedVideoFilter = useMemo(
+    () => (videoFilter ? computeFilterValues(videoFilter) : null),
+    [videoFilter]
+  );
   const { dataSaver } = useDataSaver();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const prevTimeRef = useRef(0);
@@ -184,6 +193,7 @@ function VideoSlide({
         playsInline
         loop
         muted={muted}
+        style={computedVideoFilter ? { filter: computedVideoFilter.cssFilter } : undefined}
         onError={() => {
           console.warn('MEDIA_LOAD_FAILED', url);
           setVideoFailed(true);
@@ -197,6 +207,16 @@ function VideoSlide({
         }}
         className="h-full w-full object-cover"
       />
+      {computedVideoFilter && (
+        <FilterOverlayLayer
+          overlay={computedVideoFilter.overlay}
+          overlayOpacity={computedVideoFilter.overlayOpacity}
+          fade={computedVideoFilter.fade}
+          vignette={computedVideoFilter.vignette}
+          coolTintOpacity={computedVideoFilter.coolTintOpacity}
+          warmTintOpacity={computedVideoFilter.warmTintOpacity}
+        />
+      )}
 
       {paused && (
         <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/25">
@@ -241,6 +261,7 @@ export function MediaCarousel({
   fallbackUrl,
   fallbackType,
   altText = 'Post media',
+  videoFilter,
   onDoubleTapLike,
   videoOriginalVolume = 1,
   onVideoPlayStateChange,
@@ -353,6 +374,7 @@ export function MediaCarousel({
                       : undefined
                   }
                   isActive={idx === activeIndex}
+                  videoFilter={videoFilter}
                   onTapVideo={handleSlideTap}
                   videoOriginalVolume={videoOriginalVolume}
                   onVideoPlayStateChange={onVideoPlayStateChange}

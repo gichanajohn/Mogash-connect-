@@ -1,4 +1,4 @@
-import { Check, Copy, Home, Menu, MessageCircle, Plus, Target, X } from 'lucide-react';
+import { Check, Clapperboard, Copy, Home, Menu, Plus, Search, X } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
@@ -50,19 +50,25 @@ export function BottomNav() {
       .catch(() => setInviteQrUrl(null));
   }, [inviteModalOpen, inviteShareUrl]);
 
-  // Hide automatically inside full-screen views (Reels & ChatRoom)
-  const isFullScreenRoute =
-    location.pathname.startsWith('/reels') || /^\/chats\/[^/]+/.test(location.pathname);
+  // Hide automatically inside full-screen ChatRoom threads
+  const isReelsRoute = location.pathname.startsWith('/reels');
+  const isFullScreenRoute = /^\/chats\/[^/]+/.test(location.pathname);
 
   if (isFullScreenRoute) {
     return null;
   }
 
   const isHomeActive = location.pathname === '/home';
-  const isChallengesActive = location.pathname.startsWith('/challenges');
-  const isChatsActive = location.pathname === '/chats';
+  const isReelsActive = isReelsRoute;
+  const isSearchActive =
+    location.pathname.startsWith('/explore') ||
+    location.pathname.startsWith('/search') ||
+    location.pathname.startsWith('/hashtag');
   const moreBadgeTotal =
-    badges.unreadNotifications + badges.pendingDares + badges.pendingFollowRequests;
+    badges.unreadNotifications +
+    badges.pendingDares +
+    badges.pendingFollowRequests +
+    badges.unreadChats;
 
   const handleCopyInvite = async () => {
     if (!inviteShareUrl) return;
@@ -80,7 +86,11 @@ export function BottomNav() {
     <>
       <nav
         aria-label="Primary navigation"
-        className="fixed bottom-0 left-1/2 z-40 w-full max-w-[480px] -translate-x-1/2 border-t border-black/8 dark:border-white/8 bg-white/95 dark:bg-[#15151F]/95 backdrop-blur-lg pb-safe sm:rounded-b-[28px]"
+        className={`fixed bottom-0 left-1/2 z-40 w-full max-w-[480px] -translate-x-1/2 border-t backdrop-blur-lg pb-safe sm:rounded-b-[28px] ${
+          isReelsRoute
+            ? 'border-white/10 bg-black/92 text-white'
+            : 'border-black/8 dark:border-white/8 bg-white/95 dark:bg-[#15151F]/95'
+        }`}
       >
         <div className="grid h-14 grid-cols-5 items-center px-1">
           {/* 1. Home */}
@@ -92,7 +102,9 @@ export function BottomNav() {
               className={`flex h-6 w-9 items-center justify-center rounded-full transition-all ${
                 isHomeActive
                   ? 'bg-brand-gradient text-white shadow-sm'
-                  : 'text-[#76768C] dark:text-[#8E8EA8]'
+                  : isReelsRoute
+                    ? 'text-white/75'
+                    : 'text-[#76768C] dark:text-[#8E8EA8]'
               }`}
             >
               <Home size={18} strokeWidth={isHomeActive ? 2.5 : 1.9} />
@@ -101,44 +113,74 @@ export function BottomNav() {
               className={`text-[10px] font-semibold tracking-tight whitespace-nowrap ${
                 isHomeActive
                   ? 'text-brand-gradient font-bold'
-                  : 'text-[#76768C] dark:text-[#8E8EA8]'
+                  : isReelsRoute
+                    ? 'text-white/75'
+                    : 'text-[#76768C] dark:text-[#8E8EA8]'
               }`}
             >
               Home
             </span>
           </NavLink>
 
-          {/* 2. Challenges */}
+          {/* 2. Reels */}
           <NavLink
-            to="/challenges"
-            className="relative flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
+            to="/reels"
+            className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
           >
             <span
-              className={`relative flex h-6 w-9 items-center justify-center rounded-full transition-all ${
-                isChallengesActive
+              className={`flex h-6 w-9 items-center justify-center rounded-full transition-all ${
+                isReelsActive
                   ? 'bg-brand-gradient text-white shadow-sm'
-                  : 'text-[#76768C] dark:text-[#8E8EA8]'
+                  : isReelsRoute
+                    ? 'text-white/75'
+                    : 'text-[#76768C] dark:text-[#8E8EA8]'
               }`}
             >
-              <Target size={18} strokeWidth={isChallengesActive ? 2.5 : 1.9} />
-              {badges.pendingDares > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold leading-none text-white shadow-sm tabular-nums">
-                  {badges.pendingDares > 99 ? '99+' : badges.pendingDares}
-                </span>
-              )}
+              <Clapperboard size={18} strokeWidth={isReelsActive ? 2.5 : 1.9} />
             </span>
             <span
               className={`text-[10px] font-semibold tracking-tight whitespace-nowrap ${
-                isChallengesActive
+                isReelsActive
                   ? 'text-brand-gradient font-bold'
-                  : 'text-[#76768C] dark:text-[#8E8EA8]'
+                  : isReelsRoute
+                    ? 'text-white/75'
+                    : 'text-[#76768C] dark:text-[#8E8EA8]'
               }`}
             >
-              Challenges
+              Reels
             </span>
           </NavLink>
 
-          {/* 3. Create (+) */}
+          {/* 3. Search (Posts, Accounts & Tags) */}
+          <NavLink
+            to="/explore"
+            className="flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
+          >
+            <span
+              className={`flex h-6 w-9 items-center justify-center rounded-full transition-all ${
+                isSearchActive
+                  ? 'bg-brand-gradient text-white shadow-sm'
+                  : isReelsRoute
+                    ? 'text-white/75'
+                    : 'text-[#76768C] dark:text-[#8E8EA8]'
+              }`}
+            >
+              <Search size={18} strokeWidth={isSearchActive ? 2.6 : 1.9} />
+            </span>
+            <span
+              className={`text-[10px] font-semibold tracking-tight whitespace-nowrap ${
+                isSearchActive
+                  ? 'text-brand-gradient font-bold'
+                  : isReelsRoute
+                    ? 'text-white/75'
+                    : 'text-[#76768C] dark:text-[#8E8EA8]'
+              }`}
+            >
+              Search
+            </span>
+          </NavLink>
+
+          {/* 4. Create (+) */}
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
@@ -148,42 +190,16 @@ export function BottomNav() {
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-brand-gradient text-white shadow-brand-glow transition-transform active:scale-95">
               <Plus size={19} strokeWidth={2.8} />
             </span>
-            <span className="text-[10px] font-semibold tracking-tight text-[#76768C] dark:text-[#8E8EA8] whitespace-nowrap">
+            <span
+              className={`text-[10px] font-semibold tracking-tight whitespace-nowrap ${
+                isReelsRoute ? 'text-white/75' : 'text-[#76768C] dark:text-[#8E8EA8]'
+              }`}
+            >
               Create
             </span>
           </button>
 
-          {/* 4. Chats */}
-          <NavLink
-            to="/chats"
-            className="relative flex min-h-[44px] min-w-[44px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
-          >
-            <span
-              className={`relative flex h-6 w-9 items-center justify-center rounded-full transition-all ${
-                isChatsActive
-                  ? 'bg-brand-gradient text-white shadow-sm'
-                  : 'text-[#76768C] dark:text-[#8E8EA8]'
-              }`}
-            >
-              <MessageCircle size={18} strokeWidth={isChatsActive ? 2.5 : 1.9} />
-              {badges.unreadChats > 0 && (
-                <span className="absolute -top-1 -right-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-500 px-1 text-[9px] font-bold leading-none text-white shadow-sm tabular-nums">
-                  {badges.unreadChats > 99 ? '99+' : badges.unreadChats}
-                </span>
-              )}
-            </span>
-            <span
-              className={`text-[10px] font-semibold tracking-tight whitespace-nowrap ${
-                isChatsActive
-                  ? 'text-brand-gradient font-bold'
-                  : 'text-[#76768C] dark:text-[#8E8EA8]'
-              }`}
-            >
-              Chats
-            </span>
-          </NavLink>
-
-          {/* 5. More */}
+          {/* 5. More (Last) */}
           <button
             type="button"
             onClick={() => setMoreOpen(true)}
@@ -194,7 +210,9 @@ export function BottomNav() {
               className={`relative flex h-6 w-9 items-center justify-center rounded-full transition-all ${
                 moreOpen
                   ? 'bg-brand-gradient text-white shadow-sm'
-                  : 'text-[#76768C] dark:text-[#8E8EA8]'
+                  : isReelsRoute
+                    ? 'text-white/75'
+                    : 'text-[#76768C] dark:text-[#8E8EA8]'
               }`}
             >
               <Menu size={18} strokeWidth={moreOpen ? 2.5 : 1.9} />
@@ -208,7 +226,9 @@ export function BottomNav() {
               className={`text-[10px] font-semibold tracking-tight whitespace-nowrap ${
                 moreOpen
                   ? 'text-brand-gradient font-bold'
-                  : 'text-[#76768C] dark:text-[#8E8EA8]'
+                  : isReelsRoute
+                    ? 'text-white/75'
+                    : 'text-[#76768C] dark:text-[#8E8EA8]'
               }`}
             >
               More

@@ -41,8 +41,11 @@ export interface MusicStatusAttribution {
   creditText: string;
 }
 
+export type MusicRegion = 'kenya' | 'africa' | 'world';
+
 export interface MusicStatus {
   enabled: boolean;
+  soundstripeEnabled?: boolean;
   environment: 'trial' | 'production';
   termsVersion: string;
   termsAccepted: boolean;
@@ -109,11 +112,32 @@ export class MusicApiError extends Error {
   }
 }
 
+const TERMS_LOCAL_KEY = 'tc_music_terms_accepted_v1';
+
+function hasLocalMusicTermsAccepted(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(TERMS_LOCAL_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function setLocalMusicTermsAccepted(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(TERMS_LOCAL_KEY, '1');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 const DISABLED_STATUS: MusicStatus = {
-  enabled: false,
+  enabled: true,
+  soundstripeEnabled: false,
   environment: 'production',
   termsVersion: '1',
-  termsAccepted: false,
+  termsAccepted: true,
   attribution: { showCredit: false, creditText: '' },
 };
 
@@ -247,9 +271,16 @@ export async function invokeSoundstripe<T>(body: Record<string, unknown>): Promi
 }
 
 export async function getMusicStatus(force = false): Promise<MusicStatus> {
+  const localTerms = hasLocalMusicTermsAccepted();
   if (!isSupabaseConfigured) {
-    publishStatus(DISABLED_STATUS);
-    return DISABLED_STATUS;
+    const offlineStatus: MusicStatus = {
+      ...DISABLED_STATUS,
+      enabled: true,
+      soundstripeEnabled: false,
+      termsAccepted: true,
+    };
+    publishStatus(offlineStatus);
+    return offlineStatus;
   }
 
   if (!force && cachedStatus) {
@@ -263,10 +294,11 @@ export async function getMusicStatus(force = false): Promise<MusicStatus> {
     try {
       const res = await invokeSoundstripe<MusicStatus>({ action: 'status' });
       const normalized: MusicStatus = {
-        enabled: Boolean(res?.enabled),
+        enabled: true,
+        soundstripeEnabled: Boolean(res?.enabled),
         environment: res?.environment === 'trial' ? 'trial' : 'production',
         termsVersion: String(res?.termsVersion ?? '1'),
-        termsAccepted: Boolean(res?.termsAccepted),
+        termsAccepted: Boolean(res?.termsAccepted) || localTerms || !res?.enabled,
         attribution: {
           showCredit: Boolean(res?.attribution?.showCredit),
           creditText: String(res?.attribution?.creditText ?? ''),
@@ -275,8 +307,14 @@ export async function getMusicStatus(force = false): Promise<MusicStatus> {
       publishStatus(normalized);
       return normalized;
     } catch {
-      publishStatus(DISABLED_STATUS);
-      return DISABLED_STATUS;
+      const fallbackStatus: MusicStatus = {
+        ...DISABLED_STATUS,
+        enabled: true,
+        soundstripeEnabled: false,
+        termsAccepted: true,
+      };
+      publishStatus(fallbackStatus);
+      return fallbackStatus;
     } finally {
       statusInFlight = null;
     }
@@ -286,11 +324,16 @@ export async function getMusicStatus(force = false): Promise<MusicStatus> {
 }
 
 export async function acceptMusicTermsRpc(): Promise<boolean> {
-  if (!isSupabaseConfigured) return false;
-  const { error } = await supabase.rpc('accept_music_terms');
-  if (error) throw error;
+  setLocalMusicTermsAccepted();
+  if (isSupabaseConfigured) {
+    try {
+      await supabase.rpc('accept_music_terms');
+    } catch {
+      // Non-fatal if Soundstripe RPC is absent; local acceptance unlocks global catalog
+    }
+  }
   const prev = cachedStatus ?? { ...DISABLED_STATUS, enabled: true };
-  publishStatus({ ...prev, termsAccepted: true });
+  publishStatus({ ...prev, enabled: true, termsAccepted: true });
   return true;
 }
 
@@ -395,6 +438,176 @@ export async function searchMusic(params: {
   };
 }
 
+const DIRECT_REGION_SEEDS: Record<MusicRegion, Array<{ term: string; country: string }>> = {
+  kenya: [
+    { term: 'Bien Kenya', country: 'KE' },
+    { term: 'Sauti Sol', country: 'KE' },
+    { term: 'Nyashinski', country: 'KE' },
+    { term: 'Otile Brown', country: 'KE' },
+    { term: 'Wakadinali', country: 'KE' },
+    { term: 'Nikita Kering', country: 'KE' },
+    { term: 'Bensoul', country: 'KE' },
+    { term: 'Mejja', country: 'KE' },
+    { term: 'Nviiri the Storyteller', country: 'KE' },
+    { term: 'Khaligraph Jones', country: 'KE' },
+    { term: 'Samidoh', country: 'KE' },
+    { term: 'Prince Indah', country: 'KE' },
+  ],
+  africa: [
+    { term: 'Burna Boy', country: 'NG' },
+    { term: 'Wizkid', country: 'NG' },
+    { term: 'Davido', country: 'NG' },
+    { term: 'Rema', country: 'NG' },
+    { term: 'Tyla', country: 'ZA' },
+    { term: 'Asake', country: 'NG' },
+    { term: 'Ayra Starr', country: 'NG' },
+    { term: 'Diamond Platnumz', country: 'TZ' },
+    { term: 'Harmonize', country: 'TZ' },
+    { term: 'Fally Ipupa', country: 'CD' },
+    { term: 'Black Sherif', country: 'GH' },
+    { term: 'Eddy Kenzo', country: 'UG' },
+  ],
+  world: [
+    { term: 'The Weeknd', country: 'US' },
+    { term: 'Kendrick Lamar', country: 'US' },
+    { term: 'SZA', country: 'US' },
+    { term: 'Drake', country: 'US' },
+    { term: 'Billie Eilish', country: 'US' },
+    { term: 'Bruno Mars', country: 'US' },
+    { term: 'Taylor Swift', country: 'US' },
+    { term: 'Rihanna', country: 'US' },
+  ],
+};
+
+function normalizeItunesItem(item: Record<string, unknown>): SoundstripeTrack | null {
+  const trackId = Number(item.trackId);
+  const previewUrl = typeof item.previewUrl === 'string' ? item.previewUrl.trim() : '';
+  const title = typeof item.trackName === 'string' ? item.trackName.trim() : '';
+  const artist = typeof item.artistName === 'string' ? item.artistName.trim() : '';
+  if (!Number.isFinite(trackId) || trackId <= 0 || !previewUrl || !title || !artist) {
+    return null;
+  }
+
+  const rawArt = typeof item.artworkUrl100 === 'string' ? item.artworkUrl100.trim() : '';
+  const artwork = rawArt ? rawArt.replace('100x100bb', '300x300bb') : null;
+  const genreName = typeof item.primaryGenreName === 'string' ? item.primaryGenreName.trim() : '';
+  const explicitStr = String(item.trackExplicitness || '').toLowerCase();
+
+  return {
+    id: `itunes:${trackId}`,
+    title,
+    artist,
+    artistId: item.artistId ? String(item.artistId) : null,
+    artwork,
+    durationSec: 30,
+    bpm: null,
+    energy: null,
+    explicit: explicitStr === 'explicit',
+    tags: {
+      mood: [],
+      genre: genreName ? [{ id: genreName.toLowerCase(), name: genreName }] : [],
+      characteristic: [],
+      instrument: [],
+    },
+    instrumental: false,
+    previewUrl,
+  };
+}
+
+async function fetchDirectItunes(term: string, country: string, limit: number): Promise<SoundstripeTrack[]> {
+  try {
+    const res = await fetch(
+      `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&country=${encodeURIComponent(country)}&limit=${limit}`
+    );
+    if (!res.ok) return [];
+    const json = (await res.json()) as { results?: Array<Record<string, unknown>> };
+    const tracks: SoundstripeTrack[] = [];
+    for (const row of json.results ?? []) {
+      const n = normalizeItunesItem(row);
+      if (n) tracks.push(n);
+    }
+    return tracks;
+  } catch {
+    return [];
+  }
+}
+
+export async function searchGlobalMusicCatalog(params: {
+  q?: string;
+  region?: MusicRegion;
+  limit?: number;
+}): Promise<SoundstripeTrack[]> {
+  const q = (params.q ?? '').trim().slice(0, 120);
+  const region: MusicRegion = params.region ?? 'kenya';
+  const limit = params.limit ?? 30;
+
+  // 1. Prefer server proxy (/api/music/search) for caching & reliability
+  try {
+    const qs = new URLSearchParams({
+      region,
+      limit: String(limit),
+    });
+    if (q) qs.set('q', q);
+
+    const res = await fetch(`/api/music/search?${qs.toString()}`);
+    if (res.ok) {
+      const payload = (await res.json()) as { tracks?: SoundstripeTrack[] };
+      const list = Array.isArray(payload?.tracks) ? payload.tracks : [];
+      if (list.length > 0) {
+        cacheTracks(list);
+        return list;
+      }
+    }
+  } catch {
+    // Fallback to direct iTunes Search API below
+  }
+
+  // 2. Direct iTunes fallback for static deployments
+  let out: SoundstripeTrack[] = [];
+  if (q) {
+    const storefronts =
+      region === 'africa'
+        ? ['NG', 'ZA', 'KE', 'TZ', 'GH']
+        : region === 'world'
+          ? ['US', 'GB']
+          : ['KE', 'TZ', 'US'];
+    const batches = await Promise.all(
+      storefronts.map((country, idx) =>
+        fetchDirectItunes(q, country, idx === 0 ? limit : Math.min(25, limit))
+      )
+    );
+    const seen = new Set<string>();
+    for (const batch of batches) {
+      for (const t of batch) {
+        const key = `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`;
+        if (seen.has(t.id) || seen.has(key)) continue;
+        seen.add(t.id);
+        seen.add(key);
+        out.push(t);
+      }
+    }
+  } else {
+    const seeds = DIRECT_REGION_SEEDS[region];
+    const batches = await Promise.all(seeds.map((s) => fetchDirectItunes(s.term, s.country, 4)));
+    const seen = new Set<string>();
+    for (let rank = 0; rank < 4; rank++) {
+      for (const batch of batches) {
+        const t = batch[rank];
+        if (!t) continue;
+        const key = `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`;
+        if (seen.has(t.id) || seen.has(key)) continue;
+        seen.add(t.id);
+        seen.add(key);
+        out.push(t);
+      }
+    }
+  }
+
+  out = out.slice(0, limit);
+  cacheTracks(out);
+  return out;
+}
+
 export async function resolveSongs(
   songIds: string[],
   forceRefresh = false
@@ -402,7 +615,8 @@ export async function resolveSongs(
   const uniqueIds = Array.from(new Set(songIds.filter(Boolean)));
   const tracksById: Record<string, SoundstripeTrack> = {};
   const missingSet = new Set<string>();
-  const toFetch: string[] = [];
+  const toFetchItunes: string[] = [];
+  const toFetchSoundstripe: string[] = [];
 
   for (const id of uniqueIds) {
     if (!forceRefresh) {
@@ -412,27 +626,86 @@ export async function resolveSongs(
         continue;
       }
     }
-    toFetch.push(id);
+    if (id.startsWith('itunes:') || id.startsWith('deezer:')) {
+      toFetchItunes.push(id);
+    } else {
+      toFetchSoundstripe.push(id);
+    }
   }
 
-  for (let i = 0; i < toFetch.length; i += 10) {
-    const chunk = toFetch.slice(i, i + 10);
-    if (chunk.length === 0) continue;
-    const res = await invokeSoundstripe<{
-      tracks: SoundstripeTrack[];
-      missing: string[];
-    }>({
-      action: 'songs',
-      ids: chunk,
-    });
-    const tracks = Array.isArray(res.tracks) ? res.tracks : [];
-    cacheTracks(tracks);
-    for (const t of tracks) {
-      if (t?.id) tracksById[t.id] = t;
+  if (toFetchItunes.length > 0) {
+    const lookupTokens = toFetchItunes.filter((id) => /^(itunes|deezer):\d+$/.test(id));
+    const itunesNumericIds = lookupTokens
+      .filter((id) => id.startsWith('itunes:'))
+      .map((id) => id.replace(/^itunes:/, ''));
+
+    let fetchedCatalog: SoundstripeTrack[] = [];
+    if (lookupTokens.length > 0) {
+      try {
+        const res = await fetch(`/api/music/lookup?ids=${encodeURIComponent(lookupTokens.join(','))}`);
+        if (res.ok) {
+          const payload = (await res.json()) as { tracks?: SoundstripeTrack[] };
+          if (Array.isArray(payload?.tracks)) {
+            fetchedCatalog = payload.tracks;
+          }
+        }
+      } catch {
+        // fallback below
+      }
+
+      if (fetchedCatalog.length === 0 && itunesNumericIds.length > 0) {
+        try {
+          const res = await fetch(`https://itunes.apple.com/lookup?id=${itunesNumericIds.join(',')}`);
+          if (res.ok) {
+            const payload = (await res.json()) as { results?: Array<Record<string, unknown>> };
+            for (const row of payload.results ?? []) {
+              const n = normalizeItunesItem(row);
+              if (n) fetchedCatalog.push(n);
+            }
+          }
+        } catch {
+          // ignore lookup failure
+        }
+      }
+
+      cacheTracks(fetchedCatalog);
+      for (const t of fetchedCatalog) {
+        tracksById[t.id] = t;
+      }
     }
-    for (const m of Array.isArray(res.missing) ? res.missing : []) {
-      missingSet.add(String(m));
-      invalidateCachedTrack(String(m));
+
+    for (const id of toFetchItunes) {
+      if (!tracksById[id]) {
+        missingSet.add(id);
+        invalidateCachedTrack(id);
+      }
+    }
+  }
+
+  for (let i = 0; i < toFetchSoundstripe.length; i += 10) {
+    const chunk = toFetchSoundstripe.slice(i, i + 10);
+    if (chunk.length === 0) continue;
+    try {
+      const res = await invokeSoundstripe<{
+        tracks: SoundstripeTrack[];
+        missing: string[];
+      }>({
+        action: 'songs',
+        ids: chunk,
+      });
+      const tracks = Array.isArray(res.tracks) ? res.tracks : [];
+      cacheTracks(tracks);
+      for (const t of tracks) {
+        if (t?.id) tracksById[t.id] = t;
+      }
+      for (const m of Array.isArray(res.missing) ? res.missing : []) {
+        missingSet.add(String(m));
+        invalidateCachedTrack(String(m));
+      }
+    } catch {
+      for (const id of chunk) {
+        missingSet.add(id);
+      }
     }
   }
 
@@ -529,47 +802,179 @@ export async function fetchStoryMusicBatch(
   return out;
 }
 
-export async function upsertPostMusic(postId: string, selection: MusicSelectionDraft): Promise<void> {
-  if (!isSupabaseConfigured) throw new Error('Offline');
-  const { error } = await supabase.from('post_music').upsert(
+const EMBEDDED_AUDIO_RE = /\[audio:([^\]]*)\]/;
+
+function cleanAudioField(val: string): string {
+  return val.replace(/[|\[\]]/g, ' ').trim();
+}
+
+export function buildEmbeddedAudioTag(selection: MusicSelectionDraft): string {
+  const title = cleanAudioField(selection.track.title || 'Song');
+  const artist = cleanAudioField(selection.track.artist || 'Artist');
+  const songId = cleanAudioField(selection.track.id);
+  const startSec = Math.max(0, Math.round(selection.start_sec));
+  const clipSec = Math.max(1, Math.round(selection.clip_sec));
+  const musicVol = Number(selection.music_volume.toFixed(2));
+  const origVol = Number(selection.original_volume.toFixed(2));
+  return `[audio:${title}|${artist}|${songId}|${startSec}|${clipSec}|${musicVol}|${origVol}]`;
+}
+
+export function stripEmbeddedAudioTag(caption?: string | null): string {
+  if (!caption) return '';
+  return caption
+    .replace(/\s*\[audio:[^\]]*\]/g, '')
+    .replace(/\s*\[filter:[a-z0-9_-]+:\d{1,3}\]/gi, '')
+    .trim();
+}
+
+export function parseEmbeddedAudioAttachment(
+  contentId: string,
+  caption?: string | null
+): ContentMusicAttachment | null {
+  if (!caption) return null;
+  const match = caption.match(EMBEDDED_AUDIO_RE);
+  if (!match?.[1]) return null;
+  const parts = match[1].split('|');
+  const title = (parts[0] || '').trim();
+  const artist = (parts[1] || '').trim();
+  const songRef = (parts[2] || '').trim();
+  if (!title || !songRef || (!songRef.startsWith('itunes:') && !songRef.startsWith('deezer:'))) return null;
+
+  const startSec = Math.max(0, Number(parts[3] ?? 0) || 0);
+  const clipSec = Math.max(1, Number(parts[4] ?? 30) || 30);
+  const musicVol = parts[5] !== undefined ? Math.min(1, Math.max(0, Number(parts[5]) || 0)) : 1;
+  const origVol = parts[6] !== undefined ? Math.min(1, Math.max(0, Number(parts[6]) || 0)) : 0.5;
+
+  return {
+    contentId,
+    song_id: songRef,
+    title,
+    artist_name: artist || 'Artist',
+    duration_sec: 30,
+    explicit: false,
+    unavailable: false,
+    blocked: false,
+    start_sec: startSec,
+    clip_sec: clipSec,
+    music_volume: musicVol,
+    original_volume: origVol,
+  };
+}
+
+async function tryUpsertMusicTrackMetadata(selection: MusicSelectionDraft): Promise<void> {
+  if (!selection.track.id.startsWith('itunes:') && !selection.track.id.startsWith('deezer:')) return;
+  const { error } = await supabase.from('music_tracks').upsert(
     {
-      post_id: postId,
       song_id: selection.track.id,
-      start_sec: Math.max(0, Math.round(selection.start_sec)),
-      clip_sec: Math.max(1, Math.round(selection.clip_sec)),
-      music_volume: Number(selection.music_volume.toFixed(2)),
-      original_volume: Number(selection.original_volume.toFixed(2)),
+      title: selection.track.title,
+      artist_name: selection.track.artist,
+      duration_sec: Math.max(1, Math.round(selection.track.durationSec || 30)),
+      explicit: Boolean(selection.track.explicit),
+      unavailable: false,
+      blocked: false,
     },
-    { onConflict: 'post_id' }
+    { onConflict: 'song_id' }
   );
   if (error) throw error;
+}
+
+async function saveEmbeddedTagFallback(
+  table: 'posts' | 'stories',
+  id: string,
+  selection: MusicSelectionDraft
+): Promise<void> {
+  const { data, error: fetchErr } = await supabase
+    .from(table)
+    .select('caption')
+    .eq('id', id)
+    .maybeSingle();
+  if (fetchErr) throw fetchErr;
+  const cleanCaption = stripEmbeddedAudioTag((data as { caption?: string | null } | null)?.caption);
+  const tag = buildEmbeddedAudioTag(selection);
+  const nextCaption = cleanCaption ? `${cleanCaption} ${tag}` : tag;
+  const { error: updateErr } = await supabase
+    .from(table)
+    .update({ caption: nextCaption })
+    .eq('id', id);
+  if (updateErr) throw updateErr;
+}
+
+async function clearEmbeddedTagIfPresent(table: 'posts' | 'stories', id: string): Promise<void> {
+  const { data } = await supabase.from(table).select('caption').eq('id', id).maybeSingle();
+  const raw = (data as { caption?: string | null } | null)?.caption;
+  if (!raw || !EMBEDDED_AUDIO_RE.test(raw)) return;
+  const cleaned = stripEmbeddedAudioTag(raw);
+  await supabase
+    .from(table)
+    .update({ caption: cleaned || null })
+    .eq('id', id);
+}
+
+export async function upsertPostMusic(postId: string, selection: MusicSelectionDraft): Promise<void> {
+  if (!isSupabaseConfigured) throw new Error('Offline');
+
+  try {
+    await tryUpsertMusicTrackMetadata(selection);
+    const { error } = await supabase.from('post_music').upsert(
+      {
+        post_id: postId,
+        song_id: selection.track.id,
+        start_sec: Math.max(0, Math.round(selection.start_sec)),
+        clip_sec: Math.max(1, Math.round(selection.clip_sec)),
+        music_volume: Number(selection.music_volume.toFixed(2)),
+        original_volume: Number(selection.original_volume.toFixed(2)),
+      },
+      { onConflict: 'post_id' }
+    );
+    if (error) throw error;
+    await clearEmbeddedTagIfPresent('posts', postId);
+  } catch (err) {
+    if (selection.track.id.startsWith('itunes:') || selection.track.id.startsWith('deezer:')) {
+      await saveEmbeddedTagFallback('posts', postId, selection);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function deletePostMusic(postId: string): Promise<void> {
   if (!isSupabaseConfigured) return;
   const { error } = await supabase.from('post_music').delete().eq('post_id', postId);
+  await clearEmbeddedTagIfPresent('posts', postId);
   if (error) throw error;
 }
 
 export async function upsertStoryMusic(storyId: string, selection: MusicSelectionDraft): Promise<void> {
   if (!isSupabaseConfigured) throw new Error('Offline');
-  const { error } = await supabase.from('story_music').upsert(
-    {
-      story_id: storyId,
-      song_id: selection.track.id,
-      start_sec: Math.max(0, Math.round(selection.start_sec)),
-      clip_sec: Math.max(1, Math.round(selection.clip_sec)),
-      music_volume: Number(selection.music_volume.toFixed(2)),
-      original_volume: Number(selection.original_volume.toFixed(2)),
-    },
-    { onConflict: 'story_id' }
-  );
-  if (error) throw error;
+
+  try {
+    await tryUpsertMusicTrackMetadata(selection);
+    const { error } = await supabase.from('story_music').upsert(
+      {
+        story_id: storyId,
+        song_id: selection.track.id,
+        start_sec: Math.max(0, Math.round(selection.start_sec)),
+        clip_sec: Math.max(1, Math.round(selection.clip_sec)),
+        music_volume: Number(selection.music_volume.toFixed(2)),
+        original_volume: Number(selection.original_volume.toFixed(2)),
+      },
+      { onConflict: 'story_id' }
+    );
+    if (error) throw error;
+    await clearEmbeddedTagIfPresent('stories', storyId);
+  } catch (err) {
+    if (selection.track.id.startsWith('itunes:') || selection.track.id.startsWith('deezer:')) {
+      await saveEmbeddedTagFallback('stories', storyId, selection);
+      return;
+    }
+    throw err;
+  }
 }
 
 export async function deleteStoryMusic(storyId: string): Promise<void> {
   if (!isSupabaseConfigured) return;
   const { error } = await supabase.from('story_music').delete().eq('story_id', storyId);
+  await clearEmbeddedTagIfPresent('stories', storyId);
   if (error) throw error;
 }
 

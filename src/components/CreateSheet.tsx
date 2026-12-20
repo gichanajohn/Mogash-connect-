@@ -1,4 +1,4 @@
-import { Camera, Clapperboard, GraduationCap, Sparkles, X } from 'lucide-react';
+import { Camera, Clapperboard, GraduationCap, Radio, Sparkles, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -102,11 +102,20 @@ export function CreateSheet({ open, onClose, onOpenStoryCreator }: CreateSheetPr
     {
       id: 'new_reel',
       label: 'New reel',
-      subtitle: 'Short vertical video with sound',
+      subtitle: 'Quick vertical video with sound',
       emoji: '🎬',
       Icon: Clapperboard,
       accentClass: 'bg-[#7C3AED]/12 text-[#7C3AED]',
       onSelect: () => navigateFromSheet('/add?type=reel'),
+    },
+    {
+      id: 'video_studio',
+      label: 'Video Studio',
+      subtitle: 'Multi-clip timeline, captions, templates & Duet',
+      emoji: '🎞️',
+      Icon: Clapperboard,
+      accentClass: 'bg-[#EC4899]/15 text-[#EC4899]',
+      onSelect: () => navigateFromSheet('/studio'),
     },
     {
       id: 'new_story',
@@ -119,6 +128,15 @@ export function CreateSheet({ open, onClose, onOpenStoryCreator }: CreateSheetPr
         dismiss(true);
         window.setTimeout(() => onOpenStoryCreator(), 80);
       },
+    },
+    {
+      id: 'go_live',
+      label: 'Go live',
+      subtitle: 'Stream live with chat & co-hosts',
+      emoji: '🔴',
+      Icon: Radio,
+      accentClass: 'bg-rose-500/15 text-rose-500',
+      onSelect: () => navigateFromSheet('/live/go'),
     },
     {
       id: 'new_class',

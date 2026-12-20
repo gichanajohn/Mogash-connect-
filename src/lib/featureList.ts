@@ -12,7 +12,7 @@ export interface FeatureTileDefinition {
   exists: boolean;
   adultOnly?: boolean;
   adminOnly?: boolean;
-  badgeKey?: 'notifications' | 'dares' | 'followRequests';
+  badgeKey?: 'notifications' | 'dares' | 'followRequests' | 'chats';
   keywords?: string[];
 }
 
@@ -73,6 +73,44 @@ export const FEATURE_LIST: FeatureTileDefinition[] = [
     exists: true,
     keywords: ['videos', 'shorts', 'watch', 'clips'],
   },
+  {
+    id: 'video_studio',
+    label: 'Video Studio',
+    emoji: '🎞️',
+    group: 'Fun',
+    route: '/studio',
+    exists: true,
+    keywords: ['edit', 'capcut', 'timeline', 'captions', 'templates', 'duet', 'voiceover', 'remix'],
+  },
+  {
+    id: 'go_live',
+    label: 'Go live',
+    emoji: '🔴',
+    group: 'Social',
+    route: '/live/go',
+    exists: true,
+    keywords: ['stream', 'broadcast', 'live video', 'co-host', 'followers'],
+  },
+  {
+    id: 'chats',
+    label: 'Chats',
+    emoji: '💬',
+    group: 'Social',
+    route: '/chats',
+    exists: true,
+    badgeKey: 'chats',
+    keywords: ['messages', 'dm', 'inbox', 'call', 'video call'],
+  },
+  {
+    id: 'challenges',
+    label: 'Challenges',
+    emoji: '🎯',
+    group: 'Fun',
+    route: '/challenges',
+    exists: true,
+    badgeKey: 'dares',
+    keywords: ['dares', 'tournaments', 'tasks', 'battle'],
+  },
 
   // Fun
   {
@@ -117,7 +155,8 @@ export const FEATURE_LIST: FeatureTileDefinition[] = [
     label: 'Dares I sent',
     emoji: '📤',
     group: 'Fun',
-    exists: false,
+    route: '/challenges?sub=sent',
+    exists: true,
     keywords: ['sent', 'assigned', 'outgoing'],
   },
 

@@ -235,6 +235,352 @@ async function handleTurnCredentialsRequest(
   }
 }
 
+interface NormalizedMusicTrack {
+  id: string;
+  title: string;
+  artist: string;
+  artistId: string | null;
+  artwork: string | null;
+  durationSec: number;
+  bpm: number | null;
+  energy: null;
+  explicit: boolean;
+  tags: {
+    mood: Array<{ id: string; name: string }>;
+    genre: Array<{ id: string; name: string }>;
+    characteristic: Array<{ id: string; name: string }>;
+    instrument: Array<{ id: string; name: string }>;
+  };
+  instrumental: boolean;
+  previewUrl: string | null;
+}
+
+const musicResponseCache = new Map<string, { data: unknown; expiresAt: number }>();
+
+const REGION_SEED_QUERIES: Record<string, Array<{ term: string; country: string }>> = {
+  kenya: [
+    { term: 'Bien Kenya', country: 'KE' },
+    { term: 'Sauti Sol', country: 'KE' },
+    { term: 'Nyashinski', country: 'KE' },
+    { term: 'Otile Brown', country: 'KE' },
+    { term: 'Wakadinali', country: 'KE' },
+    { term: 'Nviiri the Storyteller', country: 'KE' },
+    { term: 'Khaligraph Jones', country: 'KE' },
+    { term: 'Nikita Kering', country: 'KE' },
+    { term: 'Bensoul', country: 'KE' },
+    { term: 'Mejja', country: 'KE' },
+    { term: 'Nadia Mukami', country: 'KE' },
+    { term: 'Samidoh', country: 'KE' },
+    { term: 'Prince Indah', country: 'KE' },
+    { term: 'Bahati Kenya', country: 'KE' },
+    { term: 'Buruklyn Boyz', country: 'KE' },
+    { term: 'Mercy Masika', country: 'KE' },
+  ],
+  africa: [
+    { term: 'Burna Boy', country: 'NG' },
+    { term: 'Wizkid', country: 'NG' },
+    { term: 'Davido', country: 'NG' },
+    { term: 'Rema', country: 'NG' },
+    { term: 'Tyla', country: 'ZA' },
+    { term: 'Asake', country: 'NG' },
+    { term: 'Ayra Starr', country: 'NG' },
+    { term: 'Diamond Platnumz', country: 'TZ' },
+    { term: 'Harmonize', country: 'TZ' },
+    { term: 'Zuchu', country: 'TZ' },
+    { term: 'Kabza De Small', country: 'ZA' },
+    { term: 'Fally Ipupa', country: 'CD' },
+    { term: 'Black Sherif', country: 'GH' },
+    { term: 'Sarkodie', country: 'GH' },
+    { term: 'Eddy Kenzo', country: 'UG' },
+    { term: 'Bruce Melodie', country: 'RW' },
+  ],
+  world: [
+    { term: 'The Weeknd', country: 'US' },
+    { term: 'Kendrick Lamar', country: 'US' },
+    { term: 'SZA', country: 'US' },
+    { term: 'Drake', country: 'US' },
+    { term: 'Billie Eilish', country: 'US' },
+    { term: 'Bruno Mars', country: 'US' },
+    { term: 'Taylor Swift', country: 'US' },
+    { term: 'Rihanna', country: 'US' },
+    { term: 'Sabrina Carpenter', country: 'US' },
+    { term: 'Travis Scott', country: 'US' },
+  ],
+};
+
+function normalizeItunesResult(item: Record<string, unknown>): NormalizedMusicTrack | null {
+  const trackId = Number(item.trackId);
+  const previewUrl = typeof item.previewUrl === 'string' ? item.previewUrl.trim() : '';
+  const title = typeof item.trackName === 'string' ? item.trackName.trim() : '';
+  const artist = typeof item.artistName === 'string' ? item.artistName.trim() : '';
+  if (!Number.isFinite(trackId) || trackId <= 0 || !previewUrl || !title || !artist) {
+    return null;
+  }
+
+  const rawArt = typeof item.artworkUrl100 === 'string' ? item.artworkUrl100.trim() : '';
+  const artwork = rawArt ? rawArt.replace('100x100bb', '300x300bb') : null;
+  const genreName = typeof item.primaryGenreName === 'string' ? item.primaryGenreName.trim() : '';
+  const explicitStr = String(item.trackExplicitness || '').toLowerCase();
+
+  return {
+    id: `itunes:${trackId}`,
+    title,
+    artist,
+    artistId: item.artistId ? String(item.artistId) : null,
+    artwork,
+    durationSec: 30,
+    bpm: null,
+    energy: null,
+    explicit: explicitStr === 'explicit',
+    tags: {
+      mood: [],
+      genre: genreName ? [{ id: genreName.toLowerCase(), name: genreName }] : [],
+      characteristic: [],
+      instrument: [],
+    },
+    instrumental: false,
+    previewUrl,
+  };
+}
+
+function normalizeDeezerResult(item: Record<string, unknown>): NormalizedMusicTrack | null {
+  const trackId = Number(item.id);
+  const previewUrl = typeof item.preview === 'string' ? item.preview.trim() : '';
+  const rawTitle = typeof item.title === 'string' ? item.title.trim() : '';
+  const rawTitleShort = typeof item.title_short === 'string' ? item.title_short.trim() : '';
+  const title = rawTitle || rawTitleShort;
+  const artistObj =
+    item.artist && typeof item.artist === 'object' ? (item.artist as Record<string, unknown>) : null;
+  const artist = typeof artistObj?.name === 'string' ? artistObj.name.trim() : '';
+  if (!Number.isFinite(trackId) || trackId <= 0 || !previewUrl || !title || !artist) {
+    return null;
+  }
+
+  const albumObj =
+    item.album && typeof item.album === 'object' ? (item.album as Record<string, unknown>) : null;
+  const rawArt =
+    (typeof albumObj?.cover_big === 'string' && albumObj.cover_big.trim()) ||
+    (typeof albumObj?.cover_medium === 'string' && albumObj.cover_medium.trim()) ||
+    (typeof albumObj?.cover === 'string' && albumObj.cover.trim()) ||
+    '';
+  const artwork = rawArt || null;
+
+  return {
+    id: `deezer:${trackId}`,
+    title,
+    artist,
+    artistId: artistObj?.id ? String(artistObj.id) : null,
+    artwork,
+    durationSec: 30,
+    bpm: typeof item.bpm === 'number' && item.bpm > 0 ? Math.round(item.bpm) : null,
+    energy: null,
+    explicit: Boolean(item.explicit_lyrics),
+    tags: {
+      mood: [],
+      genre: [],
+      characteristic: [],
+      instrument: [],
+    },
+    instrumental: false,
+    previewUrl,
+  };
+}
+
+async function fetchItunesQuery(
+  term: string,
+  country = 'KE',
+  limit = 15
+): Promise<NormalizedMusicTrack[]> {
+  try {
+    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&country=${encodeURIComponent(country)}&limit=${limit}`;
+    const resp = await fetch(url);
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as { results?: Array<Record<string, unknown>> };
+    const out: NormalizedMusicTrack[] = [];
+    for (const row of data.results ?? []) {
+      const normalized = normalizeItunesResult(row);
+      if (normalized) out.push(normalized);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchDeezerQuery(term: string, limit = 35): Promise<NormalizedMusicTrack[]> {
+  try {
+    const url = `https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=${limit}`;
+    const resp = await fetch(url);
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as { data?: Array<Record<string, unknown>> };
+    const out: NormalizedMusicTrack[] = [];
+    for (const row of data.data ?? []) {
+      const normalized = normalizeDeezerResult(row);
+      if (normalized) out.push(normalized);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function scoreTrackRelevance(track: NormalizedMusicTrack, queryLower: string, tokens: string[]): number {
+  const titleLower = track.title.toLowerCase();
+  const artistLower = track.artist.toLowerCase();
+  const combined = `${titleLower} ${artistLower}`;
+  let score = 0;
+  if (titleLower === queryLower || artistLower === queryLower) score += 5;
+  if (titleLower.startsWith(queryLower) || artistLower.startsWith(queryLower)) score += 3;
+  if (combined.includes(queryLower)) score += 2;
+  let tokenMatches = 0;
+  for (const tok of tokens) {
+    if (combined.includes(tok)) tokenMatches += 1;
+  }
+  if (tokens.length > 0 && tokenMatches === tokens.length) score += 2;
+  return score;
+}
+
+async function handleMusicSearchRequest(req: express.Request, res: express.Response): Promise<void> {
+  const q = String(req.query.q ?? '').trim().slice(0, 120);
+  const region = String(req.query.region ?? 'kenya').trim().toLowerCase();
+  const limitRaw = Number(req.query.limit ?? 50);
+  const limit = Number.isFinite(limitRaw) ? Math.max(5, Math.min(60, Math.round(limitRaw))) : 50;
+
+  const cacheKey = `search:v2:${region}:${q.toLowerCase()}:${limit}`;
+  const cached = musicResponseCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json(cached.data);
+    return;
+  }
+
+  let tracks: NormalizedMusicTrack[] = [];
+  if (q) {
+    const storefronts =
+      region === 'africa'
+        ? ['NG', 'ZA', 'KE', 'TZ', 'GH', 'US', 'GB']
+        : region === 'world'
+          ? ['US', 'GB', 'KE', 'FR', 'IN', 'JP']
+          : ['KE', 'TZ', 'NG', 'US', 'GB'];
+
+    const [deezerBatch, ...itunesBatches] = await Promise.all([
+      fetchDeezerQuery(q, Math.min(40, limit)),
+      ...storefronts.map((country, idx) =>
+        fetchItunesQuery(q, country, idx === 0 ? 25 : 15)
+      ),
+    ]);
+
+    const seen = new Set<string>();
+    const combined: NormalizedMusicTrack[] = [];
+    for (const batch of [...itunesBatches.slice(0, 2), deezerBatch, ...itunesBatches.slice(2)]) {
+      for (const t of batch) {
+        const dedupeKey = `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`;
+        if (seen.has(t.id) || seen.has(dedupeKey)) continue;
+        seen.add(t.id);
+        seen.add(dedupeKey);
+        combined.push(t);
+      }
+    }
+
+    const qLower = q.toLowerCase();
+    const tokens = qLower.split(/\s+/).filter(Boolean);
+    tracks = combined
+      .map((t, idx) => ({ t, idx, score: scoreTrackRelevance(t, qLower, tokens) }))
+      .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.idx - b.idx))
+      .map((item) => item.t);
+  } else {
+    const seeds = REGION_SEED_QUERIES[region] ?? REGION_SEED_QUERIES.kenya;
+    const perSeedLimit = 4;
+    const batches = await Promise.all(
+      seeds.map((s) => fetchItunesQuery(s.term, s.country, perSeedLimit))
+    );
+    const seen = new Set<string>();
+    // Interleave tracks across artists so the feed feels varied and chart-like
+    for (let rank = 0; rank < perSeedLimit; rank++) {
+      for (const batch of batches) {
+        const t = batch[rank];
+        if (!t) continue;
+        const dedupeKey = `${t.title.toLowerCase()}::${t.artist.toLowerCase()}`;
+        if (seen.has(t.id) || seen.has(dedupeKey)) continue;
+        seen.add(t.id);
+        seen.add(dedupeKey);
+        tracks.push(t);
+      }
+    }
+  }
+
+  const payload = { tracks: tracks.slice(0, limit) };
+  if (tracks.length > 0) {
+    musicResponseCache.set(cacheKey, { data: payload, expiresAt: Date.now() + 10 * 60_000 });
+  }
+  res.json(payload);
+}
+
+async function handleMusicLookupRequest(req: express.Request, res: express.Response): Promise<void> {
+  const rawIds = String(req.query.ids ?? '').trim();
+  const parsedTokens = rawIds
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .slice(0, 25);
+
+  const itunesIds: string[] = [];
+  const deezerIds: string[] = [];
+  for (const tok of parsedTokens) {
+    if (/^deezer:\d+$/i.test(tok)) {
+      deezerIds.push(tok.replace(/^deezer:/i, ''));
+    } else if (/^itunes:\d+$/i.test(tok) || /^\d+$/.test(tok)) {
+      itunesIds.push(tok.replace(/^itunes:/i, ''));
+    }
+  }
+
+  if (itunesIds.length === 0 && deezerIds.length === 0) {
+    res.json({ tracks: [] });
+    return;
+  }
+
+  const cacheKey = `lookup:v2:${itunesIds.join(',')}|${deezerIds.join(',')}`;
+  const cached = musicResponseCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json(cached.data);
+    return;
+  }
+
+  try {
+    const tracks: NormalizedMusicTrack[] = [];
+
+    const [itunesRes, ...deezerResults] = await Promise.all([
+      itunesIds.length > 0
+        ? fetch(`https://itunes.apple.com/lookup?id=${itunesIds.join(',')}`)
+            .then((r) => (r.ok ? (r.json() as Promise<{ results?: Array<Record<string, unknown>> }>) : null))
+            .catch(() => null)
+        : Promise.resolve(null),
+      ...deezerIds.map((dzId) =>
+        fetch(`https://api.deezer.com/track/${dzId}`)
+          .then((r) => (r.ok ? (r.json() as Promise<Record<string, unknown>>) : null))
+          .catch(() => null)
+      ),
+    ]);
+
+    for (const row of itunesRes?.results ?? []) {
+      const normalized = normalizeItunesResult(row);
+      if (normalized) tracks.push(normalized);
+    }
+    for (const row of deezerResults) {
+      if (!row) continue;
+      const normalized = normalizeDeezerResult(row);
+      if (normalized) tracks.push(normalized);
+    }
+
+    const payload = { tracks };
+    if (tracks.length > 0) {
+      musicResponseCache.set(cacheKey, { data: payload, expiresAt: Date.now() + 3 * 60_000 });
+    }
+    res.json(payload);
+  } catch {
+    res.json({ tracks: [] });
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
@@ -242,6 +588,14 @@ async function startServer(): Promise<void> {
 
   app.post('/api/turn-credentials', (req, res) => {
     void handleTurnCredentialsRequest(req, res);
+  });
+
+  app.get('/api/music/search', (req, res) => {
+    void handleMusicSearchRequest(req, res);
+  });
+
+  app.get('/api/music/lookup', (req, res) => {
+    void handleMusicLookupRequest(req, res);
   });
 
   if (process.env.NODE_ENV !== 'production') {

@@ -41,12 +41,23 @@ import {
   uploadMedia,
   validateVideoBeforeUpload,
 } from '../lib/mediaUpload';
+import {
+  bakeFilterToBlob,
+  buildEmbeddedFilterTag,
+  computeFilterValues,
+  DEFAULT_FILTER_STATE,
+  isFilterActive,
+  type ActiveFilterState,
+} from '../lib/filters';
 import { resolveSongs, upsertPostMusic, type MusicSelectionDraft } from '../lib/music';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { PersonSummary } from '../lib/types';
 import { Avatar } from './Avatar';
 import { BottomNav } from './BottomNav';
 import { GradientButton } from './GradientButton';
+import { FilterOverlayLayer, FilterStrip } from './media/FilterStrip';
+import { InAppCameraModal, type InAppCameraCaptureResult } from './media/InAppCameraModal';
+import { ReelTrimmer } from './media/ReelTrimmer';
 import { MentionInput } from './MentionInput';
 import { MobileShell } from './MobileShell';
 import { MusicPicker } from './music/MusicPicker';
@@ -69,6 +80,7 @@ interface DraftMediaItem {
   uploadProgress?: number;
   uploadedUrl?: string;
   uploadedThumbUrl?: string;
+  filter?: ActiveFilterState;
 }
 
 export function CreatePost() {
@@ -88,6 +100,10 @@ export function CreatePost() {
   const mediaInputRef = useRef<HTMLInputElement>(null);
   const reelInputRef = useRef<HTMLInputElement>(null);
   const reelRecordInputRef = useRef<HTMLInputElement>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [liveCameraOpen, setLiveCameraOpen] = useState(false);
+  const [liveCameraMode, setLiveCameraMode] = useState<'photo' | 'video'>('photo');
+  const [capturedSpeed, setCapturedSpeed] = useState<number>(1);
 
   // Carousel media items (up to 10 photos/videos)
   const [mediaItems, setMediaItems] = useState<DraftMediaItem[]>([]);
@@ -102,6 +118,7 @@ export function CreatePost() {
   const [musicSelection, setMusicSelection] = useState<MusicSelectionDraft | null>(null);
   const [showMusicPicker, setShowMusicPicker] = useState(false);
   const [songAudioPlaying, setSongAudioPlaying] = useState(false);
+  const [comparingOriginal, setComparingOriginal] = useState(false);
 
   // Extra IG fields
   const [caption, setCaption] = useState('');
@@ -378,6 +395,96 @@ export function CreatePost() {
     }
   };
 
+  const handleLiveCameraCapture = async (result: InAppCameraCaptureResult) => {
+    setProcessing(true);
+    setError(null);
+    setErrorDetails(null);
+    setShowErrorDetails(false);
+    try {
+      const initialFilter =
+        result.filterId && result.filterId !== 'normal'
+          ? {
+              presetId: result.filterId,
+              intensity: 100,
+              adjustments: { ...DEFAULT_FILTER_STATE.adjustments },
+            }
+          : undefined;
+
+      if (result.kind === 'video') {
+        setCapturedSpeed(result.speed || 1);
+        const item = await processSingleVideoFile(result.file);
+        const enriched: DraftMediaItem = {
+          ...item,
+          durationSec: result.durationSec || item.durationSec,
+          filter: initialFilter,
+        };
+        if (postMode === 'reel') {
+          if (reelItem) {
+            URL.revokeObjectURL(reelItem.previewUrl);
+            if (reelItem.thumbnailPreviewUrl) URL.revokeObjectURL(reelItem.thumbnailPreviewUrl);
+          }
+          setReelItem(enriched);
+          draftPostIdRef.current = null;
+        } else {
+          setMediaItems((prev) => [...prev, enriched].slice(0, MAX_CAROUSEL_ITEMS));
+        }
+        setStep('details');
+      } else {
+        const item = await processSingleImageFile(result.file);
+        setMediaItems((prev) => [...prev, item].slice(0, MAX_CAROUSEL_ITEMS));
+        setStep('details');
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not prepare your capture.');
+      setErrorDetails(extractUploadErrorDetails(err));
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handleTrimApplied = (trimmedBlob: Blob, startSec: number, endSec: number) => {
+    const newUrl = URL.createObjectURL(trimmedBlob);
+    const nextDuration = Math.max(1, Math.round(endSec - startSec));
+    const nextFile = new File([trimmedBlob], `trimmed-${Date.now()}.webm`, {
+      type: trimmedBlob.type || 'video/webm',
+    });
+    const nextSize = `${(trimmedBlob.size / (1024 * 1024)).toFixed(1)} MB`;
+
+    if (postMode === 'reel' && reelItem) {
+      URL.revokeObjectURL(reelItem.previewUrl);
+      setReelItem({
+        ...reelItem,
+        file: nextFile,
+        uploadBlob: trimmedBlob,
+        previewUrl: newUrl,
+        durationSec: nextDuration,
+        sizeLabel: nextSize,
+        uploadedUrl: undefined,
+        uploadStatus: 'idle',
+      });
+    } else if (mediaItems[activePreviewIdx]?.kind === 'video') {
+      const old = mediaItems[activePreviewIdx];
+      URL.revokeObjectURL(old.previewUrl);
+      setMediaItems((prev) =>
+        prev.map((m, idx) =>
+          idx === activePreviewIdx
+            ? {
+                ...m,
+                file: nextFile,
+                uploadBlob: trimmedBlob,
+                previewUrl: newUrl,
+                durationSec: nextDuration,
+                sizeLabel: nextSize,
+                uploadedUrl: undefined,
+                uploadStatus: 'idle',
+              }
+            : m
+        )
+      );
+    }
+    showToast(`Trimmed to ${nextDuration}s!`, 'success');
+  };
+
   const removeMediaAt = (idx: number) => {
     draftPostIdRef.current = null;
     setMediaItems((prev) => {
@@ -528,6 +635,8 @@ export function CreatePost() {
           }
 
           setUploadProgress(86);
+          const reelFilterTag = reelItem.filter ? buildEmbeddedFilterTag(reelItem.filter) : '';
+          const finalReelCaption = [caption.trim(), reelFilterTag].filter(Boolean).join(' ') || null;
           let postId = draftPostIdRef.current;
           if (!postId) {
             const { data: createdPost, error: postErr } = await supabase
@@ -535,7 +644,7 @@ export function CreatePost() {
               .insert({
                 user_id: activeUserId,
                 media_url: finalThumbUrl,
-                caption: caption.trim() || null,
+                caption: finalReelCaption,
                 location: location.trim().slice(0, 60) || null,
                 is_reel: true,
                 comments_off: commentsOff,
@@ -597,12 +706,16 @@ export function CreatePost() {
             displayName: profile?.display_name || 'You',
             avatarUrl: profile?.avatar_url || null,
             videoUrl: finalVideoUrl,
-            caption: caption.trim() || 'My new reel on Theophilux Connect 🔥',
+            caption:
+              [caption.trim() || 'My new reel on Theophilux Connect 🔥', reelItem.filter ? buildEmbeddedFilterTag(reelItem.filter) : '']
+                .filter(Boolean)
+                .join(' '),
             audioTitle:
               musicSelection?.track.title || audioTitle.trim() || 'Original Audio',
             audioArtist: musicSelection?.track.artist || profile?.display_name || 'You',
             audioCoverUrl:
               musicSelection?.track.artwork || profile?.avatar_url || undefined,
+            audioUrl: musicSelection?.track.previewUrl || undefined,
             likesCount: 0,
             commentsCount: 0,
             sharesCount: 0,
@@ -665,8 +778,17 @@ export function CreatePost() {
                 ? item.file?.name || `video-${i}.mp4`
                 : `photo-${i}.jpg`;
 
+            let blobToUpload = item.uploadBlob;
+            if (item.kind === 'image' && item.filter && isFilterActive(item.filter)) {
+              try {
+                blobToUpload = await bakeFilterToBlob(item.previewUrl, item.filter);
+              } catch {
+                blobToUpload = item.uploadBlob;
+              }
+            }
+
             const publicUrl = await uploadMedia(
-              item.uploadBlob,
+              blobToUpload,
               'post_media',
               (pct) => {
                 setMediaItems((prev) =>
@@ -757,7 +879,9 @@ export function CreatePost() {
             : uploadedMedia[0].url;
 
         setUploadProgress(82);
-        const finalCaption = caption.trim();
+        const firstVideoFilter = mediaItems.find((m) => m.kind === 'video' && m.filter)?.filter;
+        const postFilterTag = firstVideoFilter ? buildEmbeddedFilterTag(firstVideoFilter) : '';
+        const finalCaption = [caption.trim(), postFilterTag].filter(Boolean).join(' ');
 
         let postId = draftPostIdRef.current;
         if (!postId) {
@@ -822,7 +946,9 @@ export function CreatePost() {
           }
         }
       } else {
-        const finalCaption = caption.trim();
+        const firstVideoFilter = mediaItems.find((m) => m.kind === 'video' && m.filter)?.filter;
+        const postFilterTag = firstVideoFilter ? buildEmbeddedFilterTag(firstVideoFilter) : '';
+        const finalCaption = [caption.trim(), postFilterTag].filter(Boolean).join(' ');
         const localPost = {
           id: `local-post-${stamp}`,
           user_id: user.id,
@@ -1028,24 +1154,37 @@ export function CreatePost() {
               </div>
 
               {postMode === 'reel' ? (
-                <div className="grid grid-cols-2 gap-3 pt-1">
+                <div className="space-y-2.5 pt-1">
+                  <div className="grid grid-cols-2 gap-3">
+                    <button
+                      type="button"
+                      disabled={processing}
+                      onClick={() => {
+                        setLiveCameraMode('video');
+                        setLiveCameraOpen(true);
+                      }}
+                      className="flex min-h-[52px] items-center justify-center gap-2 rounded-full border border-black/10 dark:border-white/12 bg-black/[0.03] dark:bg-white/[0.04] px-4 text-sm font-semibold hover:border-[#EC4899]/60 cursor-pointer"
+                    >
+                      <Camera size={18} className="text-[#EC4899]" />
+                      <span>Live Camera</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={processing}
+                      onClick={() => reelInputRef.current?.click()}
+                      className="flex min-h-[52px] items-center justify-center gap-2 rounded-full bg-brand-gradient px-4 text-sm font-bold text-white shadow-brand-glow cursor-pointer"
+                    >
+                      <Video size={18} />
+                      <span>Pick video</span>
+                    </button>
+                  </div>
                   <button
                     type="button"
-                    disabled={processing}
-                    onClick={() => reelRecordInputRef.current?.click()}
-                    className="flex min-h-[52px] items-center justify-center gap-2 rounded-full border border-black/10 dark:border-white/12 bg-black/[0.03] dark:bg-white/[0.04] px-4 text-sm font-semibold hover:border-[#EC4899]/60 cursor-pointer"
+                    onClick={() => navigate('/studio')}
+                    className="flex min-h-[46px] w-full items-center justify-center gap-2 rounded-full border border-[#EC4899]/35 bg-[#EC4899]/10 px-4 text-xs font-bold text-[#EC4899] hover:bg-[#EC4899]/15 cursor-pointer"
                   >
-                    <Camera size={18} className="text-[#EC4899]" />
-                    <span>Record</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={processing}
-                    onClick={() => reelInputRef.current?.click()}
-                    className="flex min-h-[52px] items-center justify-center gap-2 rounded-full bg-brand-gradient px-4 text-sm font-bold text-white shadow-brand-glow cursor-pointer"
-                  >
-                    <Video size={18} />
-                    <span>Pick video</span>
+                    <Film size={15} />
+                    <span>Open Video Studio (Multi-clip, Captions & Templates)</span>
                   </button>
                 </div>
               ) : (
@@ -1053,11 +1192,14 @@ export function CreatePost() {
                   <button
                     type="button"
                     disabled={processing}
-                    onClick={() => cameraInputRef.current?.click()}
+                    onClick={() => {
+                      setLiveCameraMode('photo');
+                      setLiveCameraOpen(true);
+                    }}
                     className="flex min-h-[52px] items-center justify-center gap-2 rounded-full border border-black/10 dark:border-white/12 bg-black/[0.03] dark:bg-white/[0.04] px-4 text-sm font-semibold hover:border-[#EC4899]/60 cursor-pointer"
                   >
                     <Camera size={18} className="text-[#EC4899]" />
-                    <span>Camera</span>
+                    <span>Live Camera</span>
                   </button>
                   <button
                     type="button"
@@ -1107,34 +1249,127 @@ export function CreatePost() {
                 </div>
 
                 <div className="aspect-[4/5] w-full bg-black overflow-hidden relative flex items-center justify-center">
-                  {postMode === 'reel' && reelItem ? (
-                    <video
-                      src={reelItem.previewUrl}
-                      poster={reelItem.thumbnailPreviewUrl}
-                      preload="metadata"
-                      controls
-                      autoPlay
-                      playsInline
-                      className="h-full w-full object-cover"
-                    />
-                  ) : currentCarouselItem?.kind === 'video' ? (
-                    <video
-                      src={currentCarouselItem.previewUrl}
-                      poster={currentCarouselItem.thumbnailPreviewUrl}
-                      preload="metadata"
-                      controls
-                      playsInline
-                      className="h-full w-full object-cover"
-                    />
-                  ) : currentCarouselItem ? (
-                    <img
-                      src={currentCarouselItem.previewUrl}
-                      alt="Selected preview"
-                      className="h-full w-full object-cover"
-                    />
-                  ) : null}
+                  {(() => {
+                    const activeItem = postMode === 'reel' ? reelItem : currentCarouselItem;
+                    const activeFilter = activeItem?.filter ?? DEFAULT_FILTER_STATE;
+                    const computed = computeFilterValues(activeFilter);
+                    const applyFilter = isFilterActive(activeFilter) && !comparingOriginal;
+                    const filterStyle = applyFilter ? { filter: computed.cssFilter } : undefined;
+
+                    return (
+                      <>
+                        {postMode === 'reel' && reelItem ? (
+                          <video
+                            ref={previewVideoRef}
+                            src={reelItem.previewUrl}
+                            poster={reelItem.thumbnailPreviewUrl}
+                            preload="metadata"
+                            controls
+                            autoPlay
+                            playsInline
+                            style={filterStyle}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : currentCarouselItem?.kind === 'video' ? (
+                          <video
+                            ref={previewVideoRef}
+                            src={currentCarouselItem.previewUrl}
+                            poster={currentCarouselItem.thumbnailPreviewUrl}
+                            preload="metadata"
+                            controls
+                            playsInline
+                            style={filterStyle}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : currentCarouselItem ? (
+                          <img
+                            src={currentCarouselItem.previewUrl}
+                            alt="Selected preview"
+                            style={filterStyle}
+                            className="h-full w-full object-cover"
+                          />
+                        ) : null}
+
+                        {applyFilter && (
+                          <FilterOverlayLayer
+                            overlay={computed.overlay}
+                            overlayOpacity={computed.overlayOpacity}
+                            fade={computed.fade}
+                            vignette={computed.vignette}
+                            coolTintOpacity={computed.coolTintOpacity}
+                            warmTintOpacity={computed.warmTintOpacity}
+                          />
+                        )}
+
+                        {activeItem && isFilterActive(activeFilter) && (
+                          <button
+                            type="button"
+                            onPointerDown={() => setComparingOriginal(true)}
+                            onPointerUp={() => setComparingOriginal(false)}
+                            onPointerLeave={() => setComparingOriginal(false)}
+                            onPointerCancel={() => setComparingOriginal(false)}
+                            className="absolute bottom-3 right-3 z-20 rounded-full bg-black/65 px-2.5 py-1 text-[10.5px] font-bold text-white backdrop-blur-md cursor-pointer select-none"
+                          >
+                            {comparingOriginal ? 'Original' : 'Hold: Original'}
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
+
+              {/* Instagram-Style Top Filters & Adjust Studio */}
+              {(() => {
+                const activeItem = postMode === 'reel' ? reelItem : currentCarouselItem;
+                const thumbSrc =
+                  activeItem?.kind === 'video'
+                    ? activeItem.thumbnailPreviewUrl || ''
+                    : activeItem?.previewUrl || '';
+                if (!activeItem || !thumbSrc) return null;
+                return (
+                  <FilterStrip
+                    previewSrc={thumbSrc}
+                    allowAdjust={activeItem.kind === 'image'}
+                    value={activeItem.filter ?? DEFAULT_FILTER_STATE}
+                    onChange={(nextFilter) => {
+                      if (postMode === 'reel') {
+                        setReelItem((prev) => (prev ? { ...prev, filter: nextFilter } : prev));
+                      } else {
+                        setMediaItems((prev) =>
+                          prev.map((m, idx) =>
+                            idx === activePreviewIdx
+                              ? { ...m, filter: nextFilter, uploadedUrl: undefined, uploadStatus: 'idle' }
+                              : m
+                          )
+                        );
+                      }
+                    }}
+                  />
+                );
+              })()}
+
+              {/* Interactive Filmstrip Reel / Video Trimmer */}
+              {(() => {
+                const activeVid =
+                  postMode === 'reel'
+                    ? reelItem
+                    : currentCarouselItem?.kind === 'video'
+                    ? currentCarouselItem
+                    : null;
+                if (!activeVid) return null;
+                return (
+                  <ReelTrimmer
+                    videoUrl={activeVid.previewUrl}
+                    durationSec={activeVid.durationSec || 30}
+                    videoRef={previewVideoRef}
+                    maxClipSec={postMode === 'reel' ? 60 : 90}
+                    playbackSpeed={postMode === 'reel' ? capturedSpeed : 1}
+                    onTrimApplied={handleTrimApplied}
+                    onTrimError={(msg) => showToast(msg, 'error')}
+                  />
+                );
+              })()}
 
               {/* Carousel Slide Reorder Strip (Drag or Arrows + Add More) */}
               {postMode === 'post' && (
@@ -1668,6 +1903,15 @@ export function CreatePost() {
           onClose={() => setShowMusicPicker(false)}
         />
       )}
+
+      <InAppCameraModal
+        open={liveCameraOpen}
+        onClose={() => setLiveCameraOpen(false)}
+        initialMode={liveCameraMode}
+        allowModeSwitch={postMode === 'post'}
+        maxDurationSec={postMode === 'reel' ? 60 : 60}
+        onCapture={(res) => void handleLiveCameraCapture(res)}
+      />
 
       <BottomNav />
     </MobileShell>

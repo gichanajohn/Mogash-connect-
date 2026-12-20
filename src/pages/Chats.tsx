@@ -17,6 +17,7 @@ import { useMemo, useRef, useState, type PointerEvent, type TouchEvent } from 'r
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { BottomNav } from '../components/BottomNav';
+import { NotesRow } from '../components/chat/NotesRow';
 import { GradientButton } from '../components/GradientButton';
 import { MobileShell } from '../components/MobileShell';
 import { NewChatSheet } from '../components/NewChatSheet';
@@ -275,7 +276,7 @@ export function Chats() {
             )}
 
             {/* Search Inbox */}
-            <div className="relative mb-3 flex items-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
+            <div className="relative mb-2 flex items-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
               <Search size={16} className="shrink-0 text-[#76768C]" />
               <input
                 type="search"
@@ -285,6 +286,9 @@ export function Chats() {
                 className="w-full min-h-[42px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
               />
             </div>
+
+            {/* Instagram-Style 24h Notes above Chats */}
+            {!searchText.trim() && <NotesRow />}
 
             <div className="-mx-4">
               <PushPermissionCard variant="banner" />
