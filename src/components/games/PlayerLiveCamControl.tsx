@@ -31,7 +31,7 @@ export function PlayerLiveCamControl({ cam, compact = false }: PlayerLiveCamCont
               autoPlay
               playsInline
               muted
-              className="h-9 w-12 shrink-0 rounded-lg object-cover bg-black -scale-x-100 border border-emerald-500/60"
+              className="h-9 w-12 shrink-0 rounded-lg object-cover object-[50%_28%] bg-black -scale-x-100 border border-emerald-500/60"
             />
           ) : (
             <div className="flex h-9 w-12 shrink-0 items-center justify-center rounded-lg bg-black/5 dark:bg-white/8 text-[#76768C]">
@@ -130,7 +130,7 @@ export function PlayerLiveCamControl({ cam, compact = false }: PlayerLiveCamCont
               autoPlay
               playsInline
               muted
-              className="h-16 w-24 shrink-0 rounded-xl object-cover bg-black -scale-x-100 border border-emerald-500/50"
+              className="h-16 w-24 shrink-0 rounded-xl object-cover object-[50%_28%] bg-black -scale-x-100 border border-emerald-500/50"
             />
             <div className="text-[11px] text-[#76768C] space-y-0.5 min-w-0">
               <p className="font-bold text-emerald-500 flex items-center gap-1">

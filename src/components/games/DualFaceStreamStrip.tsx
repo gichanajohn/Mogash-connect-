@@ -139,7 +139,7 @@ export function DualFaceStreamStrip({
             autoPlay
             playsInline
             muted={!slot1 || slot1.isSelf || !voiceOn}
-            className={`h-full w-full object-cover ${slot1?.isSelf ? '-scale-x-100' : ''}`}
+            className={`h-full w-full object-cover object-[50%_28%] ${slot1?.isSelf ? '-scale-x-100' : ''}`}
           />
           {!slot1?.stream && (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-1.5 text-center">
@@ -166,7 +166,7 @@ export function DualFaceStreamStrip({
             autoPlay
             playsInline
             muted={!slot2 || slot2.isSelf || !voiceOn}
-            className={`h-full w-full object-cover ${slot2?.isSelf ? '-scale-x-100' : ''}`}
+            className={`h-full w-full object-cover object-[50%_28%] ${slot2?.isSelf ? '-scale-x-100' : ''}`}
           />
           {!slot2?.stream && (
             <div className="absolute inset-0 flex flex-col items-center justify-center p-1.5 text-center">

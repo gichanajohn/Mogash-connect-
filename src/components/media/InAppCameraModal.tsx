@@ -13,13 +13,20 @@ import {
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CAMERA_ZOOM_DEFAULT,
+  CAMERA_ZOOM_PRESETS,
+  computeSmartMediaFit,
+  getNaturalVideoConstraints,
+  normalizeCameraHardwareZoom,
+} from '../../lib/cameraFraming';
+import {
   computeFilterValues,
   DEFAULT_ADJUSTMENTS,
   drawFilterOverlaysOnCanvas,
   PHOTO_FILTER_PRESETS,
 } from '../../lib/filters';
 import { compressCanvasToBudget } from '../../lib/imageUtils';
-import { FilterOverlayLayer } from './FilterStrip';
+import { DEFAULT_FILTER_SAMPLE_SRC, FilterOverlayLayer } from './FilterStrip';
 
 export interface InAppCameraCaptureResult {
   kind: 'photo' | 'video';
@@ -63,6 +70,9 @@ export function InAppCameraModal({
   );
   const [torchSupported, setTorchSupported] = useState(false);
   const [torchOn, setTorchOn] = useState(false);
+  const [zoom, setZoom] = useState<number>(CAMERA_ZOOM_DEFAULT);
+  const [videoSize, setVideoSize] = useState({ w: 0, h: 0 });
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
 
   const [isRecording, setIsRecording] = useState(false);
   const [recordElapsedSec, setRecordElapsedSec] = useState(0);
@@ -70,7 +80,9 @@ export function InAppCameraModal({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [flashBurst, setFlashBurst] = useState(false);
 
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const ambientVideoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -131,12 +143,7 @@ export function InAppCameraModal({
 
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: facing },
-            width: { ideal: 1080, max: 1440 },
-            height: { ideal: 1440, max: 1920 },
-            frameRate: { ideal: 30, max: 30 },
-          },
+          video: getNaturalVideoConstraints(facing, { idealFps: 30, maxFps: 30 }),
           audio: wantAudio
             ? {
                 echoCancellation: true,
@@ -147,6 +154,7 @@ export function InAppCameraModal({
         streamRef.current = stream;
 
         const videoTrack = stream.getVideoTracks()[0];
+        void normalizeCameraHardwareZoom(videoTrack);
         if (videoTrack && typeof videoTrack.getCapabilities === 'function') {
           const caps = videoTrack.getCapabilities() as { torch?: boolean };
           setTorchSupported(Boolean(caps?.torch));
@@ -158,6 +166,10 @@ export function InAppCameraModal({
           videoRef.current.srcObject = stream;
           Promise.resolve(videoRef.current.play()).catch(() => {});
         }
+        if (ambientVideoRef.current) {
+          ambientVideoRef.current.srcObject = stream;
+          Promise.resolve(ambientVideoRef.current.play()).catch(() => {});
+        }
       } catch {
         setCameraError('Allow camera access to shoot photos and videos right here.');
       }
@@ -168,6 +180,8 @@ export function InAppCameraModal({
   useEffect(() => {
     if (!open) {
       stopStream();
+      setZoom(CAMERA_ZOOM_DEFAULT);
+      setVideoSize({ w: 0, h: 0 });
       return;
     }
     void startStream(facingMode, mode === 'video' && micEnabled);
@@ -175,6 +189,27 @@ export function InAppCameraModal({
       stopStream();
     };
   }, [facingMode, micEnabled, mode, open, startStream, stopStream]);
+
+  useEffect(() => {
+    if (!open) return;
+    const node = stageRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setStageSize({ w: rect.width, h: rect.height });
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, [open]);
+
+  const smartFit = useMemo(
+    () => computeSmartMediaFit(videoSize.w, videoSize.h, stageSize.w, stageSize.h, zoom),
+    [stageSize.h, stageSize.w, videoSize.h, videoSize.w, zoom]
+  );
 
   const computedFilter = useMemo(() => {
     if (!filterId || filterId === 'normal') return null;
@@ -225,7 +260,15 @@ export function InAppCameraModal({
       if (computedFilter?.cssFilter) {
         ctx.filter = computedFilter.cssFilter;
       }
-      ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+      if (zoom > 1.01) {
+        const cropW = vw / zoom;
+        const cropH = vh / zoom;
+        const sx = (vw - cropW) / 2;
+        const sy = Math.max(0, (vh - cropH) * 0.35);
+        ctx.drawImage(el, sx, sy, cropW, cropH, 0, 0, canvas.width, canvas.height);
+      } else {
+        ctx.drawImage(el, 0, 0, canvas.width, canvas.height);
+      }
       ctx.restore();
 
       if (computedFilter) {
@@ -245,7 +288,7 @@ export function InAppCameraModal({
     } finally {
       setCapturing(false);
     }
-  }, [capturing, computedFilter, facingMode, onCapture, onClose, stopStream]);
+  }, [capturing, computedFilter, facingMode, filterId, onCapture, onClose, stopStream, zoom]);
 
   const stopVideoRecording = useCallback(() => {
     if (recIntervalRef.current) {
@@ -369,18 +412,57 @@ export function InAppCameraModal({
 
   return (
     <div className="fixed inset-0 z-50 flex justify-center bg-black text-white">
-      <div className="relative flex h-[100dvh] w-full max-w-[480px] flex-col overflow-hidden bg-[#0B0B12]">
+      <div
+        ref={stageRef}
+        className="relative flex h-[100dvh] w-full max-w-[480px] flex-col overflow-hidden bg-[#0B0B12]"
+      >
+        {/* Blurred ambient backdrop for wide / middle uncropped sensor framing */}
+        <video
+          ref={ambientVideoRef}
+          autoPlay
+          playsInline
+          muted
+          aria-hidden="true"
+          style={{
+            filter: `${computedFilter?.cssFilter ? `${computedFilter.cssFilter} ` : ''}blur(28px) brightness(0.58)`,
+            transform: facingMode === 'user' ? 'scaleX(-1) scale(1.16)' : 'scale(1.16)',
+          }}
+          className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
+            smartFit.useAmbientBackdrop ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+
         {/* Live Camera Viewfinder */}
         <video
           ref={videoRef}
           autoPlay
           playsInline
           muted
+          onLoadedMetadata={(e) => {
+            const v = e.currentTarget;
+            if (v.videoWidth > 0 && v.videoHeight > 0) {
+              setVideoSize({ w: v.videoWidth, h: v.videoHeight });
+            }
+          }}
+          onResize={(e) => {
+            const v = e.currentTarget;
+            if (v.videoWidth > 0 && v.videoHeight > 0) {
+              setVideoSize({ w: v.videoWidth, h: v.videoHeight });
+            }
+          }}
           style={{
             filter: computedFilter?.cssFilter,
-            transform: facingMode === 'user' ? 'scaleX(-1)' : undefined,
+            objectFit: smartFit.objectFit,
+            objectPosition: smartFit.objectPosition,
+            transform:
+              [
+                facingMode === 'user' ? 'scaleX(-1)' : '',
+                Math.abs(smartFit.scale - 1) > 0.005 ? `scale(${smartFit.scale})` : '',
+              ]
+                .filter(Boolean)
+                .join(' ') || undefined,
           }}
-          className="absolute inset-0 h-full w-full object-cover"
+          className="absolute inset-0 h-full w-full transition-transform duration-150"
         />
 
         {/* Real-Time Filter Overlays */}
@@ -538,6 +620,30 @@ export function InAppCameraModal({
 
         {/* Bottom Studio Controls */}
         <div className="relative z-30 mt-auto pb-6 pb-safe space-y-3 bg-gradient-to-t from-black/85 via-black/45 to-transparent pt-10 px-4">
+          {/* Camera Zoom Selector (Middle Default = 1×) */}
+          <div className="flex justify-center">
+            <div className="inline-flex items-center gap-1 rounded-full bg-black/55 p-1 backdrop-blur-md">
+              {CAMERA_ZOOM_PRESETS.map((preset) => {
+                const active = Math.abs(zoom - preset.value) < 0.08;
+                return (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    title={preset.title}
+                    onClick={() => setZoom(preset.value)}
+                    className={`min-h-[28px] rounded-full px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-white text-[#111118]'
+                        : 'text-white/80 hover:text-white'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
           {/* Speed & Duration Pills (Video mode) */}
           {mode === 'video' && !isRecording && (
             <div className="flex items-center justify-between gap-2">
@@ -576,37 +682,59 @@ export function InAppCameraModal({
           <div className="no-scrollbar flex items-center gap-2 overflow-x-auto py-0.5">
             {PHOTO_FILTER_PRESETS.map((preset) => {
               const active = filterId === preset.id;
+              const thumbFilter =
+                preset.id === 'normal'
+                  ? undefined
+                  : computeFilterValues({
+                      presetId: preset.id,
+                      intensity: 100,
+                      adjustments: DEFAULT_ADJUSTMENTS,
+                    }).cssFilter;
               return (
                 <button
                   key={preset.id}
                   type="button"
                   onClick={() => setFilterId(preset.id)}
-                  className={`flex shrink-0 flex-col items-center gap-1 cursor-pointer transition-transform active:scale-95`}
+                  className="flex shrink-0 flex-col items-center gap-1 cursor-pointer transition-transform active:scale-95"
                 >
                   <span
                     style={{
                       background: active
                         ? 'linear-gradient(135deg, #EC4899, #F59E0B)'
-                        : 'rgba(255,255,255,0.2)',
+                        : 'rgba(255,255,255,0.22)',
                     }}
-                    className={`flex h-11 w-11 items-center justify-center rounded-full p-[2px] ${
+                    className={`relative flex h-12 w-12 items-center justify-center rounded-full p-[2px] ${
                       active ? 'scale-105 shadow-[0_0_14px_rgba(236,72,153,0.5)]' : ''
                     }`}
                   >
-                    <span
-                      style={{
-                        filter:
-                          preset.id === 'normal'
-                            ? undefined
-                            : computeFilterValues({
-                                presetId: preset.id,
-                                intensity: 100,
-                                adjustments: DEFAULT_ADJUSTMENTS,
-                              }).cssFilter,
-                      }}
-                      className="flex h-full w-full items-center justify-center rounded-full bg-gradient-to-tr from-[#3B0764] via-[#DB2777] to-[#FBBF24] text-[10px] font-black text-white"
-                    >
-                      {preset.name.slice(0, 2).toUpperCase()}
+                    <span className="relative h-full w-full overflow-hidden rounded-full bg-black">
+                      <img
+                        src={DEFAULT_FILTER_SAMPLE_SRC}
+                        alt={preset.name}
+                        referrerPolicy="no-referrer"
+                        style={{ filter: thumbFilter }}
+                        className="h-full w-full object-cover object-[50%_28%]"
+                      />
+                      {preset.overlay && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0"
+                          style={{
+                            background: preset.overlay.color,
+                            mixBlendMode: preset.overlay.blendMode as React.CSSProperties['mixBlendMode'],
+                            opacity: preset.overlay.opacity,
+                          }}
+                        />
+                      )}
+                      {preset.vignette && preset.vignette > 0.05 && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0"
+                          style={{
+                            background: `radial-gradient(circle, transparent 40%, rgba(0,0,0,${preset.vignette}) 100%)`,
+                          }}
+                        />
+                      )}
                     </span>
                   </span>
                   <span

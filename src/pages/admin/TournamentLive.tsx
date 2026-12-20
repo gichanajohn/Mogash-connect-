@@ -31,6 +31,7 @@ import { LogoMaskOverlay } from '../../components/games/LogoMaskOverlay';
 import { useAuth } from '../../hooks/useAuth';
 import { useTournamentPeerReceivers } from '../../hooks/useTournamentPeerReceivers';
 import { useToast } from '../../hooks/useToast';
+import { normalizeCameraHardwareZoom } from '../../lib/cameraFraming';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import {
   COMPRESSION_PRESETS,
@@ -697,6 +698,7 @@ export function AdminTournamentLive({
         audio: false,
       });
       adminCamStreamRef.current = stream;
+      void normalizeCameraHardwareZoom(stream.getVideoTracks()[0]);
       setAdminLocalStreamState(stream);
       setAdminLocalCamOn(true);
     } catch {
@@ -1293,7 +1295,7 @@ export function AdminTournamentLive({
                   playsInline
                   muted={!slot1Peer || isSelfPeer(slot1Peer.userId) || !liveAudioEnabled}
                   style={{ transform: `scale(${zoom})` }}
-                  className="h-full w-full object-cover transition-transform duration-150"
+                  className="h-full w-full object-cover object-[50%_28%] transition-transform duration-150"
                 />
                 {!slot1Peer?.stream && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center p-2 text-center">
@@ -1327,7 +1329,7 @@ export function AdminTournamentLive({
                   playsInline
                   muted={!slot2Peer || isSelfPeer(slot2Peer.userId) || !liveAudioEnabled}
                   style={{ transform: `scale(${zoom})` }}
-                  className="h-full w-full object-cover transition-transform duration-150"
+                  className="h-full w-full object-cover object-[50%_28%] transition-transform duration-150"
                 />
                 {!slot2Peer?.stream && (
                   <div className="absolute inset-0 flex flex-col items-center justify-center p-2 text-center">

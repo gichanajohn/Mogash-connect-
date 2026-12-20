@@ -33,6 +33,7 @@ import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
 import { useDataSaver } from '../hooks/useDataSaver';
+import { shouldUseAmbientContain } from '../lib/cameraFraming';
 import {
   cancelFollowRequestRpc,
   followUserRpc,
@@ -210,6 +211,7 @@ function ReelSlide({
   const [resolvedAudioUrl, setResolvedAudioUrl] = useState<string | null>(null);
   const [musicUnavailable, setMusicUnavailable] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [useAmbientFit, setUseAmbientFit] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<1 | 1.5 | 2>(1);
   const lastTapRef = useRef(0);
 
@@ -426,6 +428,14 @@ function ReelSlide({
               : null;
             return (
               <>
+                {useAmbientFit && reel.posterUrl && (
+                  <img
+                    src={reel.posterUrl}
+                    alt=""
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover blur-2xl opacity-55"
+                  />
+                )}
                 <video
                   ref={videoRef}
                   src={reel.videoUrl}
@@ -435,6 +445,12 @@ function ReelSlide({
                   loop
                   muted={muted}
                   style={computedReelFilter ? { filter: computedReelFilter.cssFilter } : undefined}
+                  onLoadedMetadata={(e) => {
+                    const v = e.currentTarget;
+                    setUseAmbientFit(
+                      shouldUseAmbientContain(v.videoWidth, v.videoHeight, 9 / 16, 1.38)
+                    );
+                  }}
                   onError={() => {
                     console.warn('REEL_VIDEO_FAILED', reel.videoUrl);
                     setVideoFailed(true);
@@ -449,7 +465,9 @@ function ReelSlide({
                     }
                     prevVidTimeRef.current = v.currentTime;
                   }}
-                  className="h-full w-full object-cover"
+                  className={`relative h-full w-full ${
+                    useAmbientFit ? 'object-contain' : 'object-cover object-[50%_28%]'
+                  }`}
                 />
                 {computedReelFilter && (
                   <FilterOverlayLayer

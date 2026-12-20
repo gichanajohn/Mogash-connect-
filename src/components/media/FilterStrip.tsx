@@ -1,5 +1,6 @@
 import { RotateCcw, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { useMemo, useState } from 'react';
+import defaultFilterSample from '../../assets/images/filter_preview_sample_1797758804768.jpg';
 import {
   DEFAULT_ADJUSTMENTS,
   FILTER_CATEGORIES,
@@ -11,8 +12,10 @@ import {
   type FilterCategory,
 } from '../../lib/filters';
 
+export const DEFAULT_FILTER_SAMPLE_SRC = defaultFilterSample;
+
 interface FilterStripProps {
-  previewSrc: string;
+  previewSrc?: string;
   value: ActiveFilterState;
   onChange: (next: ActiveFilterState) => void;
   variant?: 'adaptive' | 'dark';
@@ -43,6 +46,9 @@ export function FilterStrip({
   const [panel, setPanel] = useState<'filters' | 'adjust'>('filters');
   const [category, setCategory] = useState<FilterCategory>('all');
   const [activeTool, setActiveTool] = useState<keyof FilterAdjustments>('brightness');
+  const [thumbFallback, setThumbFallback] = useState(false);
+
+  const effectivePreviewSrc = !thumbFallback && previewSrc ? previewSrc : defaultFilterSample;
 
   const isDark = variant === 'dark';
 
@@ -172,10 +178,14 @@ export function FilterStrip({
                     }`}
                   >
                     <img
-                      src={previewSrc}
+                      src={effectivePreviewSrc}
                       alt={preset.name}
+                      referrerPolicy="no-referrer"
+                      onError={() => {
+                        if (!thumbFallback) setThumbFallback(true);
+                      }}
                       style={{ filter: thumbCss }}
-                      className="h-full w-full object-cover"
+                      className="h-full w-full object-cover object-[50%_28%]"
                     />
                     {preset.overlay && (
                       <div

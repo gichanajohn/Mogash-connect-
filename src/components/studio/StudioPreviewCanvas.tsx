@@ -382,9 +382,7 @@ export function StudioPreviewCanvas({
                 playsInline
                 preload="auto"
                 style={{ transform: mediaMotionTransform }}
-                className={`h-full w-full pointer-events-none transition-transform duration-75 ${
-                  bgStyle === 'blur' ? 'object-contain' : 'object-cover'
-                }`}
+                className="h-full w-full pointer-events-none transition-transform duration-75 object-contain"
               />
             ) : (
               <img
@@ -394,9 +392,7 @@ export function StudioPreviewCanvas({
                 referrerPolicy="no-referrer"
                 draggable={false}
                 style={{ transform: mediaMotionTransform }}
-                className={`h-full w-full pointer-events-none transition-transform duration-75 ${
-                  bgStyle === 'blur' ? 'object-contain' : 'object-cover'
-                }`}
+                className="h-full w-full pointer-events-none transition-transform duration-75 object-contain"
               />
             )}
           </div>

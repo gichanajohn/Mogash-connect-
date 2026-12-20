@@ -1259,35 +1259,63 @@ export function CreatePost() {
                     return (
                       <>
                         {postMode === 'reel' && reelItem ? (
-                          <video
-                            ref={previewVideoRef}
-                            src={reelItem.previewUrl}
-                            poster={reelItem.thumbnailPreviewUrl}
-                            preload="metadata"
-                            controls
-                            autoPlay
-                            playsInline
-                            style={filterStyle}
-                            className="h-full w-full object-cover"
-                          />
+                          <>
+                            {reelItem.thumbnailPreviewUrl && (
+                              <img
+                                src={reelItem.thumbnailPreviewUrl}
+                                alt=""
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover blur-2xl opacity-50"
+                              />
+                            )}
+                            <video
+                              ref={previewVideoRef}
+                              src={reelItem.previewUrl}
+                              poster={reelItem.thumbnailPreviewUrl}
+                              preload="metadata"
+                              controls
+                              autoPlay
+                              playsInline
+                              style={filterStyle}
+                              className="relative h-full w-full object-contain"
+                            />
+                          </>
                         ) : currentCarouselItem?.kind === 'video' ? (
-                          <video
-                            ref={previewVideoRef}
-                            src={currentCarouselItem.previewUrl}
-                            poster={currentCarouselItem.thumbnailPreviewUrl}
-                            preload="metadata"
-                            controls
-                            playsInline
-                            style={filterStyle}
-                            className="h-full w-full object-cover"
-                          />
+                          <>
+                            {currentCarouselItem.thumbnailPreviewUrl && (
+                              <img
+                                src={currentCarouselItem.thumbnailPreviewUrl}
+                                alt=""
+                                aria-hidden="true"
+                                className="pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover blur-2xl opacity-50"
+                              />
+                            )}
+                            <video
+                              ref={previewVideoRef}
+                              src={currentCarouselItem.previewUrl}
+                              poster={currentCarouselItem.thumbnailPreviewUrl}
+                              preload="metadata"
+                              controls
+                              playsInline
+                              style={filterStyle}
+                              className="relative h-full w-full object-contain"
+                            />
+                          </>
                         ) : currentCarouselItem ? (
-                          <img
-                            src={currentCarouselItem.previewUrl}
-                            alt="Selected preview"
-                            style={filterStyle}
-                            className="h-full w-full object-cover"
-                          />
+                          <>
+                            <img
+                              src={currentCarouselItem.previewUrl}
+                              alt=""
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover blur-2xl opacity-50"
+                            />
+                            <img
+                              src={currentCarouselItem.previewUrl}
+                              alt="Selected preview"
+                              style={filterStyle}
+                              className="relative h-full w-full object-contain"
+                            />
+                          </>
                         ) : null}
 
                         {applyFilter && (
@@ -1326,10 +1354,10 @@ export function CreatePost() {
                   activeItem?.kind === 'video'
                     ? activeItem.thumbnailPreviewUrl || ''
                     : activeItem?.previewUrl || '';
-                if (!activeItem || !thumbSrc) return null;
+                if (!activeItem) return null;
                 return (
                   <FilterStrip
-                    previewSrc={thumbSrc}
+                    previewSrc={thumbSrc || undefined}
                     allowAdjust={activeItem.kind === 'image'}
                     value={activeItem.filter ?? DEFAULT_FILTER_STATE}
                     onChange={(nextFilter) => {

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { normalizeCameraHardwareZoom } from '../lib/cameraFraming';
 import { isSupabaseConfigured } from '../lib/supabase';
 import {
   applyCompressedSenderParams,
@@ -202,6 +203,7 @@ export function useTournamentLiveCam(params: {
       });
 
       streamRef.current = stream;
+      void normalizeCameraHardwareZoom(stream.getVideoTracks()[0]);
       activeRef.current = true;
       setStreamState(stream);
       setCamActive(true);

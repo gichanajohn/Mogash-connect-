@@ -37,6 +37,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { AvatarRing } from '../components/AvatarRing';
 import { BottomNav } from '../components/BottomNav';
+import { ProfileNoteBubble } from '../components/chat/ProfileNoteBubble';
 import { Chip } from '../components/Chip';
 import { CommentsSheet } from '../components/CommentsSheet';
 import { GradientButton } from '../components/GradientButton';
@@ -1155,6 +1156,11 @@ export function Profile() {
                     <span>{activeProfileTheme.name} Super Profile</span>
                   </div>
                 )}
+
+                <ProfileNoteBubble
+                  targetUserId={profile.id}
+                  isOwnProfile={isOwnProfile}
+                />
 
                 <ProfileAvatarWithRing
                   userId={profile.id}

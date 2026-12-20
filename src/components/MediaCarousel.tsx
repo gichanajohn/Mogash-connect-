@@ -17,6 +17,7 @@ import {
   setGlobalMediaMuted,
   subscribeGlobalMediaMuted,
 } from '../lib/audioPreview';
+import { shouldUseAmbientContain } from '../lib/cameraFraming';
 import { computeFilterValues, type ActiveFilterState } from '../lib/filters';
 import { parseSocialEmbed } from '../lib/socialEmbeds';
 import type { PostMediaItem } from '../lib/types';
@@ -81,6 +82,7 @@ function VideoSlide({
   const [userStarted, setUserStarted] = useState(false);
   const [visibleEnough, setVisibleEnough] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
+  const [useAmbientFit, setUseAmbientFit] = useState(false);
 
   useEffect(() => {
     setVideoFailed(false);
@@ -185,6 +187,14 @@ function VideoSlide({
       }}
       className="relative h-full w-full bg-black cursor-pointer"
     >
+      {useAmbientFit && posterUrl && (
+        <img
+          src={posterUrl}
+          alt=""
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover blur-2xl opacity-55"
+        />
+      )}
       <video
         ref={videoRef}
         src={url}
@@ -194,6 +204,10 @@ function VideoSlide({
         loop
         muted={muted}
         style={computedVideoFilter ? { filter: computedVideoFilter.cssFilter } : undefined}
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget;
+          setUseAmbientFit(shouldUseAmbientContain(v.videoWidth, v.videoHeight, 4 / 5, 1.28));
+        }}
         onError={() => {
           console.warn('MEDIA_LOAD_FAILED', url);
           setVideoFailed(true);
@@ -205,7 +219,9 @@ function VideoSlide({
           }
           prevTimeRef.current = curr;
         }}
-        className="h-full w-full object-cover"
+        className={`relative h-full w-full ${
+          useAmbientFit ? 'object-contain' : 'object-cover object-[50%_28%]'
+        }`}
       />
       {computedVideoFilter && (
         <FilterOverlayLayer
@@ -282,6 +298,7 @@ export function MediaCarousel({
   const [activeIndex, setActiveIndex] = useState(0);
   const [showBigHeart, setShowBigHeart] = useState(false);
   const [brokenSlides, setBrokenSlides] = useState<Record<number, boolean>>({});
+  const [containSlides, setContainSlides] = useState<Record<number, boolean>>({});
   const lastTapRef = useRef(0);
   const heartTimerRef = useRef<number | null>(null);
 
@@ -383,17 +400,42 @@ export function MediaCarousel({
                   onUserDataSaverStart={onUserDataSaverStart}
                 />
               ) : !brokenSlides[idx] ? (
-                <img
-                  src={item.url}
-                  alt={altText}
-                  loading="lazy"
-                  referrerPolicy="no-referrer"
-                  onError={() => {
-                    console.warn('MEDIA_LOAD_FAILED', item.url);
-                    setBrokenSlides((prev) => ({ ...prev, [idx]: true }));
-                  }}
-                  className="h-full w-full object-cover"
-                />
+                <div className="relative h-full w-full overflow-hidden bg-[#0E0E16]">
+                  {containSlides[idx] && (
+                    <img
+                      src={item.url}
+                      alt=""
+                      aria-hidden="true"
+                      referrerPolicy="no-referrer"
+                      className="pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover blur-2xl opacity-55"
+                    />
+                  )}
+                  <img
+                    src={item.url}
+                    alt={altText}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    onLoad={(e) => {
+                      const img = e.currentTarget;
+                      const needContain = shouldUseAmbientContain(
+                        img.naturalWidth,
+                        img.naturalHeight,
+                        4 / 5,
+                        1.28
+                      );
+                      setContainSlides((prev) =>
+                        prev[idx] === needContain ? prev : { ...prev, [idx]: needContain }
+                      );
+                    }}
+                    onError={() => {
+                      console.warn('MEDIA_LOAD_FAILED', item.url);
+                      setBrokenSlides((prev) => ({ ...prev, [idx]: true }));
+                    }}
+                    className={`relative h-full w-full ${
+                      containSlides[idx] ? 'object-contain' : 'object-cover object-[50%_28%]'
+                    }`}
+                  />
+                </div>
               ) : (
                 <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-[#76768C]">
                   <ImageOff size={28} />

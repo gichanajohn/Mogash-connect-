@@ -1,6 +1,7 @@
 import {
   Music,
   Pause,
+  Pencil,
   Play,
   Plus,
   Send,
@@ -14,7 +15,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
-import { useUserNotes, type UserNote } from '../../hooks/useUserNotes';
+import {
+  formatNoteTimeLeft,
+  useUserNotes,
+  type UserNote,
+} from '../../hooks/useUserNotes';
 import {
   pauseCurrentMusic,
   startAudioSegment,
@@ -25,6 +30,31 @@ import type { MusicSelectionDraft } from '../../lib/music';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { Avatar } from '../Avatar';
 import { MusicPicker } from '../music/MusicPicker';
+import { VerifiedBadge } from '../VerifiedBadge';
+
+const QUICK_NOTE_REACTIONS = ['❤️', '🔥', '😂', '😍', '🎵'] as const;
+
+function NoteEqualizerBars({ playing }: { playing: boolean }) {
+  return (
+    <span className="inline-flex h-2.5 items-end gap-[2px] shrink-0" aria-hidden="true">
+      <span
+        className={`w-[2px] rounded-full bg-[#EC4899] transition-all ${
+          playing ? 'h-2.5 animate-pulse' : 'h-1.5'
+        }`}
+      />
+      <span
+        className={`w-[2px] rounded-full bg-[#EC4899] transition-all ${
+          playing ? 'h-1.5 animate-bounce' : 'h-2.5'
+        }`}
+      />
+      <span
+        className={`w-[2px] rounded-full bg-[#EC4899] transition-all ${
+          playing ? 'h-2 animate-pulse' : 'h-1'
+        }`}
+      />
+    </span>
+  );
+}
 
 export function NotesRow() {
   const navigate = useNavigate();
@@ -44,19 +74,29 @@ export function NotesRow() {
   const [sendingReply, setSendingReply] = useState(false);
   const [activeAudioKey, setActiveAudioKey] = useState<string | null>(null);
   const [audioPlaying, setAudioPlaying] = useState(false);
+  const [audioProgress, setAudioProgress] = useState(0);
 
   useEffect(() => {
     const unsub = subscribeAudioPlayback((st) => {
       setActiveAudioKey(st.activeKey);
       setAudioPlaying(st.playing);
+      setAudioProgress(st.progress ?? 0);
     });
     return () => {
       unsub();
-      stopAllMusic();
     };
   }, []);
 
+  const stopNoteAudio = (noteUserId?: string) => {
+    if (!noteUserId) {
+      if (activeAudioKey?.startsWith('note-')) stopAllMusic();
+      return;
+    }
+    if (activeAudioKey === `note-${noteUserId}`) stopAllMusic();
+  };
+
   const openComposer = () => {
+    setViewingNote(null);
     setNoteText(myNote?.text || '');
     setAudience(myNote?.audience || 'everyone');
     setMusicDraft(
@@ -102,15 +142,22 @@ export function NotesRow() {
         songStartSec: musicDraft?.start_sec ?? 0,
       });
       setComposeOpen(false);
-      showToast('Note shared for 24 hours!', 'success');
+      showToast(
+        audience === 'close_friends'
+          ? 'Note shared with Close Friends for 24h!'
+          : 'Note shared with your followers for 24h!',
+        'success'
+      );
     } finally {
       setSaving(false);
     }
   };
 
   const handleDeleteNote = async () => {
+    stopNoteAudio(user?.id);
     await deleteMyNote();
     setComposeOpen(false);
+    setViewingNote(null);
     showToast('Note removed.', 'info');
   };
 
@@ -120,39 +167,45 @@ export function NotesRow() {
       pauseCurrentMusic();
       return;
     }
+    const fallbackQuery = [note.songTitle, note.songArtist].filter(Boolean).join(' ').trim();
     void startAudioSegment({
       key,
       songId: note.songId ?? undefined,
       previewUrl: note.songPreviewUrl ?? null,
+      fallbackQuery: fallbackQuery || undefined,
       startSec: note.songStartSec ?? 0,
       clipSec: 20,
       volume: 1,
       muted: false,
       loop: true,
       maxPreviewSec: 30,
+      onError: () => {
+        showToast('Could not load song preview right now.', 'error');
+      },
     });
   };
 
-  const handleReplyToNote = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!viewingNote || !replyText.trim() || !isSupabaseConfigured || !user) return;
+  const sendReplyMessage = async (targetNote: UserNote, messageBody: string) => {
+    if (!messageBody.trim() || !isSupabaseConfigured || !user) return;
     setSendingReply(true);
     try {
       const { data: cid, error: dmErr } = await supabase.rpc('get_or_create_dm', {
-        other_user: viewingNote.userId,
+        other_user: targetNote.userId,
       });
       if (dmErr || !cid) throw dmErr || new Error('DM unavailable');
-      const body = viewingNote.text
-        ? `Replied to your note "${viewingNote.text}": ${replyText.trim()}`
-        : `Replied to your music note: ${replyText.trim()}`;
+      const context = targetNote.text
+        ? `"${targetNote.text}"`
+        : targetNote.songTitle
+        ? `🎵 ${targetNote.songTitle}`
+        : 'your note';
       await supabase.from('messages').insert({
         conversation_id: cid,
         sender_id: user.id,
         kind: 'text',
-        body,
+        body: `Replied to your note (${context}): ${messageBody.trim()}`,
       });
       setReplyText('');
-      stopAllMusic();
+      stopNoteAudio(targetNote.userId);
       setViewingNote(null);
       navigate(`/chats/${cid}`);
     } catch {
@@ -162,7 +215,14 @@ export function NotesRow() {
     }
   };
 
+  const handleReplyToNote = (e: FormEvent) => {
+    e.preventDefault();
+    if (!viewingNote) return;
+    void sendReplyMessage(viewingNote, replyText);
+  };
+
   const myName = profile?.display_name || user?.user_metadata?.display_name || 'You';
+  const isMyNotePlaying = Boolean(myNote && activeAudioKey === `note-${myNote.userId}` && audioPlaying);
 
   return (
     <>
@@ -170,109 +230,174 @@ export function NotesRow() {
         aria-label="Notes"
         className="mb-3 -mx-4 px-4 pt-3 pb-1 overflow-x-auto no-scrollbar"
       >
-        <div className="flex items-end gap-4">
-          {/* Your Note Bubble */}
-          <button
-            type="button"
-            onClick={openComposer}
-            className="flex w-[74px] shrink-0 flex-col items-center cursor-pointer group focus-visible:outline-none"
-          >
-            {/* Floating thought bubble */}
-            <div className="relative mb-1.5 max-w-[78px] min-h-[28px] rounded-2xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#1E1E2C] px-2.5 py-1 text-center shadow-sm">
-              {myNote ? (
-                <div className="space-y-0.5">
-                  {myNote.songTitle && (
-                    <p className="flex items-center justify-center gap-0.5 text-[8.5px] font-bold text-[#EC4899] truncate">
-                      <Music size={8} className="shrink-0" />
-                      <span className="truncate">{myNote.songTitle}</span>
-                    </p>
-                  )}
-                  {myNote.text && (
-                    <p className="line-clamp-2 text-[9.5px] font-semibold leading-tight text-[#111118] dark:text-white">
-                      {myNote.text}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <p className="text-[10px] font-medium text-[#76768C] dark:text-[#9898B0]">
-                  Note...
-                </p>
-              )}
-              {/* Thought bubble tail dots */}
-              <span className="absolute -bottom-1 left-4 h-2 w-2 rounded-full border-b border-r border-black/6 dark:border-white/10 bg-white dark:bg-[#1E1E2C]" />
-            </div>
+        <div className="flex items-end gap-3.5">
+          {/* Your Note Bubble (Instagram position #1) */}
+          <div className="flex w-[80px] shrink-0 flex-col items-center">
+            <div className="relative flex flex-col items-center">
+              <button
+                type="button"
+                onClick={() => {
+                  if (myNote) {
+                    setViewingNote(myNote);
+                    if (myNote.songId || myNote.songPreviewUrl) {
+                      togglePlayNoteSong(myNote);
+                    }
+                  } else {
+                    openComposer();
+                  }
+                }}
+                className="relative mb-1.5 max-w-[84px] min-h-[30px] rounded-2xl border border-black/8 dark:border-white/14 bg-white dark:bg-[#1E1E2E] px-2.5 py-1.5 text-center shadow-[0_6px_18px_rgba(0,0,0,0.08)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.45)] cursor-pointer transition-transform active:scale-95"
+              >
+                {myNote ? (
+                  <div className="space-y-0.5">
+                    {myNote.songTitle && (
+                      <p className="flex items-center justify-center gap-1 text-[8.5px] font-bold text-[#EC4899]">
+                        <NoteEqualizerBars playing={isMyNotePlaying} />
+                        <span className="truncate max-w-[54px]">{myNote.songTitle}</span>
+                      </p>
+                    )}
+                    {myNote.text && (
+                      <p className="line-clamp-2 text-[9.5px] font-semibold leading-tight text-[#111118] dark:text-white">
+                        {myNote.text}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[10px] font-semibold text-[#76768C] dark:text-[#A4A4BC]">
+                    Note...
+                  </p>
+                )}
+                {/* Double thought-bubble tail dots */}
+                <span className="absolute -bottom-[5px] left-4 h-2.5 w-2.5 rounded-full border-b border-r border-black/8 dark:border-white/12 bg-white dark:bg-[#1E1E2E]" />
+                <span className="absolute -bottom-[10px] left-3 h-1.5 w-1.5 rounded-full bg-white dark:bg-[#1E1E2E] border border-black/6 dark:border-white/10" />
+              </button>
 
-            <div className="relative">
-              <Avatar
-                src={profile?.avatar_url}
-                name={myName}
-                size="md"
-                ring={myNote?.audience === 'close_friends'}
-              />
-              <span className="absolute -right-0.5 -bottom-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-[#F6F6FA] dark:border-[#0B0B12] bg-brand-gradient text-white shadow">
-                <Plus size={11} strokeWidth={3} />
-              </span>
+              <button
+                type="button"
+                onClick={openComposer}
+                aria-label={myNote ? 'Edit your note' : 'Add a note'}
+                className="relative cursor-pointer transition-transform active:scale-95"
+              >
+                <Avatar
+                  src={profile?.avatar_url}
+                  name={myName}
+                  size="md"
+                  ring={myNote?.audience === 'close_friends'}
+                />
+                <span className="absolute -right-0.5 -bottom-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-[#F6F6FA] dark:border-[#0B0B12] bg-brand-gradient text-white shadow">
+                  {myNote ? <Pencil size={9} strokeWidth={2.6} /> : <Plus size={11} strokeWidth={3} />}
+                </span>
+              </button>
             </div>
-            <span className="mt-1 w-full truncate text-center text-[10.5px] font-medium text-[#76768C] dark:text-[#9898B0]">
+            <span className="mt-1.5 w-full truncate text-center text-[10.5px] font-medium text-[#76768C] dark:text-[#9898B0]">
               Your note
             </span>
-          </button>
+          </div>
 
-          {/* Friends' Active 24h Notes */}
+          {/* Followers & Friends Active 24h Notes */}
           {friendNotes.map((note) => {
             const isClose = note.audience === 'close_friends';
+            const hasSong = Boolean(note.songId || note.songPreviewUrl || note.songTitle);
             const isThisPlaying = activeAudioKey === `note-${note.userId}` && audioPlaying;
 
             return (
-              <button
+              <div
                 key={note.userId}
-                type="button"
-                onClick={() => {
-                  setViewingNote(note);
-                  setReplyText('');
-                  if (note.songId || note.songPreviewUrl) {
-                    togglePlayNoteSong(note);
-                  }
-                }}
-                className="flex w-[74px] shrink-0 flex-col items-center cursor-pointer group focus-visible:outline-none"
+                className="flex w-[80px] shrink-0 flex-col items-center"
               >
-                <div
-                  className={`relative mb-1.5 max-w-[78px] min-h-[28px] rounded-2xl border px-2.5 py-1 text-center shadow-sm ${
-                    isClose
-                      ? 'border-emerald-400/50 bg-emerald-500/10 dark:bg-emerald-950/60'
-                      : 'border-black/8 dark:border-white/12 bg-white dark:bg-[#1E1E2C]'
-                  }`}
-                >
-                  {note.songTitle && (
-                    <p className="flex items-center justify-center gap-0.5 text-[8.5px] font-bold text-[#EC4899] truncate">
-                      <Music size={8} className={isThisPlaying ? 'animate-bounce shrink-0' : 'shrink-0'} />
-                      <span className="truncate">{note.songTitle}</span>
-                    </p>
-                  )}
-                  {note.text && (
-                    <p className="line-clamp-2 text-[9.5px] font-semibold leading-tight text-[#111118] dark:text-white">
-                      {note.text}
-                    </p>
-                  )}
-                  <span
-                    className={`absolute -bottom-1 left-4 h-2 w-2 rounded-full ${
+                <div className="relative flex flex-col items-center">
+                  {/* Floating thought bubble */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewingNote(note);
+                      setReplyText('');
+                      if (hasSong) {
+                        togglePlayNoteSong(note);
+                      }
+                    }}
+                    className={`relative mb-1.5 max-w-[84px] min-h-[30px] rounded-2xl border px-2.5 py-1.5 text-center shadow-[0_6px_18px_rgba(0,0,0,0.08)] dark:shadow-[0_6px_20px_rgba(0,0,0,0.45)] cursor-pointer transition-transform active:scale-95 ${
                       isClose
-                        ? 'bg-emerald-500/30'
-                        : 'border-b border-r border-black/6 dark:border-white/10 bg-white dark:bg-[#1E1E2C]'
+                        ? 'border-emerald-400/60 bg-emerald-500/12 dark:bg-emerald-950/75'
+                        : isThisPlaying
+                        ? 'border-[#EC4899]/70 bg-white dark:bg-[#23192D]'
+                        : 'border-black/8 dark:border-white/14 bg-white dark:bg-[#1E1E2E]'
                     }`}
-                  />
-                </div>
+                  >
+                    {note.songTitle && (
+                      <p className="flex items-center justify-center gap-1 text-[8.5px] font-bold text-[#EC4899]">
+                        <NoteEqualizerBars playing={isThisPlaying} />
+                        <span className="truncate max-w-[52px]">{note.songTitle}</span>
+                      </p>
+                    )}
+                    {note.text && (
+                      <p className="line-clamp-2 text-[9.5px] font-semibold leading-tight text-[#111118] dark:text-white">
+                        {note.text}
+                      </p>
+                    )}
+                    <span
+                      className={`absolute -bottom-[5px] left-4 h-2.5 w-2.5 rounded-full ${
+                        isClose
+                          ? 'bg-emerald-500/35'
+                          : 'border-b border-r border-black/8 dark:border-white/12 bg-white dark:bg-[#1E1E2E]'
+                      }`}
+                    />
+                    <span
+                      className={`absolute -bottom-[10px] left-3 h-1.5 w-1.5 rounded-full ${
+                        isClose
+                          ? 'bg-emerald-500/30'
+                          : 'bg-white dark:bg-[#1E1E2E] border border-black/6 dark:border-white/10'
+                      }`}
+                    />
+                  </button>
 
-                <Avatar
-                  src={note.avatarUrl}
-                  name={note.displayName}
-                  size="md"
-                  ring={isClose}
-                />
-                <span className="mt-1 w-full truncate text-center text-[10.5px] font-semibold text-[#111118] dark:text-[#E8E8F2]">
+                  {/* Avatar + 1-Tap quick listen button for music notes */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewingNote(note);
+                        setReplyText('');
+                        if (hasSong) {
+                          togglePlayNoteSong(note);
+                        }
+                      }}
+                      className="cursor-pointer transition-transform active:scale-95 block"
+                    >
+                      <Avatar
+                        src={note.avatarUrl}
+                        name={note.displayName}
+                        size="md"
+                        ring={isClose || isThisPlaying}
+                      />
+                    </button>
+                    {hasSong && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePlayNoteSong(note);
+                        }}
+                        aria-label={isThisPlaying ? `Pause ${note.songTitle}` : `Listen to ${note.songTitle}`}
+                        className={`absolute -right-1 -bottom-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-[#F6F6FA] dark:border-[#0B0B12] shadow cursor-pointer ${
+                          isThisPlaying
+                            ? 'bg-[#EC4899] text-white'
+                            : 'bg-[#111118] text-white dark:bg-white dark:text-[#111118]'
+                        }`}
+                      >
+                        {isThisPlaying ? (
+                          <Pause size={8} fill="currentColor" />
+                        ) : (
+                          <Play size={8} fill="currentColor" className="ml-[1px]" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <span className="mt-1.5 w-full truncate text-center text-[10.5px] font-semibold text-[#111118] dark:text-[#E8E8F2]">
                   {note.username}
                 </span>
-              </button>
+              </div>
             );
           })}
         </div>
@@ -298,7 +423,7 @@ export function NotesRow() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-base font-extrabold text-[#111118] dark:text-white">
-                  New Note
+                  {myNote ? 'Edit Note' : 'New Note'}
                 </h3>
                 <button
                   type="button"
@@ -330,9 +455,14 @@ export function NotesRow() {
                   />
                   <span className="absolute -bottom-1.5 left-10 h-3 w-3 rounded-full bg-[#F6F6FA] dark:bg-[#0B0B12] border-b border-r border-black/8 dark:border-white/10" />
                 </div>
-                <Avatar src={profile?.avatar_url} name={myName} size="lg" ring={audience === 'close_friends'} />
+                <Avatar
+                  src={profile?.avatar_url}
+                  name={myName}
+                  size="lg"
+                  ring={audience === 'close_friends'}
+                />
                 <p className="mt-1.5 text-[11px] font-semibold text-[#76768C] tabular-nums">
-                  {noteText.length}/60 · Disappears in 24h
+                  {noteText.length}/60 · Shown on Chats & your Profile for 24h
                 </p>
               </div>
 
@@ -375,7 +505,7 @@ export function NotesRow() {
                   }`}
                 >
                   <Users size={13} />
-                  <span>Followers</span>
+                  <span>All Followers</span>
                 </button>
                 <button
                   type="button"
@@ -415,7 +545,7 @@ export function NotesRow() {
         )}
       </AnimatePresence>
 
-      {/* View Friend's Note + Play Song + Reply DM Sheet */}
+      {/* View Note Sheet (Own or Follower) + Listen + React + Reply */}
       <AnimatePresence>
         {viewingNote && (
           <motion.div
@@ -423,7 +553,7 @@ export function NotesRow() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             onClick={() => {
-              stopAllMusic();
+              stopNoteAudio(viewingNote.userId);
               setViewingNote(null);
             }}
             className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-sm"
@@ -437,7 +567,15 @@ export function NotesRow() {
               className="w-full max-w-[480px] rounded-t-3xl border-t border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 space-y-4 pb-safe shadow-2xl"
             >
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    stopNoteAudio(viewingNote.userId);
+                    setViewingNote(null);
+                    navigate(`/u/${viewingNote.username}`);
+                  }}
+                  className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer"
+                >
                   <Avatar
                     src={viewingNote.avatarUrl}
                     name={viewingNote.displayName}
@@ -445,20 +583,22 @@ export function NotesRow() {
                     ring={viewingNote.audience === 'close_friends'}
                   />
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-bold text-[#111118] dark:text-white">
-                      {viewingNote.displayName}
+                    <p className="flex items-center gap-1 truncate text-sm font-bold text-[#111118] dark:text-white">
+                      <span className="truncate">{viewingNote.displayName}</span>
+                      {viewingNote.isVerified && <VerifiedBadge size={14} />}
                     </p>
                     <p className="truncate text-[11px] text-[#76768C]">
-                      @{viewingNote.username}
+                      @{viewingNote.username} · {formatNoteTimeLeft(viewingNote.expiresAt)}
                     </p>
                   </div>
-                </div>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
-                    stopAllMusic();
+                    stopNoteAudio(viewingNote.userId);
                     setViewingNote(null);
                   }}
+                  aria-label="Close note"
                   className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                 >
                   <X size={18} />
@@ -472,60 +612,131 @@ export function NotesRow() {
               )}
 
               {viewingNote.songTitle && (
-                <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#EC4899]/30 bg-[#EC4899]/10 px-3.5 py-2.5">
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {viewingNote.songArtwork ? (
-                      <img
-                        src={viewingNote.songArtwork}
-                        alt=""
-                        className="h-10 w-10 rounded-lg object-cover shrink-0"
-                      />
-                    ) : (
-                      <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#EC4899] text-white shrink-0">
-                        <Music size={16} />
+                <div className="overflow-hidden rounded-2xl border border-[#EC4899]/30 bg-[#EC4899]/10">
+                  <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {viewingNote.songArtwork ? (
+                        <img
+                          src={viewingNote.songArtwork}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className={`h-11 w-11 rounded-full object-cover shrink-0 border-2 border-white/40 ${
+                            activeAudioKey === `note-${viewingNote.userId}` && audioPlaying
+                              ? 'animate-[spin_6s_linear_infinite]'
+                              : ''
+                          }`}
+                        />
+                      ) : (
+                        <div className="flex h-11 w-11 items-center justify-center rounded-full bg-[#EC4899] text-white shrink-0">
+                          <Music size={17} />
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-1.5 truncate text-xs font-extrabold text-[#111118] dark:text-white">
+                          <NoteEqualizerBars
+                            playing={
+                              activeAudioKey === `note-${viewingNote.userId}` && audioPlaying
+                            }
+                          />
+                          <span className="truncate">{viewingNote.songTitle}</span>
+                        </p>
+                        <p className="truncate text-[11px] text-[#76768C]">
+                          {viewingNote.songArtist}
+                        </p>
                       </div>
-                    )}
-                    <div className="min-w-0">
-                      <p className="truncate text-xs font-extrabold text-[#111118] dark:text-white">
-                        {viewingNote.songTitle}
-                      </p>
-                      <p className="truncate text-[11px] text-[#76768C]">
-                        {viewingNote.songArtist}
-                      </p>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => togglePlayNoteSong(viewingNote)}
+                      aria-label="Play or pause note song"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white shadow cursor-pointer"
+                    >
+                      {activeAudioKey === `note-${viewingNote.userId}` && audioPlaying ? (
+                        <Pause size={16} />
+                      ) : (
+                        <Play size={16} className="ml-0.5" />
+                      )}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => togglePlayNoteSong(viewingNote)}
-                    aria-label="Play or pause note song"
-                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white shadow cursor-pointer"
-                  >
-                    {activeAudioKey === `note-${viewingNote.userId}` && audioPlaying ? (
-                      <Pause size={15} />
-                    ) : (
-                      <Play size={15} className="ml-0.5" />
-                    )}
-                  </button>
+                  {/* Live audio progress bar */}
+                  <div className="h-1 w-full bg-black/10 dark:bg-white/10">
+                    <div
+                      style={{
+                        width:
+                          activeAudioKey === `note-${viewingNote.userId}`
+                            ? `${Math.max(0, Math.min(100, audioProgress * 100))}%`
+                            : '0%',
+                      }}
+                      className="h-full bg-brand-gradient transition-[width] duration-150"
+                    />
+                  </div>
                 </div>
               )}
 
-              <form onSubmit={(e) => void handleReplyToNote(e)} className="flex items-center gap-2">
-                <input
-                  type="text"
-                  maxLength={200}
-                  value={replyText}
-                  onChange={(e) => setReplyText(e.target.value)}
-                  placeholder={`Reply to ${viewingNote.username}...`}
-                  className="min-h-[44px] flex-1 rounded-full border border-black/10 dark:border-white/15 bg-[#F6F6FA] dark:bg-[#0B0B12] px-4 text-sm text-[#111118] dark:text-white placeholder:text-[#76768C] focus:border-[#EC4899] focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!replyText.trim() || sendingReply}
-                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white shadow disabled:opacity-45 cursor-pointer"
-                >
-                  <Send size={17} />
-                </button>
-              </form>
+              {viewingNote.userId === user?.id ? (
+                <div className="space-y-2.5">
+                  <p className="text-center text-[11px] font-semibold text-[#76768C]">
+                    {viewingNote.audience === 'close_friends'
+                      ? 'Visible to your Close Friends'
+                      : 'Visible to everyone who follows you'}
+                  </p>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={openComposer}
+                      className="min-h-[44px] flex-1 rounded-full bg-brand-gradient px-4 text-xs font-extrabold text-white shadow-brand-glow cursor-pointer"
+                    >
+                      Leave a new note
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteNote()}
+                      className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-4 text-xs font-bold text-rose-500 cursor-pointer"
+                    >
+                      <Trash2 size={14} />
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {/* Quick Emoji Reactions -> straight to DM */}
+                  <div className="flex items-center justify-between gap-1.5 rounded-2xl bg-[#F6F6FA] dark:bg-[#0B0B12] px-3 py-1.5">
+                    <span className="text-[11px] font-semibold text-[#76768C]">React</span>
+                    <div className="flex items-center gap-1">
+                      {QUICK_NOTE_REACTIONS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          disabled={sendingReply}
+                          onClick={() => void sendReplyMessage(viewingNote, emoji)}
+                          className="flex h-9 w-9 items-center justify-center rounded-full text-lg hover:bg-black/5 dark:hover:bg-white/10 transition-transform active:scale-125 cursor-pointer"
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <form onSubmit={handleReplyToNote} className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={replyText}
+                      onChange={(e) => setReplyText(e.target.value)}
+                      placeholder={`Reply to ${viewingNote.username}...`}
+                      className="min-h-[44px] flex-1 rounded-full border border-black/10 dark:border-white/15 bg-[#F6F6FA] dark:bg-[#0B0B12] px-4 text-sm text-[#111118] dark:text-white placeholder:text-[#76768C] focus:border-[#EC4899] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={!replyText.trim() || sendingReply}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-brand-gradient text-white shadow disabled:opacity-45 cursor-pointer"
+                    >
+                      <Send size={17} />
+                    </button>
+                  </form>
+                </div>
+              )}
             </motion.div>
           </motion.div>
         )}

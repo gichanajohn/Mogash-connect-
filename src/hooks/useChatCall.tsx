@@ -19,6 +19,10 @@ import {
   startOutgoingRingback,
   type ToneHandle,
 } from '../lib/callTones';
+import {
+  getNaturalVideoConstraints,
+  normalizeCameraHardwareZoom,
+} from '../lib/cameraFraming';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { fetchTournamentRtcConfig, TOURNAMENT_RTC_CONFIG } from '../lib/tournamentLive';
 
@@ -368,14 +372,12 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
             autoGainControl: true,
           },
           video: wantVideo
-            ? {
-                facingMode: facing,
-                width: { ideal: 720 },
-                height: { ideal: 1280 },
-                frameRate: { ideal: 24, max: 30 },
-              }
+            ? getNaturalVideoConstraints(facing, { idealFps: 24, maxFps: 30 })
             : false,
         });
+        if (wantVideo) {
+          void normalizeCameraHardwareZoom(stream.getVideoTracks()[0]);
+        }
         return stream;
       } catch {
         if (wantVideo) {
@@ -1291,16 +1293,12 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
     // Acquire fresh camera track (e.g., upgrading an audio call to a video call mid-call)
     try {
       const camStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: facingModeRef.current,
-          width: { ideal: 720 },
-          height: { ideal: 1280 },
-          frameRate: { ideal: 24, max: 30 },
-        },
+        video: getNaturalVideoConstraints(facingModeRef.current, { idealFps: 24, maxFps: 30 }),
         audio: false,
       });
       const newTrack = camStream.getVideoTracks()[0];
       if (!newTrack) return;
+      void normalizeCameraHardwareZoom(newTrack);
 
       stream.addTrack(newTrack);
       // Create a fresh MediaStream reference so React video elements update immediately
@@ -1339,16 +1337,12 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
 
     try {
       const camStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: nextFacing,
-          width: { ideal: 720 },
-          height: { ideal: 1280 },
-          frameRate: { ideal: 24, max: 30 },
-        },
+        video: getNaturalVideoConstraints(nextFacing, { idealFps: 24, maxFps: 30 }),
         audio: false,
       });
       const newTrack = camStream.getVideoTracks()[0];
       if (!newTrack) return;
+      void normalizeCameraHardwareZoom(newTrack);
 
       stream.getVideoTracks().forEach((oldTrack) => {
         stream.removeTrack(oldTrack);

@@ -1,8 +1,17 @@
 import { RotateCcw, Sparkles, Sun, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useState } from 'react';
-import { PHOTO_FILTER_PRESETS } from '../../lib/filters';
+import { DEFAULT_FILTER_SAMPLE_SRC } from '../media/FilterStrip';
+import { getPresetPreviewCss, PHOTO_FILTER_PRESETS } from '../../lib/filters';
 import {
+  CAMERA_ZOOM_DEFAULT,
+  CAMERA_ZOOM_MAX,
+  CAMERA_ZOOM_MIN,
+  CAMERA_ZOOM_PRESETS,
+  clampCameraZoom,
+} from '../../lib/cameraFraming';
+import {
+  computeLiveBeautyCss,
   DEFAULT_LIVE_BEAUTY,
   LIVE_BEAUTY_LOOKS,
   LIVE_RING_LIGHTS,
@@ -162,6 +171,11 @@ export function LiveBeautySheet({
                 <div className="grid grid-cols-4 gap-2 max-h-[210px] overflow-y-auto no-scrollbar">
                   {LIVE_BEAUTY_LOOKS.map((look) => {
                     const active = beauty.lookId === look.id;
+                    const lookPreview = computeLiveBeautyCss({
+                      lookId: look.id,
+                      ...look.values,
+                      ringLight: 'none',
+                    });
                     return (
                       <button
                         key={look.id}
@@ -174,10 +188,42 @@ export function LiveBeautySheet({
                         }`}
                       >
                         <span
-                          className={`h-11 w-11 rounded-full bg-gradient-to-br ${look.swatchGradient} shadow-inner ring-2 ${
+                          className={`relative h-12 w-12 overflow-hidden rounded-full bg-black shadow-inner ring-2 ${
                             active ? 'ring-[#EC4899]' : 'ring-white/20'
                           }`}
-                        />
+                        >
+                          <img
+                            src={DEFAULT_FILTER_SAMPLE_SRC}
+                            alt={look.name}
+                            referrerPolicy="no-referrer"
+                            style={{ filter: lookPreview.filterParts || undefined }}
+                            className="h-full w-full object-cover object-[50%_28%]"
+                          />
+                          {lookPreview.softGlowOpacity > 0 && (
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                opacity: lookPreview.softGlowOpacity,
+                                background:
+                                  'radial-gradient(ellipse at 50% 42%, rgba(255,248,244,0.65) 0%, rgba(255,228,236,0.22) 55%, transparent 100%)',
+                                mixBlendMode: 'soft-light',
+                              }}
+                              className="pointer-events-none absolute inset-0"
+                            />
+                          )}
+                          {lookPreview.rosyOpacity > 0 && (
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                opacity: lookPreview.rosyOpacity,
+                                background:
+                                  'radial-gradient(circle at 35% 48%, rgba(251,113,133,0.45), transparent 45%), radial-gradient(circle at 65% 48%, rgba(251,113,133,0.45), transparent 45%)',
+                                mixBlendMode: 'screen',
+                              }}
+                              className="pointer-events-none absolute inset-0"
+                            />
+                          )}
+                        </span>
                         <span className="mt-1.5 text-[10.5px] font-bold text-white leading-tight">
                           {look.name}
                         </span>
@@ -216,6 +262,34 @@ export function LiveBeautySheet({
                     })}
                   </div>
                 </div>
+
+                {/* Camera Framing / Zoom Control (Middle Default = 1×) */}
+                <div className="flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+                  <span className="text-[11px] font-bold text-white/75 shrink-0">
+                    Camera Zoom
+                  </span>
+                  <div className="flex items-center gap-1 rounded-full bg-white/8 p-0.5">
+                    {CAMERA_ZOOM_PRESETS.map((preset) => {
+                      const currentZoom = clampCameraZoom(beauty.zoom ?? CAMERA_ZOOM_DEFAULT);
+                      const active = Math.abs(currentZoom - preset.value) < 0.08;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          title={preset.title}
+                          onClick={() => onChangeBeauty({ ...beauty, zoom: preset.value })}
+                          className={`min-h-[28px] rounded-full px-2.5 text-[10.5px] font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#EC4899] text-white'
+                              : 'text-white/70 hover:text-white'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -245,6 +319,33 @@ export function LiveBeautySheet({
                     </label>
                   );
                 })}
+
+                <label className="block space-y-1 border-t border-white/10 pt-2.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold">
+                    <span className="text-white/85">Camera Zoom (Normal = 1×)</span>
+                    <button
+                      type="button"
+                      onClick={() => onChangeBeauty({ ...beauty, zoom: CAMERA_ZOOM_DEFAULT })}
+                      className="text-amber-300 tabular-nums hover:underline cursor-pointer"
+                    >
+                      {clampCameraZoom(beauty.zoom ?? CAMERA_ZOOM_DEFAULT).toFixed(2).replace(/\.00$/, '')}×
+                    </button>
+                  </div>
+                  <input
+                    type="range"
+                    min={CAMERA_ZOOM_MIN}
+                    max={CAMERA_ZOOM_MAX}
+                    step={0.05}
+                    value={clampCameraZoom(beauty.zoom ?? CAMERA_ZOOM_DEFAULT)}
+                    onChange={(e) =>
+                      onChangeBeauty({
+                        ...beauty,
+                        zoom: Number(e.target.value),
+                      })
+                    }
+                    className="w-full accent-[#EC4899]"
+                  />
+                </label>
 
                 <div className="space-y-1.5 border-t border-white/10 pt-2.5">
                   <p className="text-[11px] font-bold text-white/75">Virtual Ring Light</p>
@@ -276,21 +377,61 @@ export function LiveBeautySheet({
             )}
 
             {tab === 'filters' && (
-              <div className="grid grid-cols-3 gap-2 max-h-[220px] overflow-y-auto no-scrollbar">
+              <div className="grid grid-cols-4 gap-2 max-h-[240px] overflow-y-auto no-scrollbar pr-0.5">
                 {LIVE_FILTER_CHOICES.map((preset) => {
                   const active = filterId === preset.id;
+                  const thumbCss = getPresetPreviewCss(preset.id);
                   return (
                     <button
                       key={preset.id}
                       type="button"
                       onClick={() => onChangeFilter(preset.id)}
-                      className={`flex min-h-[42px] items-center justify-center rounded-xl border px-2 text-xs font-bold transition-colors cursor-pointer ${
+                      className={`flex flex-col items-center rounded-2xl border p-1.5 transition-transform active:scale-95 cursor-pointer ${
                         active
-                          ? 'border-[#EC4899] bg-[#EC4899] text-white'
-                          : 'border-white/10 bg-white/[0.05] text-white/80 hover:bg-white/[0.1]'
+                          ? 'border-[#EC4899] bg-[#EC4899]/20'
+                          : 'border-white/10 bg-white/[0.04] hover:bg-white/[0.08]'
                       }`}
                     >
-                      {preset.name}
+                      <span
+                        className={`relative aspect-square w-full overflow-hidden rounded-xl bg-black ${
+                          active ? 'ring-2 ring-[#EC4899]' : 'ring-1 ring-white/15'
+                        }`}
+                      >
+                        <img
+                          src={DEFAULT_FILTER_SAMPLE_SRC}
+                          alt={preset.name}
+                          referrerPolicy="no-referrer"
+                          style={{ filter: thumbCss }}
+                          className="h-full w-full object-cover object-[50%_28%]"
+                        />
+                        {preset.overlay && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0"
+                            style={{
+                              background: preset.overlay.color,
+                              mixBlendMode: preset.overlay.blendMode as React.CSSProperties['mixBlendMode'],
+                              opacity: preset.overlay.opacity,
+                            }}
+                          />
+                        )}
+                        {preset.vignette && preset.vignette > 0.05 && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute inset-0"
+                            style={{
+                              background: `radial-gradient(circle, transparent 40%, rgba(0,0,0,${preset.vignette}) 100%)`,
+                            }}
+                          />
+                        )}
+                      </span>
+                      <span
+                        className={`mt-1 w-full truncate text-center text-[10px] font-bold ${
+                          active ? 'text-[#EC4899]' : 'text-white/80'
+                        }`}
+                      >
+                        {preset.name}
+                      </span>
                     </button>
                   );
                 })}

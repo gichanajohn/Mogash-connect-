@@ -56,6 +56,10 @@ import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
 import { notifyWalletRefresh, useWallet } from '../hooks/useWallet';
 import {
+  getNaturalVideoConstraints,
+  normalizeCameraHardwareZoom,
+} from '../lib/cameraFraming';
+import {
   DEFAULT_LIVE_BEAUTY,
   isLiveBeautyActive,
   type LiveBeautyState,
@@ -523,18 +527,14 @@ export function LiveStream() {
       setMediaError(null);
       try {
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            facingMode: { ideal: mode },
-            width: { ideal: 720, max: 1280 },
-            height: { ideal: 1280, max: 1280 },
-            frameRate: { ideal: 24, max: 30 },
-          },
+          video: getNaturalVideoConstraints(mode, { idealFps: 24, maxFps: 30 }),
           audio: {
             echoCancellation: true,
             noiseSuppression: true,
             autoGainControl: true,
           },
         });
+        void normalizeCameraHardwareZoom(stream.getVideoTracks()[0]);
         setLocalStream(stream);
         localStreamRef.current = stream;
         setMicEnabled(true);
@@ -580,15 +580,12 @@ export function LiveStream() {
     if (!navigator.mediaDevices?.getUserMedia) return;
     try {
       const nextStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: nextMode },
-          width: { ideal: 720, max: 1280 },
-          height: { ideal: 1280, max: 1280 },
-        },
+        video: getNaturalVideoConstraints(nextMode, { idealFps: 24, maxFps: 30 }),
         audio: false,
       });
       const newVideoTrack = nextStream.getVideoTracks()[0];
       if (!newVideoTrack) return;
+      void normalizeCameraHardwareZoom(newVideoTrack);
       newVideoTrack.enabled = camEnabled;
 
       const current = localStreamRef.current;

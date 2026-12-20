@@ -15,6 +15,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../hooks/useAuth';
 import { useChatCall, type RemoteCallPeer } from '../../hooks/useChatCall';
+import { computeSmartMediaFit } from '../../lib/cameraFraming';
 import { Avatar } from '../Avatar';
 
 function formatElapsed(connectedAtMs: number | null, nowMs: number): string {
@@ -40,29 +41,85 @@ function StreamVideo({
   mirrored?: boolean;
   className?: string;
 }) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const ambientRef = useRef<HTMLVideoElement | null>(null);
+  const [videoSize, setVideoSize] = useState({ w: 0, h: 0 });
+  const [boxSize, setBoxSize] = useState({ w: 0, h: 0 });
 
   useEffect(() => {
     const el = videoRef.current;
-    if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
+    if (el) {
+      if (el.srcObject !== stream) el.srcObject = stream;
+      if (stream) void el.play().catch(() => {});
     }
-    if (stream) {
-      void el.play().catch(() => {
-        // Autoplay policy safety fallback
-      });
+    const amb = ambientRef.current;
+    if (amb) {
+      if (amb.srcObject !== stream) amb.srcObject = stream;
+      if (stream) void amb.play().catch(() => {});
     }
+    if (!stream) setVideoSize({ w: 0, h: 0 });
   }, [stream]);
 
+  useEffect(() => {
+    const node = wrapRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const r = node.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) setBoxSize({ w: r.width, h: r.height });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, []);
+
+  const smartFit = computeSmartMediaFit(videoSize.w, videoSize.h, boxSize.w, boxSize.h, 1);
+
   return (
-    <video
-      ref={videoRef}
-      autoPlay
-      playsInline
-      muted={muted}
-      className={`${mirrored ? '-scale-x-100' : ''} ${className}`}
-    />
+    <div ref={wrapRef} className="relative h-full w-full overflow-hidden bg-[#0E0E16]">
+      {smartFit.useAmbientBackdrop && (
+        <video
+          ref={ambientRef}
+          autoPlay
+          playsInline
+          muted
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-0 h-full w-full scale-115 object-cover blur-2xl opacity-55 ${
+            mirrored ? '-scale-x-100' : ''
+          }`}
+        />
+      )}
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted={muted}
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget;
+          if (v.videoWidth > 0 && v.videoHeight > 0) {
+            setVideoSize({ w: v.videoWidth, h: v.videoHeight });
+          }
+        }}
+        onResize={(e) => {
+          const v = e.currentTarget;
+          if (v.videoWidth > 0 && v.videoHeight > 0) {
+            setVideoSize({ w: v.videoWidth, h: v.videoHeight });
+          }
+        }}
+        style={{
+          objectFit: smartFit.objectFit,
+          objectPosition: smartFit.objectPosition,
+          transform: [
+            mirrored ? 'scaleX(-1)' : '',
+            Math.abs(smartFit.scale - 1) > 0.005 ? `scale(${smartFit.scale})` : '',
+          ]
+            .filter(Boolean)
+            .join(' ') || undefined,
+        }}
+        className={`relative ${className}`}
+      />
+    </div>
   );
 }
 
@@ -110,7 +167,7 @@ function RemotePeerStageTile({
         <StreamVideo
           stream={peer.stream}
           muted
-          className="h-full w-full object-cover"
+          className="h-full w-full"
         />
       ) : (
         <div className="relative flex h-full w-full flex-col items-center justify-center overflow-hidden px-4 text-center">
@@ -472,7 +529,7 @@ export function InstagramCallOverlay() {
                     stream={localStream}
                     muted
                     mirrored={facingMode === 'user'}
-                    className="h-full w-full object-cover"
+                    className="h-full w-full"
                   />
                   {!micEnabled && (
                     <span className="absolute bottom-2 left-2 flex h-6 w-6 items-center justify-center rounded-full bg-black/70 text-rose-400">

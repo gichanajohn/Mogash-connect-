@@ -1,5 +1,9 @@
 import { Loader2, MicOff, VideoOff } from 'lucide-react';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CAMERA_ZOOM_DEFAULT,
+  computeSmartMediaFit,
+} from '../../lib/cameraFraming';
 import { computeFilterValues, DEFAULT_ADJUSTMENTS } from '../../lib/filters';
 import { computeLiveBeautyCss, type LiveBeautyState } from '../../lib/liveBeauty';
 import { Avatar } from '../Avatar';
@@ -38,18 +42,42 @@ export function LiveVideoTile({
   compact = false,
   roundedClass = '',
 }: LiveVideoTileProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const ambientVideoRef = useRef<HTMLVideoElement | null>(null);
+  const [videoSize, setVideoSize] = useState({ w: 0, h: 0 });
+  const [boxSize, setBoxSize] = useState({ w: 0, h: 0 });
 
   useEffect(() => {
     const el = videoRef.current;
-    if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
+    if (el) {
+      if (el.srcObject !== stream) el.srcObject = stream;
+      if (stream) Promise.resolve(el.play()).catch(() => {});
     }
-    if (stream) {
-      Promise.resolve(el.play()).catch(() => {});
+    const amb = ambientVideoRef.current;
+    if (amb) {
+      if (amb.srcObject !== stream) amb.srcObject = stream;
+      if (stream) Promise.resolve(amb.play()).catch(() => {});
+    }
+    if (!stream) {
+      setVideoSize({ w: 0, h: 0 });
     }
   }, [stream]);
+
+  useEffect(() => {
+    const node = containerRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const rect = node.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setBoxSize({ w: rect.width, h: rect.height });
+      }
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, []);
 
   const computedFilter = useMemo(() => {
     if (!filterId || filterId === 'normal') return null;
@@ -72,18 +100,70 @@ export function LiveVideoTile({
       stream.getVideoTracks().some((t) => t.readyState === 'live' && t.enabled)
   );
 
+  const smartFit = useMemo(
+    () =>
+      computeSmartMediaFit(
+        videoSize.w,
+        videoSize.h,
+        boxSize.w,
+        boxSize.h,
+        beauty?.zoom ?? CAMERA_ZOOM_DEFAULT
+      ),
+    [beauty?.zoom, boxSize.h, boxSize.w, videoSize.h, videoSize.w]
+  );
+
+  const videoTransform = [
+    mirrored ? 'scaleX(-1)' : '',
+    Math.abs(smartFit.scale - 1) > 0.005 ? `scale(${smartFit.scale})` : '',
+  ]
+    .filter(Boolean)
+    .join(' ') || undefined;
+
   return (
-    <div className={`relative h-full w-full overflow-hidden bg-[#101018] ${roundedClass}`}>
+    <div
+      ref={containerRef}
+      className={`relative h-full w-full overflow-hidden bg-[#101018] ${roundedClass}`}
+    >
+      {/* Ambient blurred fill when showing wide/middle uncropped sensor framing */}
+      <video
+        ref={ambientVideoRef}
+        autoPlay
+        playsInline
+        muted
+        aria-hidden="true"
+        style={{
+          filter: `${combinedFilter ? `${combinedFilter} ` : ''}blur(26px) brightness(0.62)`,
+          transform: mirrored ? 'scaleX(-1) scale(1.16)' : 'scale(1.16)',
+        }}
+        className={`pointer-events-none absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
+          hasLiveVideoTrack && smartFit.useAmbientBackdrop ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+
       <video
         ref={videoRef}
         autoPlay
         playsInline
         muted={isLocal || mutedAudio}
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget;
+          if (v.videoWidth > 0 && v.videoHeight > 0) {
+            setVideoSize({ w: v.videoWidth, h: v.videoHeight });
+          }
+        }}
+        onResize={(e) => {
+          const v = e.currentTarget;
+          if (v.videoWidth > 0 && v.videoHeight > 0) {
+            setVideoSize({ w: v.videoWidth, h: v.videoHeight });
+          }
+        }}
         style={{
           filter: combinedFilter,
-          transform: mirrored ? 'scaleX(-1)' : undefined,
+          objectFit: smartFit.objectFit,
+          objectPosition: smartFit.objectPosition,
+          transform: videoTransform,
         }}
-        className={`h-full w-full object-cover transition-opacity duration-200 ${
+        className={`relative h-full w-full transition-[opacity,transform] duration-200 ${
           hasLiveVideoTrack ? 'opacity-100' : 'opacity-0'
         }`}
       />

@@ -19,6 +19,7 @@ export interface LiveBeautyState {
   contour: number;  // 0..100 contrast & vignette sculpting
   rosy: number;     // 0..100 soft rosy cheek warmth
   ringLight: LiveRingLightId;
+  zoom?: number;    // 0.75 (wide fit) .. 1 (middle default) .. 1.75 (close)
 }
 
 export interface LiveBeautyLookPreset {
@@ -38,6 +39,7 @@ export const DEFAULT_LIVE_BEAUTY: LiveBeautyState = {
   contour: 0,
   rosy: 0,
   ringLight: 'none',
+  zoom: 1,
 };
 
 export const LIVE_BEAUTY_LOOKS: LiveBeautyLookPreset[] = [

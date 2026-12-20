@@ -18,6 +18,7 @@ export interface UserNote {
   audience: 'everyone' | 'close_friends';
   createdAt: string;
   expiresAt: string;
+  isFollowing?: boolean;
 }
 
 const LOCAL_NOTE_KEY_PREFIX = 'tc_my_note_v1_';
@@ -50,6 +51,15 @@ function writeLocalOwnNote(userId: string, note: UserNote | null) {
   }
 }
 
+export function formatNoteTimeLeft(expiresAt: string): string {
+  const diffMs = new Date(expiresAt).getTime() - Date.now();
+  if (!Number.isFinite(diffMs) || diffMs <= 0) return 'Expired';
+  const hrs = Math.floor(diffMs / 3_600_000);
+  if (hrs >= 1) return `${hrs}h left`;
+  const mins = Math.max(1, Math.floor(diffMs / 60_000));
+  return `${mins}m left`;
+}
+
 export function useUserNotes() {
   const { user, profile } = useAuth();
   const myId = user?.id ?? '';
@@ -73,15 +83,21 @@ export function useUserNotes() {
     }
 
     try {
-      const { data, error } = await supabase
-        .from('user_notes')
-        .select(
-          'user_id, text, song_id, song_title, song_artist, song_artwork, song_preview_url, song_start_sec, audience, created_at, expires_at'
-        )
-        .gt('expires_at', new Date().toISOString())
-        .order('created_at', { ascending: false })
-        .limit(40);
+      // Load follow graph in parallel so followers' notes appear first (and close_friends stays mutual)
+      const [notesRes, followingRes, followersRes] = await Promise.all([
+        supabase
+          .from('user_notes')
+          .select(
+            'user_id, text, song_id, song_title, song_artist, song_artwork, song_preview_url, song_start_sec, audience, created_at, expires_at'
+          )
+          .gt('expires_at', new Date().toISOString())
+          .order('created_at', { ascending: false })
+          .limit(60),
+        supabase.from('follows').select('following_id').eq('follower_id', myId),
+        supabase.from('follows').select('follower_id').eq('following_id', myId),
+      ]);
 
+      const { data, error } = notesRes;
       if (error) {
         const msg = String(error.message || '').toLowerCase();
         if (
@@ -99,7 +115,23 @@ export function useUserNotes() {
       }
 
       setDbOffline(false);
-      const rows = (data ?? []) as Array<Record<string, unknown>>;
+
+      const followingSet = new Set(
+        ((followingRes.data ?? []) as Array<{ following_id: string }>).map((r) => String(r.following_id))
+      );
+      const followerSet = new Set(
+        ((followersRes.data ?? []) as Array<{ follower_id: string }>).map((r) => String(r.follower_id))
+      );
+
+      const rows = ((data ?? []) as Array<Record<string, unknown>>).filter((r) => {
+        const uid = String(r.user_id);
+        if (uid === myId) return true;
+        if (r.audience === 'close_friends') {
+          return followingSet.has(uid) && followerSet.has(uid);
+        }
+        return true;
+      });
+
       const userIds = Array.from(new Set(rows.map((r) => String(r.user_id))));
       const profileMap = new Map<
         string,
@@ -142,7 +174,24 @@ export function useUserNotes() {
           audience: r.audience === 'close_friends' ? 'close_friends' : 'everyone',
           createdAt: String(r.created_at),
           expiresAt: String(r.expires_at),
+          isFollowing: followingSet.has(uid),
         };
+      });
+
+      // Keep local own note visible if DB doesn't have it yet
+      if (!mapped.some((n) => n.userId === myId)) {
+        const localOwn = readLocalOwnNote(myId);
+        if (localOwn) mapped.unshift(localOwn);
+      }
+
+      // Sort: people you follow first, then music notes, then newest
+      mapped.sort((a, b) => {
+        if (a.userId === myId) return -1;
+        if (b.userId === myId) return 1;
+        if (Boolean(a.isFollowing) !== Boolean(b.isFollowing)) {
+          return a.isFollowing ? -1 : 1;
+        }
+        return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
       });
 
       setNotes(mapped);
@@ -160,7 +209,21 @@ export function useUserNotes() {
 
     const channel = supabase
       .channel(NOTES_REALTIME_CHANNEL)
-      .on('broadcast', { event: 'note-updated' }, () => {
+      .on('broadcast', { event: 'note-updated' }, ({ payload }) => {
+        const incoming = (payload as { note?: UserNote | null; deletedUserId?: string } | null);
+        if (incoming?.deletedUserId) {
+          setNotes((prev) => prev.filter((n) => n.userId !== incoming.deletedUserId));
+          return;
+        }
+        if (incoming?.note && incoming.note.userId) {
+          const incomingNote = incoming.note;
+          if (incomingNote.audience === 'everyone' || incomingNote.userId === myId) {
+            setNotes((prev) => {
+              const without = prev.filter((n) => n.userId !== incomingNote.userId);
+              return [incomingNote, ...without];
+            });
+          }
+        }
         void fetchNotes();
       })
       .subscribe();
@@ -169,6 +232,17 @@ export function useUserNotes() {
       void supabase.removeChannel(channel);
     };
   }, [fetchNotes, myId]);
+
+  const broadcastNoteEvent = useCallback((payload: Record<string, unknown>) => {
+    if (!isSupabaseConfigured) return;
+    const ch = supabase.channel(NOTES_REALTIME_CHANNEL);
+    ch.subscribe((st) => {
+      if (st === 'SUBSCRIBED') {
+        void ch.send({ type: 'broadcast', event: 'note-updated', payload });
+        window.setTimeout(() => void supabase.removeChannel(ch), 600);
+      }
+    });
+  }, []);
 
   const saveMyNote = useCallback(
     async (input: {
@@ -202,7 +276,6 @@ export function useUserNotes() {
         expiresAt: expires.toISOString(),
       };
 
-      // Optimistically update UI immediately
       writeLocalOwnNote(myId, localNote);
       setNotes((prev) => [localNote, ...prev.filter((n) => n.userId !== myId)]);
 
@@ -225,18 +298,20 @@ export function useUserNotes() {
         );
         if (error) {
           setDbOffline(true);
-        } else {
-          const ch = supabase.channel(NOTES_REALTIME_CHANNEL);
-          ch.subscribe((st) => {
-            if (st === 'SUBSCRIBED') {
-              void ch.send({ type: 'broadcast', event: 'note-updated', payload: { userId: myId } });
-              window.setTimeout(() => void supabase.removeChannel(ch), 600);
-            }
-          });
         }
       }
+
+      broadcastNoteEvent({ userId: myId, note: localNote });
     },
-    [dbOffline, myId, profile?.avatar_url, profile?.display_name, profile?.is_verified, profile?.username]
+    [
+      broadcastNoteEvent,
+      dbOffline,
+      myId,
+      profile?.avatar_url,
+      profile?.display_name,
+      profile?.is_verified,
+      profile?.username,
+    ]
   );
 
   const deleteMyNote = useCallback(async () => {
@@ -245,20 +320,15 @@ export function useUserNotes() {
     setNotes((prev) => prev.filter((n) => n.userId !== myId));
     if (isSupabaseConfigured && !dbOffline) {
       await supabase.from('user_notes').delete().eq('user_id', myId);
-      const ch = supabase.channel(NOTES_REALTIME_CHANNEL);
-      ch.subscribe((st) => {
-        if (st === 'SUBSCRIBED') {
-          void ch.send({ type: 'broadcast', event: 'note-updated', payload: { userId: myId } });
-          window.setTimeout(() => void supabase.removeChannel(ch), 600);
-        }
-      });
     }
-  }, [dbOffline, myId]);
+    broadcastNoteEvent({ deletedUserId: myId });
+  }, [broadcastNoteEvent, dbOffline, myId]);
 
   const myNote = notes.find((n) => n.userId === myId) ?? null;
   const friendNotes = notes.filter((n) => n.userId !== myId);
 
   return {
+    notes,
     myNote,
     friendNotes,
     loading,
