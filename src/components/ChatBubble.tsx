@@ -5,12 +5,14 @@ import {
   Loader2,
   Phone,
   PhoneMissed,
+  Radio,
   Reply,
   RotateCcw,
   Video,
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { formatMessageTime } from '../lib/timeUtils';
 import type { ChatMemberProfile, ChatMessage, MessageReaction } from '../lib/types';
 import { Avatar } from './Avatar';
@@ -65,6 +67,7 @@ export function ChatBubble({
   bubbleMineClass,
   bubbleOtherClass,
 }: ChatBubbleProps) {
+  const navigate = useNavigate();
   const pressTimerRef = useRef<number | null>(null);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
   const lastTapRef = useRef<number>(0);
@@ -191,6 +194,23 @@ export function ChatBubble({
     return null;
   }, [imageUrl, message.audio_url, message.body, message.post_id, message.story_id, replyTarget]);
 
+  const liveInviteMeta = useMemo(() => {
+    if (!message.body || imageUrl || message.audio_url || message.post_id || message.story_id) {
+      return null;
+    }
+    const match = message.body.match(/\/live\/([A-Za-z0-9_-]+)/);
+    if (!match?.[1]) return null;
+    const roomId = match[1];
+    const cleanNote = message.body
+      .replace(/https?:\/\/[^\s]*\/live\/[A-Za-z0-9_-]+[^\s]*/g, '')
+      .replace(/^🔴\s*/, '')
+      .trim();
+    return {
+      roomId,
+      note: cleanNote || 'Tap to join the live stream!',
+    };
+  }, [imageUrl, message.audio_url, message.body, message.post_id, message.story_id]);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6, scale: 0.98 }}
@@ -311,7 +331,35 @@ export function ChatBubble({
             )}
 
             {/* Call Log Card OR Text Body */}
-            {callLogMeta ? (
+            {liveInviteMeta ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigate(`/live/${encodeURIComponent(liveInviteMeta.roomId)}`);
+                }}
+                className={`flex min-w-[210px] items-center gap-2.5 rounded-xl p-2 text-left transition-transform active:scale-[0.98] cursor-pointer ${
+                  isMine
+                    ? 'bg-white/18 text-white'
+                    : 'bg-rose-500/10 border border-rose-500/25 text-[#111118] dark:text-white'
+                }`}
+              >
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-tr from-rose-500 to-pink-600 text-white shadow-sm">
+                  <Radio size={18} className="animate-pulse" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className={`text-[11px] font-black uppercase tracking-wider ${isMine ? 'text-white' : 'text-rose-500'}`}>
+                    LIVE Broadcast
+                  </p>
+                  <p className={`truncate text-xs font-semibold ${isMine ? 'text-white/95' : 'text-[#111118] dark:text-white'}`}>
+                    {liveInviteMeta.note}
+                  </p>
+                  <p className={`text-[10.5px] font-bold ${isMine ? 'text-white/80' : 'text-rose-500 dark:text-rose-400'}`}>
+                    Tap to join live →
+                  </p>
+                </div>
+              </button>
+            ) : callLogMeta ? (
               <div className="flex items-center gap-2.5 pr-1">
                 <div
                   className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${

@@ -4,6 +4,7 @@ import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApprovalCelebration } from './components/ApprovalCelebration';
 import { InstagramCallOverlay } from './components/chat/InstagramCallOverlay';
+import { LiveAlertWatcher } from './components/live/LiveAlertWatcher';
 import { CreatePost } from './components/CreatePost';
 import { DailyRewardHost } from './components/DailyRewardModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -264,6 +265,7 @@ function AppRoutes() {
       <InstallPrompt />
       {user && <BadgeSync />}
       {user && <InstagramCallOverlay />}
+      {user && <LiveAlertWatcher />}
       {user && <NotificationGateModal />}
       {user && <DailyRewardHost />}
       {user && <WelcomeTour />}

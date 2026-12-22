@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { LiveBattleBar } from '../components/live/LiveBattleBar';
 import { LiveBeautySheet } from '../components/live/LiveBeautySheet';
@@ -50,6 +50,7 @@ import {
   type ActiveGiftTakeover,
 } from '../components/live/LiveGiftOverlay';
 import { LiveLayoutSheet } from '../components/live/LiveLayoutSheet';
+import { LiveShareSheet } from '../components/live/LiveShareSheet';
 import {
   LiveAskQuestionSheet,
   LiveBattleLaunchSheet,
@@ -66,9 +67,11 @@ import {
 } from '../components/live/LiveVideoStage';
 import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../hooks/useAuth';
+import { notifyInboxRefresh } from '../hooks/useConversations';
 import { followUserRpc } from '../hooks/useFollow';
 import { useToast } from '../hooks/useToast';
 import { notifyWalletRefresh, useWallet } from '../hooks/useWallet';
+import { buildAppShareUrl } from '../lib/cache';
 import {
   acquireStreamWithFallback,
   getRealtimeVideoConstraints,
@@ -82,7 +85,6 @@ import {
 import {
   formatLiveDuration,
   getLiveRoomChannelName,
-  LIVE_LOBBY_CHANNEL,
   LIVE_REACTION_EMOJIS,
   LIVE_STAGE_LAYOUTS,
   MAX_LIVE_GUESTS,
@@ -109,6 +111,7 @@ import {
   getLiveGiftById,
   type LiveGiftDefinition,
 } from '../lib/liveGifts';
+import { acquireLiveLobbyBus, type LiveLobbyBusHandle } from '../lib/liveLobbyBus';
 import {
   startLiveCompositeRecording,
   type LiveCompositeRecorderHandle,
@@ -144,6 +147,8 @@ interface ComboState {
 
 export function LiveStream() {
   const { roomId: paramRoomId } = useParams<{ roomId?: string }>();
+  const [searchParams] = useSearchParams();
+  const inviteConvoId = searchParams.get('inviteConvo')?.trim() || '';
   const navigate = useNavigate();
   const { user, profile } = useAuth();
   const { showToast } = useToast();
@@ -243,6 +248,7 @@ export function LiveStream() {
   const [toolsSheetOpen, setToolsSheetOpen] = useState(false);
   const [askQuestionOpen, setAskQuestionOpen] = useState(false);
   const [confirmEndOpen, setConfirmEndOpen] = useState(false);
+  const [shareSheetOpen, setShareSheetOpen] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
 
   // Primary guest alias for PK Battle compatibility
@@ -293,12 +299,14 @@ export function LiveStream() {
 
   const rtcConfigRef = useRef<RTCConfiguration>(TOURNAMENT_RTC_CONFIG);
   const roomChannelRef = useRef<RealtimeChannel | null>(null);
-  const lobbyChannelRef = useRef<RealtimeChannel | null>(null);
+  const lobbyChannelRef = useRef<LiveLobbyBusHandle | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const peerStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
   const viewerReadyRetryRef = useRef<number | null>(null);
   const hostLeaveTimerRef = useRef<number | null>(null);
+  const liveAnnouncedRef = useRef(false);
+  const autoInvitedConvoRef = useRef(false);
 
   stageRef.current = stage;
   roleRef.current = role;
@@ -1032,7 +1040,7 @@ export function LiveStream() {
 
   // Publish / update host presence inside global Lobby so StoriesRow updates instantly
   const updateLobbyPresence = useCallback(
-    async (lobbyCh: RealtimeChannel, override?: Partial<LiveBroadcastMeta>) => {
+    async (lobbyBus: LiveLobbyBusHandle, override?: Partial<LiveBroadcastMeta>) => {
       const m = metaRef.current;
       if (!m || roleRef.current !== 'host') return;
       const firstGuest = activeGuestsRef.current[0] ?? null;
@@ -1060,17 +1068,44 @@ export function LiveStream() {
       };
       metaRef.current = next;
       setMeta(next);
-      await lobbyCh.track({
-        kind: 'live_host',
-        ...next,
-      });
+      await lobbyBus.trackHost(next);
     },
     []
   );
 
-  // Sync filter, beauty look, guests & stage layout changes to viewers + lobby while Host is live
+  // Sync filter, beauty look, guests & stage layout changes to viewers, room presence + lobby while Host is live
   useEffect(() => {
     if (stage !== 'live' || role !== 'host') return;
+    const baseMeta = metaRef.current;
+    const firstGuest = activeGuests[0] ?? null;
+    const nextMeta: LiveBroadcastMeta | null = baseMeta
+      ? {
+          ...baseMeta,
+          viewerCount: viewersRef.current.length,
+          likesCount,
+          filterId,
+          stageLayout,
+          beauty,
+          coHostId: firstGuest?.userId ?? null,
+          coHostDisplayName: firstGuest?.displayName ?? null,
+          coHostUsername: firstGuest?.username ?? null,
+          coHostAvatarUrl: firstGuest?.avatarUrl ?? null,
+          guests: activeGuests,
+          totalGiftScore: totalGiftScoreRef.current,
+          totalGems: totalGemsRef.current,
+          goal: goalRef.current,
+          pkBattle: pkBattleRef.current,
+          activePoll: activePollRef.current,
+          pinnedQuestion,
+          announcement,
+          hypeCountdown,
+        }
+      : null;
+
+    if (nextMeta) {
+      metaRef.current = nextMeta;
+    }
+
     if (roomChannelRef.current) {
       void roomChannelRef.current.send({
         type: 'broadcast',
@@ -1087,6 +1122,18 @@ export function LiveStream() {
           hypeCountdown,
         },
       });
+      if (nextMeta) {
+        void roomChannelRef.current.track({
+          userId: myId,
+          username: myUsername,
+          displayName: myDisplayName,
+          avatarUrl: myAvatarUrl,
+          isVerified: myVerified,
+          role: 'host',
+          joinedAtMs: nextMeta.startedAtMs,
+          roomMeta: nextMeta,
+        });
+      }
     }
     if (lobbyChannelRef.current) {
       void updateLobbyPresence(lobbyChannelRef.current, {
@@ -1107,6 +1154,11 @@ export function LiveStream() {
     filterId,
     hypeCountdown,
     likesCount,
+    myAvatarUrl,
+    myDisplayName,
+    myId,
+    myUsername,
+    myVerified,
     pinnedQuestion,
     role,
     stage,
@@ -1424,16 +1476,50 @@ export function LiveStream() {
           );
           showToast(`${req.displayName} wants to join your live!`, 'info');
         })
+        .on('broadcast', { event: 'cohost-declined' }, ({ payload }) => {
+          if (String(payload?.userId || '') !== myId) return;
+          setRequestedCoHost(false);
+          showToast('The host declined your join request right now.', 'info');
+        })
+        .on('broadcast', { event: 'cohost-failed' }, ({ payload }) => {
+          const failedId = String(payload?.userId || '');
+          const failedName = String(payload?.displayName || 'Guest');
+          if (!failedId) return;
+          setActiveGuests((prev) => prev.filter((g) => g.userId !== failedId));
+          setGuestRemoteStreams((prev) => {
+            if (!(failedId in prev)) return prev;
+            const next = { ...prev };
+            delete next[failedId];
+            return next;
+          });
+          if (roleRef.current === 'host') {
+            showToast(`${failedName} could not turn on camera/mic to join.`, 'error');
+          }
+        })
         .on('broadcast', { event: 'cohost-accepted' }, async ({ payload }) => {
           if (String(payload?.userId || '') !== myId) return;
           setRequestedCoHost(false);
           const stream = await acquireCameraMic('user');
           if (!stream) {
-            showToast('Could not access camera to join as guest.', 'error');
+            showToast('Could not access camera/mic to join as guest.', 'error');
+            void channel.send({
+              type: 'broadcast',
+              event: 'cohost-failed',
+              payload: { userId: myId, displayName: myDisplayName },
+            });
             return;
           }
           setRole('cohost');
           roleRef.current = 'cohost';
+          void channel.track({
+            userId: myId,
+            username: myUsername,
+            displayName: myDisplayName,
+            avatarUrl: myAvatarUrl,
+            isVerified: myVerified,
+            role: 'cohost',
+            joinedAtMs: Date.now(),
+          });
           setActiveGuests((prev) => {
             if (prev.some((g) => g.userId === myId)) return prev;
             return [
@@ -1474,6 +1560,15 @@ export function LiveStream() {
             setRole('viewer');
             roleRef.current = 'viewer';
             setActiveGuests((prev) => prev.filter((g) => g.userId !== myId));
+            void channel.track({
+              userId: myId,
+              username: myUsername,
+              displayName: myDisplayName,
+              avatarUrl: myAvatarUrl,
+              isVerified: myVerified,
+              role: 'viewer',
+              joinedAtMs: Date.now(),
+            });
             showToast('You returned to watching live.', 'info');
             void channel.send({
               type: 'broadcast',
@@ -1563,34 +1658,40 @@ export function LiveStream() {
             roomMeta: hostMetaOverride,
           });
 
-          // Announce in global Live Lobby so StoriesRow updates instantly (with retry if channel drops)
-          const connectLobby = () => {
-            if (stageRef.current !== 'live' || roleRef.current !== 'host') return;
-            if (lobbyChannelRef.current) {
-              void supabase.removeChannel(lobbyChannelRef.current);
-              lobbyChannelRef.current = null;
+          // Announce in global Live Lobby via shared bus so StoriesRow & LiveAlertWatcher update instantly
+          if (lobbyChannelRef.current) {
+            lobbyChannelRef.current.release();
+            lobbyChannelRef.current = null;
+          }
+          const lobbyBus = acquireLiveLobbyBus();
+          if (lobbyBus) {
+            lobbyChannelRef.current = lobbyBus;
+            const payloadMeta = metaRef.current || hostMetaOverride;
+            void lobbyBus.trackHost(payloadMeta);
+            if (!liveAnnouncedRef.current) {
+              liveAnnouncedRef.current = true;
+              void lobbyBus.announceLiveStarted(payloadMeta);
             }
-            const lobbyCh = supabase.channel(LIVE_LOBBY_CHANNEL, {
-              config: { presence: { key: `host-${myId}` } },
-            });
-            lobbyChannelRef.current = lobbyCh;
-            lobbyCh.subscribe(async (st) => {
-              if (lobbyChannelRef.current !== lobbyCh) return;
-              if (st === 'SUBSCRIBED') {
-                await lobbyCh.track({
-                  kind: 'live_host',
-                  ...(metaRef.current || hostMetaOverride),
-                });
-              } else if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT' || st === 'CLOSED') {
-                window.setTimeout(() => {
-                  if (lobbyChannelRef.current === lobbyCh && stageRef.current === 'live') {
-                    connectLobby();
-                  }
-                }, 3000);
-              }
-            });
-          };
-          connectLobby();
+          }
+
+          // If launched via "Go Live & invite this chat", auto-post the live invite card into that chat
+          if (inviteConvoId && !autoInvitedConvoRef.current && user) {
+            autoInvitedConvoRef.current = true;
+            const liveUrl = buildAppShareUrl(`/live/${encodeURIComponent(targetRoomId)}`);
+            void supabase
+              .from('messages')
+              .insert({
+                conversation_id: inviteConvoId,
+                sender_id: user.id,
+                body: `🔴 I just went LIVE: ${hostMetaOverride.title}\n${liveUrl}`,
+              })
+              .then(({ error }) => {
+                if (!error) {
+                  notifyInboxRefresh();
+                  showToast('Live invite sent to your chat!', 'success');
+                }
+              });
+          }
         } else {
           await channel.track({
             userId: myId,
@@ -1660,14 +1761,17 @@ export function LiveStream() {
     ]
   );
 
-  // Auto-join when arriving via /live/:roomId (viewer route)
+  const connectToRoomRef = useRef(connectToRoom);
+  connectToRoomRef.current = connectToRoom;
+
+  // Auto-join when arriving via /live/:roomId (viewer route) — only re-run if route or signed-in user changes
   useEffect(() => {
     if (isSetupRoute || !paramRoomId || !myId) return;
     setActiveRoomId(paramRoomId);
     setRole('viewer');
     roleRef.current = 'viewer';
     setStage('live');
-    void connectToRoom(paramRoomId, false);
+    void connectToRoomRef.current(paramRoomId, false);
 
     return () => {
       stopRecording();
@@ -1678,19 +1782,11 @@ export function LiveStream() {
         roomChannelRef.current = null;
       }
       if (lobbyChannelRef.current) {
-        void supabase.removeChannel(lobbyChannelRef.current);
+        lobbyChannelRef.current.release();
         lobbyChannelRef.current = null;
       }
     };
-  }, [
-    closeAllPeerConnections,
-    connectToRoom,
-    isSetupRoute,
-    myId,
-    paramRoomId,
-    stopLocalMedia,
-    stopRecording,
-  ]);
+  }, [closeAllPeerConnections, isSetupRoute, myId, paramRoomId, stopLocalMedia, stopRecording]);
 
   // Host triggers Go Live from setup screen
   const handleStartLive = async () => {
@@ -1758,8 +1854,8 @@ export function LiveStream() {
     closeAllPeerConnections();
     stopLocalMedia();
     if (lobbyChannelRef.current) {
-      await lobbyChannelRef.current.untrack().catch(() => {});
-      await supabase.removeChannel(lobbyChannelRef.current);
+      await lobbyChannelRef.current.untrackHost();
+      lobbyChannelRef.current.release();
       lobbyChannelRef.current = null;
     }
     if (roomChannelRef.current) {
@@ -2231,7 +2327,9 @@ export function LiveStream() {
       stopRecording();
       closeAllPeerConnections();
       if (lobbyChannelRef.current) {
-        void supabase.removeChannel(lobbyChannelRef.current);
+        void lobbyChannelRef.current.untrackHost();
+        lobbyChannelRef.current.release();
+        lobbyChannelRef.current = null;
       }
       if (roomChannelRef.current) {
         void supabase.removeChannel(roomChannelRef.current);
@@ -3291,8 +3389,8 @@ export function LiveStream() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleCopyShareLink()}
-                  aria-label="Share live link"
+                  onClick={() => setShareSheetOpen(true)}
+                  aria-label="Share live stream"
                   className="flex h-10 w-10 items-center justify-center rounded-full bg-black/50 text-white backdrop-blur-md cursor-pointer"
                 >
                   {copiedLink ? <Check size={16} className="text-emerald-400" /> : <Share2 size={16} />}
@@ -3670,14 +3768,27 @@ export function LiveStream() {
                   ))}
                 </div>
               )}
-              <button
-                type="button"
-                onClick={() => void handleCopyShareLink()}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-full border border-white/15 bg-white/8 text-xs font-bold text-white cursor-pointer"
-              >
-                {copiedLink ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
-                <span>{copiedLink ? 'Copied live link' : 'Copy live link'}</span>
-              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyShareLink()}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-full border border-white/15 bg-white/8 text-xs font-bold text-white cursor-pointer"
+                >
+                  {copiedLink ? <Check size={14} className="text-emerald-400" /> : <Copy size={14} />}
+                  <span>{copiedLink ? 'Copied' : 'Copy link'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setViewersSheetOpen(false);
+                    setShareSheetOpen(true);
+                  }}
+                  className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-full bg-brand-gradient text-xs font-bold text-white cursor-pointer"
+                >
+                  <Share2 size={14} />
+                  <span>Invite to live</span>
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -3690,12 +3801,26 @@ export function LiveStream() {
           requests={coHostRequests}
           viewers={viewers}
           onAcceptRequest={(req) => void handleAcceptCoHost(req)}
-          onDeclineRequest={(uid) =>
-            setCoHostRequests((prev) => prev.filter((r) => r.userId !== uid))
-          }
+          onDeclineRequest={(uid) => {
+            setCoHostRequests((prev) => prev.filter((r) => r.userId !== uid));
+            void roomChannelRef.current?.send({
+              type: 'broadcast',
+              event: 'cohost-declined',
+              payload: { userId: uid },
+            });
+          }}
           onInviteViewer={(v) => void handleInviteViewerToBox(v)}
           onRemoveGuest={(uid) => void handleRemoveCoHost(uid)}
           onToggleMuteGuest={handleToggleGuestMute}
+        />
+
+        {/* Share Live to Chats, Friends, WhatsApp & Link */}
+        <LiveShareSheet
+          open={shareSheetOpen}
+          roomId={activeRoomId}
+          hostUsername={role === 'host' ? myUsername : meta?.hostUsername || 'host'}
+          title={role === 'host' ? meta?.title || titleInput || `${myDisplayName} is live` : meta?.title || 'Live broadcast'}
+          onClose={() => setShareSheetOpen(false)}
         />
 
         {/* Host Special Creator Tools Sheet */}

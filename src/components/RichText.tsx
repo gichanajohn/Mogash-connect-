@@ -98,6 +98,37 @@ export function RichText({
         }
 
         if (allowLinks && /^https?:\/\//i.test(part)) {
+          let internalPath: string | null = null;
+          try {
+            const parsed = new URL(part);
+            if (
+              (parsed.origin === window.location.origin ||
+                /^\/live\/[A-Za-z0-9_-]+/.test(parsed.pathname)) &&
+              /^\/(live|post|profile|games|chats|hashtag)\//.test(parsed.pathname)
+            ) {
+              internalPath = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+            }
+          } catch {
+            internalPath = null;
+          }
+          if (internalPath) {
+            return (
+              <button
+                key={idx}
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNavigate?.();
+                  navigate(internalPath);
+                }}
+                className={`font-semibold underline break-all cursor-pointer ${
+                  inverted ? 'text-white' : 'text-sky-500'
+                }`}
+              >
+                {part}
+              </button>
+            );
+          }
           return (
             <a
               key={idx}

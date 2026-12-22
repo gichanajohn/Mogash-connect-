@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowLeft,
   Ban,
+  Copy,
   Dices,
   Flag,
   ImagePlus,
@@ -9,7 +10,9 @@ import {
   MoreVertical,
   Pencil,
   Phone,
+  Radio,
   Send,
+  Share2,
   ShieldCheck,
   Smile,
   Sparkles,
@@ -46,6 +49,7 @@ import { VerifiedBadge } from '../components/VerifiedBadge';
 import { useAuth } from '../hooks/useAuth';
 import { useChatCall, type ChatCallMode } from '../hooks/useChatCall';
 import { notifyInboxRefresh } from '../hooks/useConversations';
+import { useLiveLobby } from '../hooks/useLiveLobby';
 import { useMessages } from '../hooks/useMessages';
 import { usePresence } from '../hooks/usePresence';
 import { seedProfileStyles, useProfileStyle } from '../hooks/useProfileStyles';
@@ -53,8 +57,10 @@ import { isFounderIdentity, useSuperProgress } from '../hooks/useSuperPerks';
 import { getSuperPerkById } from '../lib/superPerks';
 import { useToast } from '../hooks/useToast';
 import { useTyping } from '../hooks/useTyping';
+import { buildAppShareUrl } from '../lib/cache';
 import { DATING_REPORT_REASONS, getIntentLabel } from '../lib/datingConstants';
 import { compressChatImage, isImageFile, readFileAsObjectOrDataUrl } from '../lib/imageUtils';
+import type { LiveBroadcastMeta } from '../lib/liveBroadcast';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { formatDateSeparator, getDayKey } from '../lib/timeUtils';
 import type {
@@ -140,6 +146,7 @@ export function ChatRoom() {
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState<string>(DATING_REPORT_REASONS[0]);
   const [reportBusy, setReportBusy] = useState(false);
+  const [chatShareOpen, setChatShareOpen] = useState(false);
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
@@ -148,9 +155,35 @@ export function ChatRoom() {
   const isNearBottomRef = useRef(true);
   const initialScrolledRef = useRef(false);
 
+  const { activeLives } = useLiveLobby();
   const { typingUsers, notifyTyping } = useTyping(conversationId);
   const { getStatus } = usePresence(otherUser ? [otherUser.user_id] : []);
   const otherPresence = otherUser ? getStatus(otherUser.user_id) : null;
+
+  const memberLive = useMemo(() => {
+    const memberIds = new Set(members.map((m) => m.user_id));
+    return activeLives.find((l) => l.hostId !== user?.id && memberIds.has(l.hostId)) ?? null;
+  }, [activeLives, members, user?.id]);
+
+  const handleShareLiveIntoChat = async (live: LiveBroadcastMeta) => {
+    const url = buildAppShareUrl(`/live/${encodeURIComponent(live.roomId)}`);
+    setChatShareOpen(false);
+    await sendMessage({
+      body: `🔴 Join @${live.hostUsername}'s live: ${live.title}\n${url}`,
+    });
+    showToast(`Shared @${live.hostUsername}'s live in chat!`, 'success');
+  };
+
+  const handleCopyChatLink = async () => {
+    const url = buildAppShareUrl(`/chats/${encodeURIComponent(conversationId)}`);
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('Chat link copied!', 'success');
+    } catch {
+      showToast('Could not copy link right now.', 'error');
+    }
+    setChatShareOpen(false);
+  };
 
   const fetchReadState = useCallback(async () => {
     if (!conversationId || !user || !isSupabaseConfigured) return;
@@ -957,6 +990,26 @@ export function ChatRoom() {
           </div>
         </header>
 
+        {/* Active Member LIVE Banner */}
+        {memberLive && (
+          <button
+            type="button"
+            onClick={() => navigate(`/live/${encodeURIComponent(memberLive.roomId)}`)}
+            className="flex w-full items-center justify-between gap-2.5 border-b border-rose-500/25 bg-gradient-to-r from-rose-500/15 via-pink-500/15 to-purple-500/15 px-3.5 py-2 text-left cursor-pointer hover:brightness-105"
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <Radio size={15} className="shrink-0 animate-pulse text-rose-500" />
+              <p className="truncate text-xs font-bold text-[#111118] dark:text-white">
+                @{memberLive.hostUsername} is <span className="text-rose-500">LIVE</span> ·{' '}
+                <span className="font-medium text-[#525266] dark:text-white/75">{memberLive.title}</span>
+              </p>
+            </div>
+            <span className="shrink-0 rounded-full bg-rose-500 px-3 py-1 text-[11px] font-extrabold text-white">
+              Join
+            </span>
+          </button>
+        )}
+
         {/* Pinned Dating Safety Banner */}
         {datingMatch && (
           <div className="flex items-start gap-2 border-b border-amber-500/20 bg-amber-500/10 px-3.5 py-2 text-[11.5px] font-medium text-amber-800 dark:text-amber-200">
@@ -1221,14 +1274,24 @@ export function ChatRoom() {
                 </button>
 
                 {!editingMsg && (
-                  <button
-                    type="button"
-                    onClick={() => imageInputRef.current?.click()}
-                    aria-label="Attach image"
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#76768C] dark:text-[#9898B0] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-                  >
-                    <ImagePlus size={21} />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => imageInputRef.current?.click()}
+                      aria-label="Attach image"
+                      className="flex h-11 w-10 shrink-0 items-center justify-center rounded-full text-[#76768C] dark:text-[#9898B0] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <ImagePlus size={20} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChatShareOpen(true)}
+                      aria-label="Share live or link in chat"
+                      className="flex h-11 w-10 shrink-0 items-center justify-center rounded-full text-[#76768C] dark:text-[#9898B0] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <Share2 size={19} />
+                    </button>
+                  </>
                 )}
 
                 <textarea
@@ -1629,6 +1692,120 @@ export function ChatRoom() {
               <GradientButton onClick={handleSubmitDatingReport} loading={reportBusy}>
                 Submit report
               </GradientButton>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Share Live / Go Live / Copy Link Drawer Inside Chat */}
+      {chatShareOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Share in chat"
+          onClick={() => setChatShareOpen(false)}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[440px] max-h-[75dvh] overflow-y-auto rounded-t-[28px] border-t border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 pb-safe space-y-4 text-[#111118] dark:text-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-bold">Share in chat</h3>
+                <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
+                  Go live, invite to an active live, or share a link
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setChatShareOpen(false)}
+                aria-label="Close share menu"
+                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setChatShareOpen(false);
+                navigate(`/live/go?inviteConvo=${encodeURIComponent(conversationId)}`);
+              }}
+              className="flex min-h-[52px] w-full items-center gap-3 rounded-2xl bg-gradient-to-r from-rose-500 via-pink-500 to-purple-600 px-4 text-left text-white shadow-md cursor-pointer active:scale-[0.98]"
+            >
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/20">
+                <Radio size={18} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-extrabold leading-tight">Go Live &amp; invite this chat</p>
+                <p className="text-[11px] text-white/85">Automatically drops a Join LIVE card here</p>
+              </div>
+            </button>
+
+            {activeLives.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-[#76768C] dark:text-[#9898B0]">
+                  Active Live Streams
+                </p>
+                <div className="space-y-2">
+                  {activeLives.map((live) => (
+                    <div
+                      key={live.roomId}
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-rose-500/20 bg-rose-500/[0.06] px-3 py-2.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <Radio size={16} className="shrink-0 animate-pulse text-rose-500" />
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold">@{live.hostUsername} is LIVE</p>
+                          <p className="truncate text-[11px] text-[#76768C] dark:text-white/65">
+                            {live.title}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleShareLiveIntoChat(live)}
+                        className="shrink-0 rounded-full bg-rose-500 px-3.5 py-1.5 text-xs font-bold text-white cursor-pointer active:scale-95"
+                      >
+                        Share
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => void handleCopyChatLink()}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-2xl border border-black/10 dark:border-white/12 bg-black/[0.03] dark:bg-white/[0.05] text-xs font-bold cursor-pointer"
+              >
+                <Copy size={15} />
+                <span>Copy chat link</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setChatShareOpen(false);
+                  if (navigator.share) {
+                    void navigator
+                      .share({
+                        title: title || 'Theophilux Connect Chat',
+                        url: buildAppShareUrl(`/chats/${encodeURIComponent(conversationId)}`),
+                      })
+                      .catch(() => {});
+                  } else {
+                    void handleCopyChatLink();
+                  }
+                }}
+                className="flex min-h-[44px] items-center justify-center gap-2 rounded-2xl border border-black/10 dark:border-white/12 bg-black/[0.03] dark:bg-white/[0.05] text-xs font-bold cursor-pointer"
+              >
+                <Share2 size={15} />
+                <span>Share externally</span>
+              </button>
             </div>
           </div>
         </div>

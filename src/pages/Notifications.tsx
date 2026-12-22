@@ -312,6 +312,13 @@ export function Notifications() {
       navigate('/games/super-tournament');
       return;
     }
+    if (item.message) {
+      const liveMatch = item.message.match(/\/live\/([A-Za-z0-9_-]+)/);
+      if (liveMatch?.[1]) {
+        navigate(`/live/${encodeURIComponent(liveMatch[1])}`);
+        return;
+      }
+    }
     if (item.post_id) {
       const commentQuery = item.comment_id ? `?comment=${encodeURIComponent(item.comment_id)}` : '';
       navigate(`/post/${item.post_id}${commentQuery}`);
