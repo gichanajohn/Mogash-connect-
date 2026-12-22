@@ -70,7 +70,8 @@ import { followUserRpc } from '../hooks/useFollow';
 import { useToast } from '../hooks/useToast';
 import { notifyWalletRefresh, useWallet } from '../hooks/useWallet';
 import {
-  getNaturalVideoConstraints,
+  acquireStreamWithFallback,
+  getRealtimeVideoConstraints,
   normalizeCameraHardwareZoom,
 } from '../lib/cameraFraming';
 import {
@@ -294,7 +295,10 @@ export function LiveStream() {
   const roomChannelRef = useRef<RealtimeChannel | null>(null);
   const lobbyChannelRef = useRef<RealtimeChannel | null>(null);
   const pcsRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const peerStreamsRef = useRef<Map<string, MediaStream>>(new Map());
   const pendingIceRef = useRef<Map<string, RTCIceCandidateInit[]>>(new Map());
+  const viewerReadyRetryRef = useRef<number | null>(null);
+  const hostLeaveTimerRef = useRef<number | null>(null);
 
   stageRef.current = stage;
   roleRef.current = role;
@@ -560,24 +564,40 @@ export function LiveStream() {
     const pc = pcsRef.current.get(peerId);
     if (pc) {
       try {
+        pc.onicecandidate = null;
+        pc.ontrack = null;
+        pc.onconnectionstatechange = null;
         pc.close();
       } catch {
         // ignore
       }
       pcsRef.current.delete(peerId);
     }
+    peerStreamsRef.current.delete(peerId);
     pendingIceRef.current.delete(peerId);
   }, []);
 
   const closeAllPeerConnections = useCallback(() => {
+    if (viewerReadyRetryRef.current !== null) {
+      window.clearInterval(viewerReadyRetryRef.current);
+      viewerReadyRetryRef.current = null;
+    }
+    if (hostLeaveTimerRef.current !== null) {
+      window.clearTimeout(hostLeaveTimerRef.current);
+      hostLeaveTimerRef.current = null;
+    }
     for (const [peerId, pc] of pcsRef.current.entries()) {
       try {
+        pc.onicecandidate = null;
+        pc.ontrack = null;
+        pc.onconnectionstatechange = null;
         pc.close();
       } catch {
         // ignore
       }
       pcsRef.current.delete(peerId);
     }
+    peerStreamsRef.current.clear();
     pendingIceRef.current.clear();
   }, []);
 
@@ -589,19 +609,27 @@ export function LiveStream() {
       }
       setMediaError(null);
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: getNaturalVideoConstraints(mode, { idealFps: 24, maxFps: 30 }),
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+        const { stream, fellBackToAudioOnly } = await acquireStreamWithFallback({
+          wantVideo: true,
+          wantAudio: true,
+          facingMode: mode,
+          videoConstraints: getRealtimeVideoConstraints(mode, {
+            idealWidth: 960,
+            idealHeight: 720,
+            idealFps: 24,
+          }),
+          allowAudioOnlyFallback: true,
         });
-        void normalizeCameraHardwareZoom(stream.getVideoTracks()[0]);
+        if (!fellBackToAudioOnly) {
+          void normalizeCameraHardwareZoom(stream.getVideoTracks()[0]);
+          setCamEnabled(true);
+        } else {
+          setCamEnabled(false);
+          setMediaError('Camera unavailable — broadcasting audio only.');
+        }
         setLocalStream(stream);
         localStreamRef.current = stream;
         setMicEnabled(true);
-        setCamEnabled(true);
         return stream;
       } catch {
         setMediaError('Allow camera and microphone access to go live.');
@@ -642,9 +670,15 @@ export function LiveStream() {
     setFacingMode(nextMode);
     if (!navigator.mediaDevices?.getUserMedia) return;
     try {
-      const nextStream = await navigator.mediaDevices.getUserMedia({
-        video: getNaturalVideoConstraints(nextMode, { idealFps: 24, maxFps: 30 }),
-        audio: false,
+      const { stream: nextStream } = await acquireStreamWithFallback({
+        wantVideo: true,
+        wantAudio: false,
+        facingMode: nextMode,
+        videoConstraints: getRealtimeVideoConstraints(nextMode, {
+          idealWidth: 960,
+          idealHeight: 720,
+          idealFps: 24,
+        }),
       });
       const newVideoTrack = nextStream.getVideoTracks()[0];
       if (!newVideoTrack) return;
@@ -851,6 +885,9 @@ export function LiveStream() {
       const existing = pcsRef.current.get(peerId);
       if (existing) {
         try {
+          existing.onicecandidate = null;
+          existing.ontrack = null;
+          existing.onconnectionstatechange = null;
           existing.close();
         } catch {
           // ignore
@@ -882,21 +919,55 @@ export function LiveStream() {
       };
 
       pc.ontrack = (ev) => {
-        const remoteStream = ev.streams[0] || new MediaStream([ev.track]);
-        const currentMeta = metaRef.current;
-        if (currentMeta && peerId === currentMeta.hostId) {
-          setHostRemoteStream(remoteStream);
-        } else {
-          setGuestRemoteStreams((prev) => ({
-            ...prev,
-            [peerId]: remoteStream,
-          }));
+        const merged = peerStreamsRef.current.get(peerId) ?? new MediaStream();
+        if (ev.streams[0]) {
+          for (const t of ev.streams[0].getTracks()) {
+            if (!merged.getTracks().some((x) => x.id === t.id)) {
+              merged.addTrack(t);
+            }
+          }
         }
+        if (ev.track && !merged.getTracks().some((x) => x.id === ev.track.id)) {
+          merged.addTrack(ev.track);
+        }
+        peerStreamsRef.current.set(peerId, merged);
+
+        const pushFreshStream = () => {
+          const current = peerStreamsRef.current.get(peerId);
+          if (!current) return;
+          const liveTracks = current.getTracks().filter((t) => t.readyState !== 'ended');
+          const freshStream = new MediaStream(liveTracks);
+          const currentMeta = metaRef.current;
+          if (currentMeta && peerId === currentMeta.hostId) {
+            setHostRemoteStream(freshStream);
+          } else {
+            setGuestRemoteStreams((prev) => ({
+              ...prev,
+              [peerId]: freshStream,
+            }));
+          }
+        };
+
+        if (ev.track) {
+          ev.track.onunmute = pushFreshStream;
+          ev.track.onended = pushFreshStream;
+        }
+        pushFreshStream();
       };
 
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-          if (pc.connectionState === 'failed') {
+        if (pc.connectionState === 'failed') {
+          if (sendRole === 'sender' && localStreamRef.current && roomChannelRef.current === channel) {
+            window.setTimeout(() => {
+              if (
+                pcsRef.current.get(peerId) === pc &&
+                stageRef.current === 'live' &&
+                roomChannelRef.current === channel
+              ) {
+                void sendOfferToPeerRef.current(peerId, channel, true);
+              }
+            }, 1200);
+          } else {
             setGuestRemoteStreams((prev) => {
               if (!(peerId in prev)) return prev;
               const next = { ...prev };
@@ -913,14 +984,28 @@ export function LiveStream() {
   );
 
   const sendOfferToPeer = useCallback(
-    async (peerId: string, channel: RealtimeChannel) => {
+    async (peerId: string, channel: RealtimeChannel, force = false) => {
       if (!localStreamRef.current || !peerId || peerId === myId) return;
+      const existing = pcsRef.current.get(peerId);
+      if (
+        !force &&
+        existing &&
+        (existing.connectionState === 'connected' || existing.connectionState === 'connecting')
+      ) {
+        return;
+      }
+
+      const rtcConfig = await fetchTournamentRtcConfig(force);
+      rtcConfigRef.current = rtcConfig;
+      if (!localStreamRef.current || roomChannelRef.current !== channel) return;
+
       const pc = ensurePeerConnection(peerId, 'sender', channel);
       const isRemoteBroadcaster =
         peerId === metaRef.current?.hostId ||
         activeGuestsRef.current.some((g) => g.userId === peerId);
       try {
         const offer = await pc.createOffer({
+          iceRestart: force,
           offerToReceiveAudio: roleRef.current === 'host' || isRemoteBroadcaster,
           offerToReceiveVideo: roleRef.current === 'host' || isRemoteBroadcaster,
         });
@@ -932,7 +1017,7 @@ export function LiveStream() {
             from: myId,
             to: peerId,
             fromRole: roleRef.current,
-            sdp: offer,
+            sdp: pc.localDescription ?? offer,
           },
         });
       } catch {
@@ -941,6 +1026,9 @@ export function LiveStream() {
     },
     [ensurePeerConnection, myId]
   );
+
+  const sendOfferToPeerRef = useRef(sendOfferToPeer);
+  sendOfferToPeerRef.current = sendOfferToPeer;
 
   // Publish / update host presence inside global Lobby so StoriesRow updates instantly
   const updateLobbyPresence = useCallback(
@@ -1074,6 +1162,10 @@ export function LiveStream() {
         setPeakViewers((prev) => Math.max(prev, nextViewers.length));
 
         if (!joiningAsHost && foundHost) {
+          if (hostLeaveTimerRef.current !== null) {
+            window.clearTimeout(hostLeaveTimerRef.current);
+            hostLeaveTimerRef.current = null;
+          }
           metaRef.current = foundHost;
           setMeta(foundHost);
           setFilterId(foundHost.filterId || 'normal');
@@ -1171,8 +1263,20 @@ export function LiveStream() {
                 return next;
               });
               if (!joiningAsHost && metaRef.current?.hostId === uid) {
-                setEndReason('The host left the broadcast.');
-                setStage('ended');
+                if (hostLeaveTimerRef.current !== null) {
+                  window.clearTimeout(hostLeaveTimerRef.current);
+                }
+                // Brief grace window prevents kicking viewers during a momentary host Wi-Fi blip
+                hostLeaveTimerRef.current = window.setTimeout(() => {
+                  const state = channel.presenceState() as Record<string, Array<Record<string, unknown>>>;
+                  const hostStillPresent = Object.values(state).some((entries) =>
+                    entries.some((e) => String(e?.userId || '') === uid && e?.role === 'host')
+                  );
+                  if (!hostStillPresent && stageRef.current === 'live') {
+                    setEndReason('The host left the broadcast.');
+                    setStage('ended');
+                  }
+                }, 4500);
               }
             }
           }
@@ -1181,7 +1285,7 @@ export function LiveStream() {
           const viewerId = String(payload?.userId || '');
           if (!viewerId || viewerId === myId) return;
           if (roleRef.current === 'host' || roleRef.current === 'cohost') {
-            void sendOfferToPeer(viewerId, channel);
+            void sendOfferToPeer(viewerId, channel, Boolean(payload?.force));
           }
         })
         .on('broadcast', { event: 'rtc-offer' }, async ({ payload }) => {
@@ -1459,19 +1563,34 @@ export function LiveStream() {
             roomMeta: hostMetaOverride,
           });
 
-          // Announce in global Live Lobby so StoriesRow updates instantly
-          const lobbyCh = supabase.channel(LIVE_LOBBY_CHANNEL, {
-            config: { presence: { key: `host-${myId}` } },
-          });
-          lobbyChannelRef.current = lobbyCh;
-          lobbyCh.subscribe(async (st) => {
-            if (st === 'SUBSCRIBED') {
-              await lobbyCh.track({
-                kind: 'live_host',
-                ...hostMetaOverride,
-              });
+          // Announce in global Live Lobby so StoriesRow updates instantly (with retry if channel drops)
+          const connectLobby = () => {
+            if (stageRef.current !== 'live' || roleRef.current !== 'host') return;
+            if (lobbyChannelRef.current) {
+              void supabase.removeChannel(lobbyChannelRef.current);
+              lobbyChannelRef.current = null;
             }
-          });
+            const lobbyCh = supabase.channel(LIVE_LOBBY_CHANNEL, {
+              config: { presence: { key: `host-${myId}` } },
+            });
+            lobbyChannelRef.current = lobbyCh;
+            lobbyCh.subscribe(async (st) => {
+              if (lobbyChannelRef.current !== lobbyCh) return;
+              if (st === 'SUBSCRIBED') {
+                await lobbyCh.track({
+                  kind: 'live_host',
+                  ...(metaRef.current || hostMetaOverride),
+                });
+              } else if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT' || st === 'CLOSED') {
+                window.setTimeout(() => {
+                  if (lobbyChannelRef.current === lobbyCh && stageRef.current === 'live') {
+                    connectLobby();
+                  }
+                }, 3000);
+              }
+            });
+          };
+          connectLobby();
         } else {
           await channel.track({
             userId: myId,
@@ -1487,6 +1606,35 @@ export function LiveStream() {
             event: 'viewer-ready',
             payload: { userId: myId },
           });
+
+          // Retry viewer-ready periodically until host video stream is actually connected
+          if (viewerReadyRetryRef.current !== null) {
+            window.clearInterval(viewerReadyRetryRef.current);
+          }
+          viewerReadyRetryRef.current = window.setInterval(() => {
+            if (stageRef.current !== 'live' || roomChannelRef.current !== channel) {
+              if (viewerReadyRetryRef.current !== null) {
+                window.clearInterval(viewerReadyRetryRef.current);
+                viewerReadyRetryRef.current = null;
+              }
+              return;
+            }
+            const hostId = metaRef.current?.hostId;
+            const hostPc = hostId ? pcsRef.current.get(hostId) : undefined;
+            const hasConnectedHostStream =
+              Boolean(hostRemoteStreamRef.current?.getTracks().some((t) => t.readyState === 'live')) &&
+              (!hostPc || hostPc.connectionState === 'connected' || hostPc.connectionState === 'connecting');
+            if (!hasConnectedHostStream) {
+              void channel.send({
+                type: 'broadcast',
+                event: 'viewer-ready',
+                payload: {
+                  userId: myId,
+                  force: Boolean(hostPc && hostPc.connectionState === 'failed'),
+                },
+              });
+            }
+          }, 4000);
         }
       });
     },
@@ -1731,6 +1879,7 @@ export function LiveStream() {
       return;
     }
     const nextGuests = [...activeGuestsRef.current, guest];
+    activeGuestsRef.current = nextGuests;
     setActiveGuests(nextGuests);
     // Automatically expand stage to Guest Box 8 when 2+ guests are on screen unless already multi-box
     if (

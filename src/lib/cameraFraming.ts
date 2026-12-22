@@ -34,6 +34,107 @@ export function getNaturalVideoConstraints(
 }
 
 /**
+ * Balanced WebRTC-safe camera constraints for live calls & streaming.
+ * Uses widely supported HD/VGA ideals with no rigid max caps so laptop webcams,
+ * Android WebViews, and mobile front cameras never throw OverconstrainedError or
+ * saturate cellular upload bandwidth sending 1440p/4K peer-to-peer.
+ */
+export function getRealtimeVideoConstraints(
+  facingMode: 'user' | 'environment',
+  options?: { idealWidth?: number; idealHeight?: number; idealFps?: number }
+): MediaTrackConstraints {
+  return {
+    facingMode: { ideal: facingMode },
+    width: { ideal: options?.idealWidth ?? 960 },
+    height: { ideal: options?.idealHeight ?? 720 },
+    frameRate: { ideal: options?.idealFps ?? 24 },
+  };
+}
+
+const DEFAULT_AUDIO_CONSTRAINTS: MediaTrackConstraints = {
+  echoCancellation: true,
+  noiseSuppression: true,
+  autoGainControl: true,
+};
+
+/**
+ * Acquire camera/microphone with graceful constraint fallback:
+ * 1) Preferred realtime constraints
+ * 2) Relaxed facingMode-only video constraint
+ * 3) Generic `{ video: true }`
+ * 4) Optional audio-only fallback (when `allowAudioOnlyFallback` is true)
+ */
+export async function acquireStreamWithFallback(options: {
+  wantVideo: boolean;
+  wantAudio: boolean;
+  facingMode: 'user' | 'environment';
+  videoConstraints?: MediaTrackConstraints;
+  allowAudioOnlyFallback?: boolean;
+}): Promise<{ stream: MediaStream; fellBackToAudioOnly: boolean }> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    throw new Error('media_devices_unavailable');
+  }
+
+  const audioConstraint: boolean | MediaTrackConstraints = options.wantAudio
+    ? DEFAULT_AUDIO_CONSTRAINTS
+    : false;
+
+  if (!options.wantVideo) {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: audioConstraint,
+      video: false,
+    });
+    return { stream, fellBackToAudioOnly: false };
+  }
+
+  const videoAttempts: MediaTrackConstraints[] = [
+    options.videoConstraints ?? getRealtimeVideoConstraints(options.facingMode),
+    { facingMode: { ideal: options.facingMode }, width: { ideal: 640 }, height: { ideal: 480 } },
+    { facingMode: { ideal: options.facingMode } },
+  ];
+
+  let lastError: unknown = null;
+  for (const video of videoAttempts) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraint, video });
+      return { stream, fellBackToAudioOnly: false };
+    } catch (err) {
+      lastError = err;
+      const errName = (err as { name?: string } | null)?.name || '';
+      // If user explicitly denied permission, don't loop endlessly on camera prompts
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        break;
+      }
+    }
+  }
+
+  // Final generic video attempt (no facingMode hint for desktops/external USB cams)
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: audioConstraint,
+      video: true,
+    });
+    return { stream, fellBackToAudioOnly: false };
+  } catch (err) {
+    lastError = err;
+  }
+
+  if (options.wantAudio && options.allowAudioOnlyFallback) {
+    try {
+      const audioOnly = await navigator.mediaDevices.getUserMedia({
+        audio: audioConstraint,
+        video: false,
+      });
+      return { stream: audioOnly, fellBackToAudioOnly: true };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError ?? new Error('get_user_media_failed');
+}
+
+/**
  * Reset hardware camera zoom to neutral middle (1.0x when supported) so mobile
  * front cameras never open pre-zoomed on the user's face.
  */

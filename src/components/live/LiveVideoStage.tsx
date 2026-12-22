@@ -96,7 +96,26 @@ export function LiveVideoTile({
     const el = videoRef.current;
     if (el) {
       if (el.srcObject !== stream) el.srcObject = stream;
-      if (stream) Promise.resolve(el.play()).catch(() => {});
+      if (stream) {
+        el.play().catch(() => {
+          // If browser autoplay policy blocks unmuted audio on direct room load,
+          // start muted immediately so live video is always visible, then unmute on tap
+          if (!el.muted) {
+            el.muted = true;
+            void el.play().catch(() => {});
+            const unlockAudio = () => {
+              if (!isLocal && !mutedAudio && videoRef.current) {
+                videoRef.current.muted = false;
+                void videoRef.current.play().catch(() => {});
+              }
+              window.removeEventListener('pointerdown', unlockAudio);
+              window.removeEventListener('keydown', unlockAudio);
+            };
+            window.addEventListener('pointerdown', unlockAudio, { once: true });
+            window.addEventListener('keydown', unlockAudio, { once: true });
+          }
+        });
+      }
     }
     const amb = ambientVideoRef.current;
     if (amb) {
@@ -106,7 +125,7 @@ export function LiveVideoTile({
     if (!stream) {
       setVideoSize({ w: 0, h: 0 });
     }
-  }, [stream]);
+  }, [isLocal, mutedAudio, stream]);
 
   useEffect(() => {
     const node = containerRef.current;

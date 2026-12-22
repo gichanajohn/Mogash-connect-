@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { normalizeCameraHardwareZoom } from '../lib/cameraFraming';
+import {
+  acquireStreamWithFallback,
+  getRealtimeVideoConstraints,
+  normalizeCameraHardwareZoom,
+} from '../lib/cameraFraming';
 import { isSupabaseConfigured } from '../lib/supabase';
 import {
   applyCompressedSenderParams,
@@ -192,14 +196,15 @@ export function useTournamentLiveCam(params: {
 
     try {
       const preset = getCompressionPreset(presetId);
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: preset.camWidth, max: 480 },
-          height: { ideal: preset.camHeight, max: 360 },
-          frameRate: { ideal: preset.fps, max: 15 },
-        },
-        audio: false,
+      const { stream } = await acquireStreamWithFallback({
+        wantVideo: true,
+        wantAudio: false,
+        facingMode: 'user',
+        videoConstraints: getRealtimeVideoConstraints('user', {
+          idealWidth: preset.camWidth,
+          idealHeight: preset.camHeight,
+          idealFps: preset.fps,
+        }),
       });
 
       streamRef.current = stream;
@@ -231,21 +236,27 @@ export function useTournamentLiveCam(params: {
 
       unsubFnsRef.current = [
         bus.on('admin:request-cam', (raw) => {
-          const data = raw as { adminUserId?: string; targetUserId?: string } | undefined;
+          const data = raw as
+            | { adminUserId?: string; targetUserId?: string; force?: boolean }
+            | undefined;
           const viewerId = String(data?.adminUserId ?? '');
           const targetId = String(data?.targetUserId ?? '');
+          const force = Boolean(data?.force);
           if (!viewerId || viewerId === userId) return;
           if (targetId && targetId !== userId) return;
           const existing = pcsRef.current.get(viewerId);
-          // Skip redundant teardown if already connecting/connected unless targeted specifically
+          // Respect connecting/connected state during background polling so slow
+          // mobile networks never get trapped in a 5-second PC reset loop
           if (
-            !targetId &&
+            !force &&
             existing &&
-            (existing.connectionState === 'connected' || existing.connectionState === 'connecting')
+            (existing.connectionState === 'connected' ||
+              existing.connectionState === 'connecting' ||
+              existing.connectionState === 'new')
           ) {
             return;
           }
-          void sendOfferToPeer(viewerId);
+          void sendOfferToPeer(viewerId, force);
         }),
         bus.on('rtc:answer', async (raw) => {
           const data = raw as LiveRtcSignalPayload;

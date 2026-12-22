@@ -77,10 +77,13 @@ export function getCompressionPreset(id: CompressionPresetId): CompressionPreset
 const DEFAULT_STUN_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
 export const TOURNAMENT_RTC_CONFIG: RTCConfiguration = {
   iceServers: DEFAULT_STUN_ICE_SERVERS,
+  iceCandidatePoolSize: 4,
 };
 
 interface CachedRtcServers {
@@ -89,6 +92,7 @@ interface CachedRtcServers {
 }
 
 let cachedRtcServers: CachedRtcServers | null = null;
+let turnUnavailableUntilMs = 0;
 let inFlightRtcFetch: Promise<RTCConfiguration> | null = null;
 
 function normalizeClientIceServers(raw: unknown): RTCIceServer[] {
@@ -112,16 +116,37 @@ function normalizeClientIceServers(raw: unknown): RTCIceServer[] {
   return valid;
 }
 
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 /**
  * Fetches temporary Metered TURN + STUN ICE server credentials from the backend
  * (`/api/turn-credentials` first, then Supabase Edge Function `turn-credentials`),
- * keeping credentials strictly in memory until 90s before expiry. Falls back to public
- * STUN seamlessly if backend TURN secrets have not been configured yet.
+ * keeping credentials strictly in memory until 90s before expiry. Uses fast 2.5s
+ * timeouts and brief negative caching so call/live setup never stalls if backend
+ * TURN secrets have not been configured yet.
  */
 export async function fetchTournamentRtcConfig(forceRefresh = false): Promise<RTCConfiguration> {
   const now = Date.now();
   if (!forceRefresh && cachedRtcServers && cachedRtcServers.expiresAtMs - now > 90_000) {
     return { iceServers: cachedRtcServers.iceServers, iceCandidatePoolSize: 4 };
+  }
+
+  if (!forceRefresh && now < turnUnavailableUntilMs) {
+    return TOURNAMENT_RTC_CONFIG;
   }
 
   if (!forceRefresh && inFlightRtcFetch) {
@@ -136,7 +161,9 @@ export async function fetchTournamentRtcConfig(forceRefresh = false): Promise<RT
 
       const {
         data: { session },
-      } = await supabase.auth.getSession();
+      } = await withTimeout(supabase.auth.getSession(), 2000).catch(() => ({
+        data: { session: null },
+      }));
       const accessToken = session?.access_token;
       if (!accessToken) {
         return TOURNAMENT_RTC_CONFIG;
@@ -144,38 +171,49 @@ export async function fetchTournamentRtcConfig(forceRefresh = false): Promise<RT
 
       // 1. Primary backend route (Express server.ts in preview/Node or Cloudflare Worker)
       try {
-        const res = await fetch('/api/turn-credentials', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${accessToken}`,
-          },
-          body: JSON.stringify({}),
-        });
-        if (res.ok) {
-          const payload = (await res.json()) as {
-            iceServers?: unknown;
-            ttlSeconds?: number;
-          };
-          const servers = normalizeClientIceServers(payload?.iceServers);
-          if (servers.length > 0) {
-            const ttlMs = Math.max(60, Math.min(14_400, Number(payload?.ttlSeconds) || 3600)) * 1000;
-            cachedRtcServers = {
-              iceServers: [...DEFAULT_STUN_ICE_SERVERS, ...servers],
-              expiresAtMs: Date.now() + ttlMs,
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 2500);
+        try {
+          const res = await fetch('/api/turn-credentials', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({}),
+            signal: controller.signal,
+          });
+          if (res.ok) {
+            const payload = (await res.json()) as {
+              iceServers?: unknown;
+              ttlSeconds?: number;
             };
-            return { iceServers: cachedRtcServers.iceServers, iceCandidatePoolSize: 4 };
+            const servers = normalizeClientIceServers(payload?.iceServers);
+            if (servers.length > 0) {
+              const ttlMs = Math.max(60, Math.min(14_400, Number(payload?.ttlSeconds) || 3600)) * 1000;
+              cachedRtcServers = {
+                iceServers: [...DEFAULT_STUN_ICE_SERVERS, ...servers],
+                expiresAtMs: Date.now() + ttlMs,
+              };
+              turnUnavailableUntilMs = 0;
+              return { iceServers: cachedRtcServers.iceServers, iceCandidatePoolSize: 4 };
+            }
           }
+        } finally {
+          clearTimeout(timer);
         }
       } catch {
-        // Ignore network/proxy errors and try Edge Function fallback next
+        // Ignore network/timeout errors and try Edge Function fallback next
       }
 
       // 2. Fallback: Supabase Edge Function (`turn-credentials`)
       try {
-        const { data, error } = await supabase.functions.invoke('turn-credentials', {
-          body: {},
-        });
+        const { data, error } = await withTimeout(
+          supabase.functions.invoke('turn-credentials', {
+            body: {},
+          }),
+          2500
+        );
         if (!error && data && typeof data === 'object') {
           const payload = data as { iceServers?: unknown; ttlSeconds?: number };
           const servers = normalizeClientIceServers(payload.iceServers);
@@ -185,6 +223,7 @@ export async function fetchTournamentRtcConfig(forceRefresh = false): Promise<RT
               iceServers: [...DEFAULT_STUN_ICE_SERVERS, ...servers],
               expiresAtMs: Date.now() + ttlMs,
             };
+            turnUnavailableUntilMs = 0;
             return { iceServers: cachedRtcServers.iceServers, iceCandidatePoolSize: 4 };
           }
         }
@@ -192,6 +231,7 @@ export async function fetchTournamentRtcConfig(forceRefresh = false): Promise<RT
         // Safe fallback to STUN below
       }
 
+      turnUnavailableUntilMs = Date.now() + 60_000;
       return TOURNAMENT_RTC_CONFIG;
     } finally {
       inFlightRtcFetch = null;

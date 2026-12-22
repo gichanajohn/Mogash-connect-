@@ -40,7 +40,7 @@ export function useTournamentPeerReceivers(params: {
 
   const refreshPeers = useCallback(() => {
     if (!busRef.current || !userId) return;
-    void busRef.current.send('admin:request-cam', { adminUserId: userId });
+    void busRef.current.send('admin:request-cam', { adminUserId: userId, force: true });
   }, [userId]);
 
   useEffect(() => {
@@ -117,6 +117,9 @@ export function useTournamentPeerReceivers(params: {
         const existing = pcsRef.current.get(data.fromUserId);
         if (existing) {
           try {
+            existing.onicecandidate = null;
+            existing.ontrack = null;
+            existing.onconnectionstatechange = null;
             existing.close();
           } catch {
             // ignore
@@ -124,7 +127,8 @@ export function useTournamentPeerReceivers(params: {
           pcsRef.current.delete(data.fromUserId);
         }
         peerStreamsRef.current.delete(data.fromUserId);
-        pendingIceRef.current.delete(data.fromUserId);
+        // Preserve any early ICE candidates that arrived just before rtc:offer;
+        // they will be flushed immediately after setRemoteDescription below.
 
         const rtcConfig = await fetchTournamentRtcConfig();
         if (disposed) return;
@@ -142,18 +146,29 @@ export function useTournamentPeerReceivers(params: {
             merged.addTrack(ev.track);
           }
           peerStreamsRef.current.set(data.fromUserId, merged);
-          const freshStream = new MediaStream(merged.getTracks());
 
-          setRemotePeers((prev) => ({
-            ...prev,
-            [data.fromUserId]: {
-              userId: data.fromUserId,
-              displayName: prev[data.fromUserId]?.displayName ?? 'Player',
-              avatarUrl: prev[data.fromUserId]?.avatarUrl,
-              stream: freshStream,
-              connected: true,
-            },
-          }));
+          const emitPeerStream = () => {
+            const cur = peerStreamsRef.current.get(data.fromUserId);
+            if (!cur) return;
+            const liveTracks = cur.getTracks().filter((t) => t.readyState !== 'ended');
+            const freshStream = new MediaStream(liveTracks);
+            setRemotePeers((prev) => ({
+              ...prev,
+              [data.fromUserId]: {
+                userId: data.fromUserId,
+                displayName: prev[data.fromUserId]?.displayName ?? 'Player',
+                avatarUrl: prev[data.fromUserId]?.avatarUrl,
+                stream: freshStream,
+                connected: true,
+              },
+            }));
+          };
+
+          if (ev.track) {
+            ev.track.onunmute = emitPeerStream;
+            ev.track.onended = emitPeerStream;
+          }
+          emitPeerStream();
         };
 
         pc.onicecandidate = (e) => {
@@ -237,7 +252,11 @@ export function useTournamentPeerReceivers(params: {
         return;
       }
       entries.forEach((p) => {
-        if (!p.stream) {
+        const existingPc = pcsRef.current.get(p.userId);
+        const stillNegotiating =
+          existingPc &&
+          (existingPc.connectionState === 'connecting' || existingPc.connectionState === 'new');
+        if (!p.stream && !stillNegotiating) {
           requestCamFrom(p.userId);
         }
       });

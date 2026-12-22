@@ -1,0 +1,1 @@
+-- Applied manually in Supabase SQL Editor

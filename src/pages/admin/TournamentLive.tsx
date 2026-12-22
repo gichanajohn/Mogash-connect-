@@ -31,7 +31,11 @@ import { LogoMaskOverlay } from '../../components/games/LogoMaskOverlay';
 import { useAuth } from '../../hooks/useAuth';
 import { useTournamentPeerReceivers } from '../../hooks/useTournamentPeerReceivers';
 import { useToast } from '../../hooks/useToast';
-import { normalizeCameraHardwareZoom } from '../../lib/cameraFraming';
+import {
+  acquireStreamWithFallback,
+  getRealtimeVideoConstraints,
+  normalizeCameraHardwareZoom,
+} from '../../lib/cameraFraming';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import {
   COMPRESSION_PRESETS,
@@ -688,14 +692,15 @@ export function AdminTournamentLive({
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: 'user',
-          width: { ideal: preset.camWidth, max: 480 },
-          height: { ideal: preset.camHeight, max: 360 },
-          frameRate: { ideal: preset.fps, max: 15 },
-        },
-        audio: false,
+      const { stream } = await acquireStreamWithFallback({
+        wantVideo: true,
+        wantAudio: false,
+        facingMode: 'user',
+        videoConstraints: getRealtimeVideoConstraints('user', {
+          idealWidth: preset.camWidth,
+          idealHeight: preset.camHeight,
+          idealFps: preset.fps,
+        }),
       });
       adminCamStreamRef.current = stream;
       void normalizeCameraHardwareZoom(stream.getVideoTracks()[0]);

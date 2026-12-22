@@ -38,7 +38,6 @@ export type AdminDashboardTabJump =
   | 'seed'
   | 'log';
 
-const FOUNDER_SQL_ASSET = '/assets/aistudio/founder_super_admin.sql';
 const UPLOAD_RLS_FIX_SQL_ASSET = '/assets/aistudio/fix_comments_upload_rls.sql';
 
 export function AdminDashboard({
@@ -55,9 +54,7 @@ export function AdminDashboard({
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [sqlBusy, setSqlBusy] = useState<'copy' | 'download' | 'rls-copy' | 'rls-download' | null>(
-    null
-  );
+  const [sqlBusy, setSqlBusy] = useState<'rls-copy' | 'rls-download' | null>(null);
   const [pullOffset, setPullOffset] = useState(0);
   const startYRef = useRef<number | null>(null);
 
@@ -124,45 +121,6 @@ export function AdminDashboard({
   useEffect(() => {
     void loadStats(false);
   }, [loadStats]);
-
-  const handleCopySql = async () => {
-    if (sqlBusy) return;
-    setSqlBusy('copy');
-    try {
-      const res = await fetch(FOUNDER_SQL_ASSET);
-      if (!res.ok) throw new Error('missing');
-      const text = await res.text();
-      await navigator.clipboard.writeText(text);
-      showToast('Founder Super-Admin SQL copied! Paste in Supabase SQL Editor & Run.', 'success');
-    } catch {
-      showToast('Could not copy SQL — use Download .sql instead.', 'error');
-    } finally {
-      setSqlBusy(null);
-    }
-  };
-
-  const handleDownloadSql = async () => {
-    if (sqlBusy) return;
-    setSqlBusy('download');
-    try {
-      const res = await fetch(FOUNDER_SQL_ASSET);
-      if (!res.ok) throw new Error('missing');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'founder_super_admin.sql';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-      showToast('Downloaded founder_super_admin.sql', 'success');
-    } catch {
-      showToast('Could not download SQL file.', 'error');
-    } finally {
-      setSqlBusy(null);
-    }
-  };
 
   const handleCopyRlsFixSql = async () => {
     if (sqlBusy) return;
@@ -433,7 +391,7 @@ export function AdminDashboard({
       {/* Storage Card (R2 / Supabase + Sweep) */}
       <StorageCard />
 
-      {/* Founder Super-Admin SQL Bridge */}
+      {/* Upload & Comments RLS Fix SQL */}
       <section className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -441,9 +399,9 @@ export function AdminDashboard({
               <Database size={18} />
             </span>
             <div>
-              <h3 className="font-display text-sm font-bold">Founder Database Permissions SQL</h3>
+              <h3 className="font-display text-sm font-bold">Database RLS Fix SQL</h3>
               <p className="text-[11px] text-[#76768C] dark:text-[#9898B0]">
-                Locked exclusively to mogakatheophilus310@gmail.com
+                Fix Post Upload &amp; Comments RLS (<code className="font-mono">42501</code>)
               </p>
             </div>
           </div>
@@ -461,62 +419,26 @@ export function AdminDashboard({
           )}
         </div>
 
-        <p className="text-[11.5px] leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
-          Run this idempotent SQL once in{' '}
-          <strong className="text-[#111118] dark:text-white">
-            Supabase Dashboard &rarr; SQL Editor
-          </strong>{' '}
-          to enable every admin action (posts, stories, XP, Gems, classes, broadcasts, bans &amp;
-          deletions) strictly for your account.
-        </p>
-
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
             disabled={sqlBusy !== null}
-            onClick={handleCopySql}
-            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl bg-brand-gradient px-3 text-xs font-bold text-white shadow-sm cursor-pointer active:scale-[0.98]"
+            onClick={handleCopyRlsFixSql}
+            className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-[#EC4899]/35 bg-[#EC4899]/10 px-3 text-[11px] font-bold text-[#EC4899] hover:bg-[#EC4899]/15 cursor-pointer active:scale-[0.98]"
           >
-            <Copy size={13} />
-            <span>{sqlBusy === 'copy' ? 'Copying…' : 'Copy Admin SQL'}</span>
+            <Copy size={12} />
+            <span>{sqlBusy === 'rls-copy' ? 'Copying…' : 'Copy RLS Fix SQL'}</span>
           </button>
 
           <button
             type="button"
             disabled={sqlBusy !== null}
-            onClick={handleDownloadSql}
-            className="flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-black/12 dark:border-white/15 px-3 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer active:scale-[0.98]"
+            onClick={handleDownloadRlsFixSql}
+            className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-black/12 dark:border-white/15 px-3 text-[11px] font-bold hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer active:scale-[0.98]"
           >
-            <Download size={13} />
-            <span>{sqlBusy === 'download' ? 'Downloading…' : 'Download .sql'}</span>
+            <Download size={12} />
+            <span>{sqlBusy === 'rls-download' ? 'Downloading…' : 'Download RLS Fix'}</span>
           </button>
-        </div>
-
-        <div className="pt-2 border-t border-black/8 dark:border-white/8 space-y-2">
-          <p className="text-[11px] text-[#76768C] dark:text-[#9898B0]">
-            Fix Post Upload &amp; Comments RLS (<code className="font-mono">42501</code>):
-          </p>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={sqlBusy !== null}
-              onClick={handleCopyRlsFixSql}
-              className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-[#EC4899]/35 bg-[#EC4899]/10 px-3 text-[11px] font-bold text-[#EC4899] hover:bg-[#EC4899]/15 cursor-pointer active:scale-[0.98]"
-            >
-              <Copy size={12} />
-              <span>{sqlBusy === 'rls-copy' ? 'Copying…' : 'Copy RLS Fix SQL'}</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={sqlBusy !== null}
-              onClick={handleDownloadRlsFixSql}
-              className="flex min-h-[36px] items-center justify-center gap-1.5 rounded-xl border border-black/12 dark:border-white/15 px-3 text-[11px] font-bold hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer active:scale-[0.98]"
-            >
-              <Download size={12} />
-              <span>{sqlBusy === 'rls-download' ? 'Downloading…' : 'Download RLS Fix'}</span>
-            </button>
-          </div>
         </div>
       </section>
     </div>

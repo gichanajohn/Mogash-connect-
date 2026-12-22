@@ -20,7 +20,8 @@ import {
   type ToneHandle,
 } from '../lib/callTones';
 import {
-  getNaturalVideoConstraints,
+  acquireStreamWithFallback,
+  getRealtimeVideoConstraints,
   normalizeCameraHardwareZoom,
 } from '../lib/cameraFraming';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -119,50 +120,127 @@ export function buildCallLogBody(
   return `${icon} ${label} · ${formatCallDuration(durationSeconds)}`;
 }
 
+interface PooledCallChannel {
+  channel: RealtimeChannel;
+  subscribed: boolean;
+  pending: boolean;
+  readyPromise: Promise<boolean>;
+  idleTimer: number | null;
+}
+
+const outgoingCallChannelPool = new Map<string, PooledCallChannel>();
+const OUTGOING_POOL_IDLE_MS = 18_000;
+
+function schedulePoolCleanup(targetUserId: string, entry: PooledCallChannel) {
+  if (entry.idleTimer !== null) {
+    window.clearTimeout(entry.idleTimer);
+  }
+  entry.idleTimer = window.setTimeout(() => {
+    const current = outgoingCallChannelPool.get(targetUserId);
+    if (current === entry) {
+      outgoingCallChannelPool.delete(targetUserId);
+      void supabase.removeChannel(entry.channel);
+    }
+  }, OUTGOING_POOL_IDLE_MS);
+}
+
+function evictOutgoingCallChannel(targetUserId: string, entry: PooledCallChannel) {
+  if (outgoingCallChannelPool.get(targetUserId) === entry) {
+    if (entry.idleTimer !== null) window.clearTimeout(entry.idleTimer);
+    outgoingCallChannelPool.delete(targetUserId);
+    void supabase.removeChannel(entry.channel);
+  }
+}
+
+function getOrCreateOutgoingCallChannel(targetUserId: string): PooledCallChannel {
+  const existing = outgoingCallChannelPool.get(targetUserId);
+  if (existing && (existing.subscribed || existing.pending)) {
+    schedulePoolCleanup(targetUserId, existing);
+    return existing;
+  }
+  if (existing) {
+    evictOutgoingCallChannel(targetUserId, existing);
+  }
+
+  const channel = supabase.channel(`chat-call-user:${targetUserId}`, {
+    config: { broadcast: { self: false, ack: true } },
+  });
+
+  const entry: PooledCallChannel = {
+    channel,
+    subscribed: false,
+    pending: true,
+    readyPromise: Promise.resolve(false),
+    idleTimer: null,
+  };
+
+  entry.readyPromise = new Promise<boolean>((resolve) => {
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        entry.pending = false;
+        resolve(false);
+      }
+    }, 4500);
+
+    channel.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        entry.subscribed = true;
+        entry.pending = false;
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(true);
+        }
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        entry.subscribed = false;
+        entry.pending = false;
+        if (!settled) {
+          settled = true;
+          window.clearTimeout(timer);
+          resolve(false);
+        }
+      }
+    });
+  });
+
+  outgoingCallChannelPool.set(targetUserId, entry);
+  schedulePoolCleanup(targetUserId, entry);
+  return entry;
+}
+
 async function sendPersonalCallEvent(
   targetUserId: string,
   event: string,
   payload: Record<string, unknown>
-): Promise<void> {
-  if (!isSupabaseConfigured || !targetUserId) return;
-  const channel = supabase.channel(`chat-call-user:${targetUserId}`, {
-    config: { broadcast: { self: false } },
-  });
+): Promise<boolean> {
+  if (!isSupabaseConfigured || !targetUserId) return false;
 
-  try {
-    await new Promise<void>((resolve) => {
-      let settled = false;
-      const timer = window.setTimeout(() => {
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      }, 2200);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const entry = getOrCreateOutgoingCallChannel(targetUserId);
+    const ready = entry.subscribed || (await entry.readyPromise);
+    if (!ready) {
+      evictOutgoingCallChannel(targetUserId, entry);
+      continue;
+    }
 
-      channel.subscribe((status) => {
-        if (settled) return;
-        if (status === 'SUBSCRIBED') {
-          settled = true;
-          window.clearTimeout(timer);
-          resolve();
-        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-          settled = true;
-          window.clearTimeout(timer);
-          resolve();
-        }
+    try {
+      const resp = await entry.channel.send({
+        type: 'broadcast',
+        event,
+        payload,
       });
-    });
-
-    await channel.send({
-      type: 'broadcast',
-      event,
-      payload,
-    });
-  } catch {
-    // Ignore transient broadcast send failures
-  } finally {
-    await supabase.removeChannel(channel);
+      if (resp === 'ok') {
+        schedulePoolCleanup(targetUserId, entry);
+        return true;
+      }
+      evictOutgoingCallChannel(targetUserId, entry);
+    } catch {
+      evictOutgoingCallChannel(targetUserId, entry);
+    }
   }
+  return false;
 }
 
 export function ChatCallProvider({ children }: { children: ReactNode }) {
@@ -203,6 +281,7 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
   const ringToneRef = useRef<ToneHandle | null>(null);
   const ringIntervalRef = useRef<number | null>(null);
   const ringTimeoutRef = useRef<number | null>(null);
+  const joinRetryIntervalRef = useRef<number | null>(null);
   const incomingExpireTimerRef = useRef<number | null>(null);
   const declinedIdsRef = useRef<Set<string>>(new Set());
   const loggedCallsRef = useRef<Set<string>>(new Set());
@@ -245,6 +324,10 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
     if (ringTimeoutRef.current !== null) {
       window.clearTimeout(ringTimeoutRef.current);
       ringTimeoutRef.current = null;
+    }
+    if (joinRetryIntervalRef.current !== null) {
+      window.clearInterval(joinRetryIntervalRef.current);
+      joinRetryIntervalRef.current = null;
     }
     if (incomingExpireTimerRef.current !== null) {
       window.clearTimeout(incomingExpireTimerRef.current);
@@ -365,38 +448,25 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
       }
 
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: wantVideo
-            ? getNaturalVideoConstraints(facing, { idealFps: 24, maxFps: 30 })
-            : false,
+        const { stream, fellBackToAudioOnly } = await acquireStreamWithFallback({
+          wantVideo,
+          wantAudio: true,
+          facingMode: facing,
+          videoConstraints: getRealtimeVideoConstraints(facing, {
+            idealWidth: 960,
+            idealHeight: 720,
+            idealFps: 24,
+          }),
+          allowAudioOnlyFallback: wantVideo,
         });
-        if (wantVideo) {
+        if (wantVideo && !fellBackToAudioOnly) {
           void normalizeCameraHardwareZoom(stream.getVideoTracks()[0]);
+        }
+        if (fellBackToAudioOnly) {
+          showToast('Camera unavailable — continuing with audio only.', 'info');
         }
         return stream;
       } catch {
-        if (wantVideo) {
-          // Graceful fallback to audio-only if camera permission blocked or camera busy
-          try {
-            const audioOnly = await navigator.mediaDevices.getUserMedia({
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              },
-              video: false,
-            });
-            showToast('Camera unavailable — continuing with audio only.', 'info');
-            return audioOnly;
-          } catch {
-            // Fall through below
-          }
-        }
         showToast('Please allow microphone access to join the call.', 'error');
         return null;
       }
@@ -524,20 +594,38 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
       };
 
       pc.ontrack = (event) => {
-        let remoteStream = peerStreamsRef.current.get(peer.userId);
-        if (!remoteStream) {
-          remoteStream = event.streams[0] ?? new MediaStream();
-          peerStreamsRef.current.set(peer.userId, remoteStream);
+        const merged = peerStreamsRef.current.get(peer.userId) ?? new MediaStream();
+        if (event.streams[0]) {
+          for (const t of event.streams[0].getTracks()) {
+            if (!merged.getTracks().some((existingTrack) => existingTrack.id === t.id)) {
+              merged.addTrack(t);
+            }
+          }
         }
-        if (event.track && !remoteStream.getTracks().some((t) => t.id === event.track.id)) {
-          remoteStream.addTrack(event.track);
+        if (event.track && !merged.getTracks().some((t) => t.id === event.track.id)) {
+          merged.addTrack(event.track);
         }
-        upsertRemotePeer(peer, {
-          stream: remoteStream,
-          videoEnabled:
-            patch?.videoEnabled ??
-            remoteStream.getVideoTracks().some((t) => t.enabled && t.readyState === 'live'),
-        });
+        peerStreamsRef.current.set(peer.userId, merged);
+
+        const emitRefreshedStream = () => {
+          const current = peerStreamsRef.current.get(peer.userId);
+          if (!current) return;
+          const liveTracks = current.getTracks().filter((t) => t.readyState !== 'ended');
+          const freshStream = new MediaStream(liveTracks);
+          const hasLiveVideo = liveTracks.some(
+            (t) => t.kind === 'video' && t.enabled && t.readyState === 'live'
+          );
+          upsertRemotePeer(peer, {
+            stream: freshStream,
+            videoEnabled: hasLiveVideo,
+          });
+        };
+
+        if (event.track) {
+          event.track.onunmute = emitRefreshedStream;
+          event.track.onended = emitRefreshedStream;
+        }
+        emitRefreshedStream();
       };
 
       pc.onconnectionstatechange = () => {
@@ -559,7 +647,7 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
           });
           setStatusBanner(null);
         } else if (state === 'failed') {
-          // Attempt ICE restart cleanly if polite or offerer
+          // Attempt ICE restart cleanly with deterministic offerer tie-break
           if (myIdentityRef.current && myIdentityRef.current.userId < peer.userId) {
             void pc.restartIce?.();
             void createOfferToPeer(peer.userId, pc);
@@ -677,6 +765,9 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
         }
 
         try {
+          if (offerCollision && polite) {
+            await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+          }
           await pc.setRemoteDescription(new RTCSessionDescription(p.sdp));
           const buffered = pendingIceRef.current.get(peerIdentity.userId) ?? [];
           pendingIceRef.current.delete(peerIdentity.userId);
@@ -734,7 +825,7 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
             }
           }
           upsertRemotePeer(
-            { userId: p.fromUserId, displayName: 'Friend', avatarUrl: null },
+            { userId: p.fromUserId, displayName: '', avatarUrl: null },
             {
               audioEnabled: p.audioEnabled ?? true,
               videoEnabled: p.videoEnabled ?? false,
@@ -842,7 +933,7 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
         });
       });
 
-      if (roomSubscribedRef.current) {
+      const sendJoinAnnouncement = (isReply = false) => {
         broadcastToRoom('call:join', {
           callId: call.callId,
           fromUserId: me.userId,
@@ -850,9 +941,40 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
           avatarUrl: me.avatarUrl,
           audioEnabled: micEnabledRef.current,
           videoEnabled: camEnabledRef.current,
-          isReply: false,
+          isReply,
         });
+      };
+
+      if (roomSubscribedRef.current) {
+        sendJoinAnnouncement(false);
       }
+
+      // Retry join announcement while still waiting for peer connection so a missed frame never strands a call
+      if (joinRetryIntervalRef.current !== null) {
+        window.clearInterval(joinRetryIntervalRef.current);
+      }
+      joinRetryIntervalRef.current = window.setInterval(() => {
+        if (activeCallRef.current?.callId !== call.callId) {
+          if (joinRetryIntervalRef.current !== null) {
+            window.clearInterval(joinRetryIntervalRef.current);
+            joinRetryIntervalRef.current = null;
+          }
+          return;
+        }
+        const anyConnected = Array.from(pcsRef.current.values()).some(
+          (pc) => pc.connectionState === 'connected'
+        );
+        if (anyConnected) {
+          if (joinRetryIntervalRef.current !== null) {
+            window.clearInterval(joinRetryIntervalRef.current);
+            joinRetryIntervalRef.current = null;
+          }
+          return;
+        }
+        if (roomSubscribedRef.current && phaseRef.current === 'connecting') {
+          sendJoinAnnouncement(false);
+        }
+      }, 2200);
     },
     [
       broadcastToRoom,
@@ -873,33 +995,73 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!user?.id || !isSupabaseConfigured) return;
 
-    const personalChannel = supabase.channel(`chat-call-user:${user.id}`, {
-      config: { broadcast: { self: false } },
-    });
+    let disposed = false;
+    let activeChannel: RealtimeChannel | null = null;
+    let channelSubscribed = false;
+    let retryTimer: number | null = null;
 
-    personalChannel.on('broadcast', { event: 'call:invite' }, ({ payload }) => {
-      const p = payload as {
-        callId?: string;
-        conversationId?: string;
-        mode?: ChatCallMode;
-        isGroup?: boolean;
-        title?: string;
-        caller?: CallPeerIdentity;
-        participants?: CallPeerIdentity[];
-      };
+    const attachHandlers = (ch: RealtimeChannel) => {
+      ch.on('broadcast', { event: 'call:invite' }, ({ payload }) => {
+        const p = payload as {
+          callId?: string;
+          conversationId?: string;
+          mode?: ChatCallMode;
+          isGroup?: boolean;
+          title?: string;
+          caller?: CallPeerIdentity;
+          participants?: CallPeerIdentity[];
+        };
 
-      if (!p?.callId || !p.conversationId || !p.caller?.userId || p.caller.userId === user.id) {
-        return;
-      }
+        if (!p?.callId || !p.conversationId || !p.caller?.userId || p.caller.userId === user.id) {
+          return;
+        }
 
-      const currentPhase = phaseRef.current;
-      const currentActive = activeCallRef.current;
-      const currentIncoming = incomingCallRef.current;
+        const currentPhase = phaseRef.current;
+        const currentActive = activeCallRef.current;
+        const currentIncoming = incomingCallRef.current;
 
-      // Ignore duplicate re-pings for the call we're already handling
-      if (currentActive?.callId === p.callId) return;
-      if (currentIncoming?.callId === p.callId) {
-        // Refresh incoming expiry window while caller is still ringing
+        // Ignore duplicate re-pings for the call we're already handling
+        if (currentActive?.callId === p.callId) return;
+        if (currentIncoming?.callId === p.callId) {
+          // Refresh incoming expiry window while caller is still ringing
+          if (incomingExpireTimerRef.current !== null) {
+            window.clearTimeout(incomingExpireTimerRef.current);
+          }
+          incomingExpireTimerRef.current = window.setTimeout(() => {
+            if (incomingCallRef.current?.callId === p.callId) {
+              stopRingTone();
+              setIncomingCall(null);
+              setPhase('idle');
+            }
+          }, 9500);
+          return;
+        }
+
+        // If user is already busy on a different call, inform the new caller
+        if (currentPhase !== 'idle') {
+          void sendPersonalCallEvent(p.caller.userId, 'call:busy', {
+            callId: p.callId,
+            fromUserId: user.id,
+          });
+          return;
+        }
+
+        const invite: IncomingCallInvite = {
+          callId: p.callId,
+          conversationId: p.conversationId,
+          mode: p.mode === 'video' ? 'video' : 'audio',
+          isGroup: Boolean(p.isGroup),
+          title: p.title || p.caller.displayName || 'Call',
+          caller: p.caller,
+          participants: Array.isArray(p.participants) ? p.participants : [],
+          receivedAtMs: Date.now(),
+        };
+
+        setIncomingCall(invite);
+        setPhase('incoming');
+        stopRingTone();
+        ringToneRef.current = startIncomingRingtone();
+
         if (incomingExpireTimerRef.current !== null) {
           window.clearTimeout(incomingExpireTimerRef.current);
         }
@@ -909,112 +1071,126 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
             setIncomingCall(null);
             setPhase('idle');
           }
-        }, 7000);
-        return;
-      }
+        }, 9500);
 
-      // If user is already busy on a different call, inform the new caller
-      if (currentPhase !== 'idle') {
-        void sendPersonalCallEvent(p.caller.userId, 'call:busy', {
-          callId: p.callId,
-          fromUserId: user.id,
-        });
-        return;
-      }
+        // Native notification if page tab is in background and granted
+        if (
+          typeof document !== 'undefined' &&
+          document.hidden &&
+          typeof Notification !== 'undefined' &&
+          Notification.permission === 'granted'
+        ) {
+          try {
+            new Notification(
+              `${invite.caller.displayName} is ${invite.mode === 'video' ? 'video calling' : 'calling'}`,
+              {
+                body: invite.isGroup ? `In ${invite.title}` : 'Tap to answer in Theophilux Connect',
+                icon: invite.caller.avatarUrl || undefined,
+                tag: `tc-call-${invite.callId}`,
+              }
+            );
+          } catch {
+            // Ignore notification constructor issues on restricted mobile webviews
+          }
+        }
+      });
 
-      const invite: IncomingCallInvite = {
-        callId: p.callId,
-        conversationId: p.conversationId,
-        mode: p.mode === 'video' ? 'video' : 'audio',
-        isGroup: Boolean(p.isGroup),
-        title: p.title || p.caller.displayName || 'Call',
-        caller: p.caller,
-        participants: Array.isArray(p.participants) ? p.participants : [],
-        receivedAtMs: Date.now(),
-      };
-
-      setIncomingCall(invite);
-      setPhase('incoming');
-      stopRingTone();
-      ringToneRef.current = startIncomingRingtone();
-
-      if (incomingExpireTimerRef.current !== null) {
-        window.clearTimeout(incomingExpireTimerRef.current);
-      }
-      incomingExpireTimerRef.current = window.setTimeout(() => {
+      ch.on('broadcast', { event: 'call:cancel' }, ({ payload }) => {
+        const p = payload as { callId?: string };
+        if (!p?.callId) return;
         if (incomingCallRef.current?.callId === p.callId) {
           stopRingTone();
+          clearTimers();
           setIncomingCall(null);
           setPhase('idle');
+          showToast('Missed call', 'info');
         }
-      }, 9500);
+      });
 
-      // Native notification if page tab is in background and granted
-      if (
-        typeof document !== 'undefined' &&
-        document.hidden &&
-        typeof Notification !== 'undefined' &&
-        Notification.permission === 'granted'
-      ) {
-        try {
-          new Notification(
-            `${invite.caller.displayName} is ${invite.mode === 'video' ? 'video calling' : 'calling'}`,
-            {
-              body: invite.isGroup ? `In ${invite.title}` : 'Tap to answer in Theophilux Connect',
-              icon: invite.caller.avatarUrl || undefined,
-              tag: `tc-call-${invite.callId}`,
-            }
-          );
-        } catch {
-          // Ignore notification constructor issues on restricted mobile webviews
+      ch.on('broadcast', { event: 'call:decline' }, ({ payload }) => {
+        const p = payload as { callId?: string; fromUserId?: string };
+        const call = activeCallRef.current;
+        if (!p?.callId || !p.fromUserId || !call || call.callId !== p.callId) return;
+        declinedIdsRef.current.add(p.fromUserId);
+
+        const allOthers = call.participants.filter((member) => member.userId !== user.id);
+        if (!call.isGroup || declinedIdsRef.current.size >= allOthers.length) {
+          void writeCallLogToChat(call, 'missed', 0);
+          showToast(`${call.title} declined the call`, 'info');
+          void resetCallState(true);
         }
+      });
+
+      ch.on('broadcast', { event: 'call:busy' }, ({ payload }) => {
+        const p = payload as { callId?: string; fromUserId?: string };
+        const call = activeCallRef.current;
+        if (!p?.callId || !p.fromUserId || !call || call.callId !== p.callId) return;
+        declinedIdsRef.current.add(p.fromUserId);
+
+        const allOthers = call.participants.filter((member) => member.userId !== user.id);
+        if (!call.isGroup || declinedIdsRef.current.size >= allOthers.length) {
+          void writeCallLogToChat(call, 'missed', 0);
+          showToast(`${call.title} is on another call`, 'info');
+          void resetCallState(true);
+        }
+      });
+    };
+
+    const connectPersonalChannel = () => {
+      if (disposed) return;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
       }
-    });
-
-    personalChannel.on('broadcast', { event: 'call:cancel' }, ({ payload }) => {
-      const p = payload as { callId?: string };
-      if (!p?.callId) return;
-      if (incomingCallRef.current?.callId === p.callId) {
-        stopRingTone();
-        clearTimers();
-        setIncomingCall(null);
-        setPhase('idle');
-        showToast('Missed call', 'info');
+      if (activeChannel) {
+        void supabase.removeChannel(activeChannel);
+        activeChannel = null;
       }
-    });
+      channelSubscribed = false;
 
-    personalChannel.on('broadcast', { event: 'call:decline' }, ({ payload }) => {
-      const p = payload as { callId?: string; fromUserId?: string };
-      const call = activeCallRef.current;
-      if (!p?.callId || !p.fromUserId || !call || call.callId !== p.callId) return;
-      declinedIdsRef.current.add(p.fromUserId);
+      const personalChannel = supabase.channel(`chat-call-user:${user.id}`, {
+        config: { broadcast: { self: false, ack: true } },
+      });
+      activeChannel = personalChannel;
+      attachHandlers(personalChannel);
 
-      const allOthers = call.participants.filter((member) => member.userId !== user.id);
-      if (!call.isGroup || declinedIdsRef.current.size >= allOthers.length) {
-        void writeCallLogToChat(call, 'missed', 0);
-        showToast(`${call.title} declined the call`, 'info');
-        void resetCallState(true);
+      personalChannel.subscribe((status) => {
+        if (disposed || activeChannel !== personalChannel) return;
+        if (status === 'SUBSCRIBED') {
+          channelSubscribed = true;
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          channelSubscribed = false;
+          if (retryTimer === null) {
+            retryTimer = window.setTimeout(() => {
+              retryTimer = null;
+              if (!disposed) connectPersonalChannel();
+            }, 3000);
+          }
+        }
+      });
+    };
+
+    const handleResumeCheck = () => {
+      if (disposed) return;
+      if (document.visibilityState === 'visible' && !channelSubscribed) {
+        connectPersonalChannel();
       }
-    });
+    };
 
-    personalChannel.on('broadcast', { event: 'call:busy' }, ({ payload }) => {
-      const p = payload as { callId?: string; fromUserId?: string };
-      const call = activeCallRef.current;
-      if (!p?.callId || !p.fromUserId || !call || call.callId !== p.callId) return;
-      declinedIdsRef.current.add(p.fromUserId);
-
-      const allOthers = call.participants.filter((member) => member.userId !== user.id);
-      if (!call.isGroup || declinedIdsRef.current.size >= allOthers.length) {
-        void writeCallLogToChat(call, 'missed', 0);
-        showToast(`${call.title} is on another call`, 'info');
-        void resetCallState(true);
-      }
-    });
-
-    personalChannel.subscribe();
+    connectPersonalChannel();
+    window.addEventListener('online', handleResumeCheck);
+    document.addEventListener('visibilitychange', handleResumeCheck);
 
     return () => {
-      void supabase.removeChannel(personalChannel);
+      disposed = true;
+      window.removeEventListener('online', handleResumeCheck);
+      document.removeEventListener('visibilitychange', handleResumeCheck);
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+      if (activeChannel) {
+        void supabase.removeChannel(activeChannel);
+      }
     };
   }, [clearTimers, resetCallState, showToast, stopRingTone, user?.id, writeCallLogToChat]);
 
@@ -1048,6 +1224,7 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
         return false;
       }
 
+      const rtcConfigPromise = fetchTournamentRtcConfig();
       const wantVideo = options.mode === 'video';
       const stream = await acquireLocalMedia(wantVideo, 'user');
       if (!stream) return false;
@@ -1082,12 +1259,12 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
       setPhase('outgoing');
       declinedIdsRef.current.clear();
 
-      rtcConfigRef.current = await fetchTournamentRtcConfig();
-      await joinCallRoomChannel(nextCall);
-
-      // Start dial ringback + periodic ring invites for 35 seconds
+      // Start dial ringback + invites immediately while RTC config & room join finish
       stopRingTone();
       ringToneRef.current = startOutgoingRingback();
+
+      rtcConfigRef.current = await rtcConfigPromise;
+      await joinCallRoomChannel(nextCall);
 
       const sendInvites = () => {
         if (phaseRef.current !== 'outgoing' || activeCallRef.current?.callId !== callId) return;
@@ -1292,9 +1469,15 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
 
     // Acquire fresh camera track (e.g., upgrading an audio call to a video call mid-call)
     try {
-      const camStream = await navigator.mediaDevices.getUserMedia({
-        video: getNaturalVideoConstraints(facingModeRef.current, { idealFps: 24, maxFps: 30 }),
-        audio: false,
+      const { stream: camStream } = await acquireStreamWithFallback({
+        wantVideo: true,
+        wantAudio: false,
+        facingMode: facingModeRef.current,
+        videoConstraints: getRealtimeVideoConstraints(facingModeRef.current, {
+          idealWidth: 960,
+          idealHeight: 720,
+          idealFps: 24,
+        }),
       });
       const newTrack = camStream.getVideoTracks()[0];
       if (!newTrack) return;
@@ -1336,9 +1519,15 @@ export function ChatCallProvider({ children }: { children: ReactNode }) {
       facingModeRef.current === 'user' ? 'environment' : 'user';
 
     try {
-      const camStream = await navigator.mediaDevices.getUserMedia({
-        video: getNaturalVideoConstraints(nextFacing, { idealFps: 24, maxFps: 30 }),
-        audio: false,
+      const { stream: camStream } = await acquireStreamWithFallback({
+        wantVideo: true,
+        wantAudio: false,
+        facingMode: nextFacing,
+        videoConstraints: getRealtimeVideoConstraints(nextFacing, {
+          idealWidth: 960,
+          idealHeight: 720,
+          idealFps: 24,
+        }),
       });
       const newTrack = camStream.getVideoTracks()[0];
       if (!newTrack) return;

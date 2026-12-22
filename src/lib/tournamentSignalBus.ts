@@ -70,9 +70,14 @@ function createOrGetBus(tournamentId: string): BusEntry {
 
   buses.set(tournamentId, entry);
 
-  void channel.subscribe((status) => {
+  let reconnectTimer: number | null = null;
+  const handleStatus = (status: string) => {
     if (status === 'SUBSCRIBED') {
       entry.subscribed = true;
+      if (reconnectTimer !== null) {
+        window.clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
       const queued = entry.pendingSends.splice(0, entry.pendingSends.length);
       for (const item of queued) {
         void entry.channel.send({
@@ -93,8 +98,22 @@ function createOrGetBus(tournamentId: string): BusEntry {
       }
     } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
       entry.subscribed = false;
+      if (entry.refCount > 0 && buses.get(tournamentId) === entry && reconnectTimer === null) {
+        reconnectTimer = window.setTimeout(() => {
+          reconnectTimer = null;
+          if (entry.refCount > 0 && buses.get(tournamentId) === entry && !entry.subscribed) {
+            try {
+              void entry.channel.subscribe(handleStatus);
+            } catch {
+              // ignore transient retry error
+            }
+          }
+        }, 2500);
+      }
     }
-  });
+  };
+
+  void channel.subscribe(handleStatus);
 
   return entry;
 }

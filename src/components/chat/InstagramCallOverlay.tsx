@@ -132,14 +132,29 @@ function RemoteAudioSink({ stream, muted }: { stream: MediaStream | null; muted:
     if (el.srcObject !== stream) {
       el.srcObject = stream;
     }
-    if (stream) {
+    if (!stream) return;
+
+    const tryPlay = () => {
       void el.play().catch(() => {});
-    }
+    };
+
+    el.play().catch(() => {
+      const unlock = () => {
+        tryPlay();
+        window.removeEventListener('pointerdown', unlock);
+        window.removeEventListener('keydown', unlock);
+      };
+      window.addEventListener('pointerdown', unlock, { once: true });
+      window.addEventListener('keydown', unlock, { once: true });
+    });
   }, [stream]);
 
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.muted = muted;
+      if (!muted && audioRef.current.srcObject) {
+        void audioRef.current.play().catch(() => {});
+      }
     }
   }, [muted]);
 
