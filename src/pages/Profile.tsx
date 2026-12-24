@@ -973,7 +973,7 @@ export function Profile() {
   const whatsappClean = whatsappNumber ? whatsappNumber.replace(/[^\d]/g, '') : '';
 
   return (
-    <MobileShell withBottomNavPadding>
+    <MobileShell withBottomNavPadding desktopWidth="wide">
       <div className="flex flex-1 flex-col pb-6">
         {/* Top Bar */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/92 dark:bg-[#0B0B12]/92 px-4 backdrop-blur-md">

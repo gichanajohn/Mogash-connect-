@@ -86,7 +86,7 @@ export function BottomNav() {
     <>
       <nav
         aria-label="Primary navigation"
-        className={`fixed bottom-0 left-1/2 z-40 w-full max-w-[480px] -translate-x-1/2 border-t backdrop-blur-lg pb-safe sm:rounded-b-[28px] ${
+        className={`lg:hidden fixed bottom-0 left-1/2 z-40 w-full max-w-[480px] -translate-x-1/2 border-t backdrop-blur-lg pb-safe sm:rounded-b-[28px] ${
           isReelsRoute
             ? 'border-white/10 bg-black/92 text-white'
             : 'border-black/8 dark:border-white/8 bg-white/95 dark:bg-[#15151F]/95'

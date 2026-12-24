@@ -111,7 +111,7 @@ export function LiveAlertWatcher() {
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: -20, scale: 0.96 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-x-0 top-3 z-[70] mx-auto flex w-[calc(100%-24px)] max-w-[440px] items-center justify-between gap-2.5 rounded-2xl border border-rose-500/40 bg-[#15151F]/95 p-2.5 text-white shadow-[0_12px_36px_rgba(244,63,94,0.35)] backdrop-blur-md"
+          className="fixed inset-x-0 lg:left-[256px] xl:left-[272px] top-3 z-[70] mx-auto flex w-[calc(100%-24px)] max-w-[440px] items-center justify-between gap-2.5 rounded-2xl border border-rose-500/40 bg-[#15151F]/95 p-2.5 text-white shadow-[0_12px_36px_rgba(244,63,94,0.35)] backdrop-blur-md"
         >
           <button
             type="button"

@@ -161,7 +161,7 @@ export function CreateSheet({ open, onClose, onOpenStoryCreator }: CreateSheetPr
           role="dialog"
           aria-modal="true"
           aria-label="Create new content"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end lg:items-center justify-center lg:p-6 bg-black/60 backdrop-blur-sm"
         >
           <motion.div
             initial={{ y: '100%' }}
@@ -172,14 +172,14 @@ export function CreateSheet({ open, onClose, onOpenStoryCreator }: CreateSheetPr
             onTouchStart={handleTouchStart}
             onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
-            className="w-full max-w-[480px] rounded-t-3xl border-t border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] pb-safe shadow-2xl"
+            className="w-full max-w-[480px] rounded-t-3xl lg:rounded-3xl border-t lg:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] pb-safe lg:pb-1 shadow-2xl"
           >
             {/* Drag handle */}
-            <div className="flex justify-center pt-3 pb-1">
+            <div className="flex justify-center pt-3 pb-1 lg:hidden">
               <span className="h-1.5 w-11 rounded-full bg-black/15 dark:bg-white/20" />
             </div>
 
-            <div className="flex items-center justify-between px-5 pb-3 pt-1">
+            <div className="flex items-center justify-between px-5 pb-3 pt-1 lg:pt-4">
               <h2 className="font-display text-base font-bold text-[#111118] dark:text-white">
                 Create
               </h2>

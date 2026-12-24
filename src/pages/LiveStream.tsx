@@ -2515,12 +2515,12 @@ export function LiveStream() {
   );
 
   return (
-    <div className="fixed inset-0 z-50 flex justify-center bg-black text-white">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black text-white">
       <LiveHdFilterDefs />
       <div
         ref={stageContainerRef}
         onClick={handleStageTap}
-        className="relative flex h-[100dvh] w-full max-w-[480px] flex-col overflow-hidden bg-[#0B0B12]"
+        className="relative flex h-[100dvh] lg:h-[calc(100dvh-2rem)] w-full max-w-[480px] lg:max-w-[500px] lg:rounded-3xl lg:border lg:border-white/12 lg:shadow-2xl flex-col overflow-hidden bg-[#0B0B12]"
       >
         {/* Full-Screen Single OR Multi-Layout / Guest Box 8 Live Stage */}
         {(() => {

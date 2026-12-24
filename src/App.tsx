@@ -7,6 +7,7 @@ import { InstagramCallOverlay } from './components/chat/InstagramCallOverlay';
 import { LiveAlertWatcher } from './components/live/LiveAlertWatcher';
 import { CreatePost } from './components/CreatePost';
 import { DailyRewardHost } from './components/DailyRewardModal';
+import { DesktopSidebar } from './components/DesktopSidebar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InstallPrompt } from './components/InstallPrompt';
 import { MobileShell } from './components/MobileShell';
@@ -263,6 +264,7 @@ function AppRoutes() {
     <>
       <OfflineBanner />
       <InstallPrompt />
+      {user && <DesktopSidebar />}
       {user && <BadgeSync />}
       {user && <InstagramCallOverlay />}
       {user && <LiveAlertWatcher />}

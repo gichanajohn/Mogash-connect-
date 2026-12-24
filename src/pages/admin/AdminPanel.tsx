@@ -56,7 +56,7 @@ export function AdminPanel() {
 
   if (checking) {
     return (
-      <MobileShell>
+      <MobileShell desktopWidth="wide">
         <div className="flex flex-1 items-center justify-center">
           <div className="h-7 w-7 animate-spin rounded-full border-2 border-[#EC4899] border-t-transparent" />
         </div>
@@ -70,7 +70,7 @@ export function AdminPanel() {
   }
 
   return (
-    <MobileShell>
+    <MobileShell desktopWidth="wide">
       <div className="flex flex-1 flex-col pb-8">
         <header className="sticky top-0 z-30 border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 backdrop-blur-md">
           <div className="flex h-14 items-center justify-between px-4 gap-2">

@@ -174,7 +174,7 @@ export function NewChatSheet({ open, onClose }: NewChatSheetProps) {
       aria-modal="true"
       aria-label="New chat"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end lg:items-center justify-center lg:p-6 bg-black/65 backdrop-blur-sm"
     >
       <motion.div
         initial={{ y: '100%' }}
@@ -182,11 +182,11 @@ export function NewChatSheet({ open, onClose }: NewChatSheetProps) {
         exit={{ y: '100%' }}
         transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[82dvh] w-full max-w-[480px] flex-col rounded-t-3xl border-t border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] shadow-2xl"
+        className="flex h-[82dvh] lg:h-[76dvh] lg:max-h-[680px] w-full max-w-[480px] lg:max-w-[520px] flex-col rounded-t-3xl lg:rounded-3xl border-t lg:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] shadow-2xl overflow-hidden"
       >
         {/* Header */}
-        <div className="border-b border-black/6 dark:border-white/8 px-4 pt-2.5 pb-3 space-y-3">
-          <div className="mx-auto h-1.5 w-10 rounded-full bg-black/15 dark:bg-white/20" />
+        <div className="border-b border-black/6 dark:border-white/8 px-4 pt-2.5 lg:pt-3.5 pb-3 space-y-3">
+          <div className="mx-auto h-1.5 w-10 rounded-full bg-black/15 dark:bg-white/20 lg:hidden" />
           <div className="flex items-center justify-between">
             <div className="w-10" aria-hidden="true" />
             <h2 className="font-display text-base font-bold">New chat</h2>

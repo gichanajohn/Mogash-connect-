@@ -1,19 +1,48 @@
 import { AlertTriangle } from 'lucide-react';
 import type { ReactNode } from 'react';
+import { useLocation } from 'react-router-dom';
+import { useAuth } from '../hooks/useAuth';
+import { DESKTOP_SIDEBAR_OFFSET_CLASS, shouldShowDesktopSidebar } from '../lib/layoutMode';
 import { isSupabaseConfigured } from '../lib/supabase';
+
+export type DesktopShellWidth = 'feed' | 'wide' | 'full' | 'compact';
 
 interface MobileShellProps {
   children: ReactNode;
   withBottomNavPadding?: boolean;
+  desktopWidth?: DesktopShellWidth;
 }
 
-export function MobileShell({ children, withBottomNavPadding = false }: MobileShellProps) {
+const DESKTOP_WIDTH_MAP: Record<DesktopShellWidth, string> = {
+  feed: 'lg:max-w-[780px] xl:max-w-[840px]',
+  wide: 'lg:max-w-[1060px] xl:max-w-[1200px]',
+  full: 'lg:max-w-none',
+  compact: 'lg:max-w-[480px]',
+};
+
+export function MobileShell({
+  children,
+  withBottomNavPadding = false,
+  desktopWidth = 'feed',
+}: MobileShellProps) {
+  const { user } = useAuth();
+  const location = useLocation();
+  const showDesktopNav = shouldShowDesktopSidebar(location.pathname, Boolean(user));
+
   return (
-    <div className="relative min-h-dvh w-full bg-[#F6F6FA] dark:bg-[#0B0B12] text-[#111118] dark:text-[#F5F5FA] sm:py-4 sm:px-4 flex justify-center">
-      {/* Subtle ambient glow on desktop so the 480px frame feels grounded */}
+    <div
+      className={`relative min-h-dvh w-full bg-[#F6F6FA] dark:bg-[#0B0B12] text-[#111118] dark:text-[#F5F5FA] flex justify-center ${
+        showDesktopNav
+          ? `sm:py-4 sm:px-4 lg:py-0 lg:px-0 ${DESKTOP_SIDEBAR_OFFSET_CLASS}`
+          : 'sm:py-4 sm:px-4'
+      }`}
+    >
+      {/* Subtle ambient glow on tablet/unauthenticated desktop frames */}
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 hidden overflow-hidden sm:block"
+        className={`pointer-events-none fixed inset-0 hidden overflow-hidden sm:block ${
+          showDesktopNav ? 'lg:hidden' : ''
+        }`}
       >
         <div className="absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-[#7C3AED]/12 blur-[120px]" />
         <div className="absolute bottom-0 left-1/3 h-80 w-80 rounded-full bg-[#EC4899]/10 blur-[120px]" />
@@ -21,7 +50,13 @@ export function MobileShell({ children, withBottomNavPadding = false }: MobileSh
 
       <div
         className={`relative z-10 flex min-h-dvh sm:min-h-[calc(100dvh-2rem)] w-full max-w-[480px] flex-col bg-[#F6F6FA] dark:bg-[#0B0B12] sm:rounded-[28px] sm:border sm:border-black/8 dark:sm:border-white/10 sm:shadow-2xl overflow-x-hidden ${
-          withBottomNavPadding ? 'pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))]' : ''
+          showDesktopNav
+            ? `${DESKTOP_WIDTH_MAP[desktopWidth]} lg:min-h-dvh lg:rounded-none lg:border-0 lg:shadow-none lg:mx-auto`
+            : ''
+        } ${
+          withBottomNavPadding
+            ? 'pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] lg:pb-8'
+            : ''
         }`}
       >
         {!isSupabaseConfigured && (

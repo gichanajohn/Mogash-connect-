@@ -112,7 +112,7 @@ export function InstallPrompt() {
     <div
       role="dialog"
       aria-label="Install Theophilux Connect"
-      className="fixed bottom-20 left-1/2 z-50 w-[calc(100%-24px)] max-w-[448px] -translate-x-1/2 rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#15151F] p-4 shadow-2xl"
+      className="fixed bottom-20 left-1/2 z-50 w-[calc(100%-24px)] max-w-[448px] -translate-x-1/2 lg:bottom-6 lg:right-6 lg:left-auto lg:translate-x-0 lg:max-w-[360px] rounded-3xl border border-black/10 dark:border-white/15 bg-white dark:bg-[#15151F] p-4 shadow-2xl"
     >
       <div className="flex items-start gap-3">
         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-brand-gradient text-white shadow-brand-glow">

@@ -1010,8 +1010,8 @@ export function Reels() {
   };
 
   return (
-    <MobileShell>
-      <div className="relative h-dvh sm:h-[calc(100dvh-2rem)] w-full overflow-hidden bg-black text-white pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))]">
+    <MobileShell desktopWidth="full">
+      <div className="relative h-dvh sm:h-[calc(100dvh-2rem)] lg:h-[calc(100dvh-2rem)] lg:my-4 lg:mx-auto lg:max-w-[460px] lg:rounded-3xl lg:border lg:border-white/10 lg:shadow-2xl w-full overflow-hidden bg-black text-white pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:pb-0">
         {/* Top Bar Overlay */}
         <header className="pointer-events-none absolute top-0 left-0 right-0 z-30 flex h-14 items-center justify-between px-4 bg-gradient-to-b from-black/75 via-black/30 to-transparent">
           <div className="pointer-events-auto flex items-center gap-2">

@@ -120,13 +120,20 @@ export function Home() {
         {/* Sticky Top Bar (Instagram Style) */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 backdrop-blur-md">
           <div
-            className="flex items-center gap-1 cursor-pointer"
+            className="flex items-center gap-1 cursor-pointer lg:hidden"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           >
             <Logo size="sm" />
           </div>
+          <button
+            type="button"
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            className="hidden lg:flex items-center font-display text-lg font-extrabold tracking-tight text-[#111118] dark:text-white cursor-pointer"
+          >
+            Home
+          </button>
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex items-center gap-0.5 lg:hidden">
             {/* Notifications Heart with Realtime Unread Badge */}
             <button
               type="button"
@@ -168,7 +175,7 @@ export function Home() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -16 }}
               onClick={handleTapNewPosts}
-              className="fixed top-16 left-1/2 z-30 flex min-h-[38px] -translate-x-1/2 items-center gap-1.5 rounded-full bg-brand-gradient px-4 py-1.5 text-xs font-bold text-white shadow-brand-glow cursor-pointer"
+              className="fixed top-16 left-1/2 lg:left-[calc(50%+128px)] xl:left-[calc(50%+136px)] z-30 flex min-h-[38px] -translate-x-1/2 items-center gap-1.5 rounded-full bg-brand-gradient px-4 py-1.5 text-xs font-bold text-white shadow-brand-glow cursor-pointer"
             >
               <ArrowUp size={14} strokeWidth={2.6} />
               <span>New posts</span>

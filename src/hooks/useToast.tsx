@@ -49,7 +49,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       <div
         aria-live="polite"
-        className="pointer-events-none fixed top-4 left-1/2 z-50 flex w-full max-w-[448px] -translate-x-1/2 flex-col gap-2 px-4"
+        className="pointer-events-none fixed top-4 left-1/2 z-50 flex w-full max-w-[448px] -translate-x-1/2 lg:left-auto lg:right-6 lg:translate-x-0 lg:max-w-[380px] flex-col gap-2 px-4 lg:px-0"
       >
         {toasts.map((toast) => (
           <Toast key={toast.id} toast={toast} onDismiss={dismissToast} />

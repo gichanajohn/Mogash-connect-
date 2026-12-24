@@ -248,7 +248,7 @@ export function MoreSheet({
           role="dialog"
           aria-modal="true"
           aria-label="More features menu"
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end lg:items-center justify-center lg:p-6 bg-black/65 backdrop-blur-sm"
         >
           <motion.div
             initial={{ y: '100%' }}
@@ -256,16 +256,16 @@ export function MoreSheet({
             exit={{ y: '100%' }}
             transition={{ duration: dragOffsetY > 0 ? 0 : 0.26, ease: [0.16, 1, 0.3, 1] }}
             onClick={(e) => e.stopPropagation()}
-            className="flex h-[93dvh] max-h-[93dvh] w-full max-w-[480px] flex-col rounded-t-3xl border-t border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] shadow-2xl overflow-hidden"
+            className="flex h-[93dvh] max-h-[93dvh] lg:h-[82dvh] lg:max-h-[760px] w-full max-w-[480px] lg:max-w-[680px] flex-col rounded-t-3xl lg:rounded-3xl border-t lg:border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] shadow-2xl overflow-hidden"
           >
             {/* Top Handle + Search Header (always swipeable down) */}
             <div
               onTouchStart={handleHeaderDragTouchStart}
               onTouchMove={handleTouchMove}
               onTouchEnd={handleTouchEnd}
-              className="shrink-0 bg-[#F6F6FA] dark:bg-[#0B0B12] px-4 pt-2.5 pb-3 border-b border-black/6 dark:border-white/8 space-y-2.5"
+              className="shrink-0 bg-[#F6F6FA] dark:bg-[#0B0B12] px-4 pt-2.5 lg:pt-4 pb-3 border-b border-black/6 dark:border-white/8 space-y-2.5"
             >
-              <div className="flex justify-center">
+              <div className="flex justify-center lg:hidden">
                 <span className="h-1.5 w-12 rounded-full bg-black/20 dark:bg-white/25" />
               </div>
 

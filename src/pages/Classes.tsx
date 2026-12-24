@@ -490,7 +490,7 @@ export function ClassesPage() {
   const navigate = useNavigate();
 
   return (
-    <MobileShell withBottomNavPadding>
+    <MobileShell withBottomNavPadding desktopWidth="wide">
       <div className="flex flex-1 flex-col">
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 backdrop-blur-md">
           <button

@@ -205,7 +205,7 @@ export function VoiceRecorder({ onSendVoice, onRecordingStateChange }: VoiceReco
   return (
     <div className="relative flex items-center gap-2">
       {recording && (
-        <div className="fixed inset-x-0 bottom-16 z-40 mx-auto flex max-w-[480px] items-center justify-between px-4 pointer-events-none">
+        <div className="fixed inset-x-0 lg:left-[256px] xl:left-[272px] bottom-16 z-40 mx-auto flex max-w-[480px] items-center justify-between px-4 pointer-events-none">
           <div className="flex items-center gap-2 rounded-full border border-black/10 dark:border-white/15 bg-white dark:bg-[#15151F] px-3.5 py-2 shadow-xl">
             <span className="h-2.5 w-2.5 rounded-full bg-rose-500 animate-pulse" />
             <span className="text-xs font-bold tabular-nums">
