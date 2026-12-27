@@ -294,7 +294,8 @@ self.addEventListener('fetch', (event) => {
       caches.match(req).then((cached) => {
         const networkPromise = fetch(req)
           .then((res) => {
-            if (res.ok) {
+            const ct = res.headers.get('content-type') || '';
+            if (res.ok && !ct.includes('text/html')) {
               const clone = res.clone();
               caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
             }

@@ -63,6 +63,13 @@ import {
   type TournamentQuestion,
 } from '../../lib/tournamentGames';
 import {
+  enforceStrictNoRepeatDeck,
+  extractAntiRepeatPair,
+  fetchTournamentExclusions,
+  recordTournamentUsedRoundItems,
+  TOURNAMENT_NO_REPEAT_WINDOW,
+} from '../../lib/tournamentAntiRepeat';
+import {
   generateAiGameQuiz,
   getAiUsedQuestions,
   predictGameOutcomeWithAi,
@@ -73,11 +80,24 @@ import {
 import { secureShuffle } from '../../lib/guessEngine';
 import {
   calculateTournamentQuestionPoints,
+  clampQuestionsPerRound,
+  clampTournamentRounds,
+  computeTournamentRoundDurationSec,
   formatDifficultyRule,
+  formatQuestionsPerRoundRule,
   getTournamentDifficultyMeta,
+  parseQuestionsPerRound,
   parseTournamentDifficulty,
   stripDifficultyRule,
+  stripQuestionsPerRoundRule,
+  TOURNAMENT_DEFAULT_ROUNDS,
   TOURNAMENT_DIFFICULTIES,
+  TOURNAMENT_INTERMISSION_SECONDS,
+  TOURNAMENT_LOBBY_COUNTDOWN_SECONDS,
+  TOURNAMENT_MAX_QUESTIONS,
+  TOURNAMENT_MAX_ROUNDS,
+  TOURNAMENT_MIN_QUESTIONS,
+  TOURNAMENT_MIN_ROUNDS,
   TOURNAMENT_QUESTIONS_PER_ROUND,
   TOURNAMENT_REVEAL_SECONDS,
   type TournamentDifficulty,
@@ -206,9 +226,13 @@ export function SuperTournament() {
   // Host form
   const [hostTitle, setHostTitle] = useState('');
   const [hostDifficulty, setHostDifficulty] = useState<TournamentDifficulty>('amateur');
+  const [hostRoundCount, setHostRoundCount] = useState<number>(TOURNAMENT_DEFAULT_ROUNDS);
+  const [hostQuestionsPerRound, setHostQuestionsPerRound] = useState<number>(
+    TOURNAMENT_QUESTIONS_PER_ROUND
+  );
   const [hostMaxPlayers, setHostMaxPlayers] = useState<number>(16);
   const [hostRoundSec, setHostRoundSec] = useState<number>(
-    getTournamentDifficultyMeta('amateur').roundDurationSec
+    computeTournamentRoundDurationSec('amateur', TOURNAMENT_QUESTIONS_PER_ROUND)
   );
   const [selectedCats, setSelectedCats] = useState<TournamentGameId[]>([
     'game-trivia',
@@ -313,10 +337,16 @@ export function SuperTournament() {
     };
   }, []);
 
+  const needsClockTick =
+    room?.status === 'countdown' ||
+    room?.status === 'intermission' ||
+    room?.status === 'active';
   useEffect(() => {
+    if (!needsClockTick) return;
+    setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 250);
     return () => window.clearInterval(id);
-  }, []);
+  }, [needsClockTick]);
 
   useEffect(() => {
     if (!user?.id || !isSupabaseConfigured) return;
@@ -659,18 +689,20 @@ export function SuperTournament() {
     if (!room || room.status !== 'active' || !myPlayer || myPlayer.status !== 'playing') return;
     if (myPlayer.current_round_submitted_at) return;
 
-    const catIdx = Math.max(0, Math.min(5, room.current_round - 1));
+    const totalRoomRounds = clampTournamentRounds(room.categories.length || TOURNAMENT_DEFAULT_ROUNDS);
+    const roomQCount = parseQuestionsPerRound(room.rules);
+    const catIdx = Math.max(0, Math.min(totalRoomRounds - 1, room.current_round - 1));
     const catId = room.categories[catIdx];
     if (!catId) return;
 
     const currentRoomDiff = parseTournamentDifficulty(room.rules);
     const currentDiffMeta = getTournamentDifficultyMeta(currentRoomDiff);
     const roundSeed = `${room.round_seed}-r${room.current_round}`;
-    const cacheKey = `super_deck_cache_v2_${room.id}_r${room.current_round}_${currentRoomDiff}_${room.round_seed}`;
+    const cacheKey = `super_deck_cache_v3_${room.id}_r${room.current_round}_${currentRoomDiff}_q${roomQCount}_${room.round_seed}`;
 
     setPlayingRoundNum(room.current_round);
     setRoundLoading(true);
-    setDeckLoadProgress({ loaded: 0, target: QUESTIONS_PER_KNOCKOUT });
+    setDeckLoadProgress({ loaded: 0, target: roomQCount });
     slotResultsRef.current = {};
     setLockedChoice(null);
     setQImageError(false);
@@ -703,20 +735,31 @@ export function SuperTournament() {
         };
         const aiCat = aiCategoryMap[catId];
         if (isCreator || !isSupabaseConfigured) {
+          // Load GLOBAL 30-tournament zero-repeat ledger (questions & answers across ALL creators)
+          const exclusions = await fetchTournamentExclusions({
+            tournamentId: room.id,
+            categoryId: catId,
+          });
           let aiQuestions: TournamentQuestion[] = [];
           if (aiCat && isSupabaseConfigured && user) {
             try {
-              const excludes = Array.from(
-                new Set([...getAiUsedQuestions(), ...Array.from(readTournamentUsedKeys())])
-              ).slice(-140);
+              const excludeQList = Array.from(
+                new Set([
+                  ...getAiUsedQuestions(),
+                  ...Array.from(readTournamentUsedKeys()),
+                  ...Array.from(exclusions.questionKeys),
+                ])
+              ).slice(-180);
+              const excludeAList = Array.from(exclusions.answerKeys).slice(-180);
               const aiPromise = generateAiGameQuiz({
                 level: currentRoomDiff,
                 category: aiCat,
-                count: QUESTIONS_PER_KNOCKOUT,
-                excludeQuestions: excludes,
+                count: roomQCount,
+                excludeQuestions: excludeQList,
+                excludeAnswers: excludeAList,
               });
               const timeoutPromise = new Promise<null>((resolve) =>
-                window.setTimeout(() => resolve(null), 9500)
+                window.setTimeout(() => resolve(null), 11000)
               );
               const aiRes = await Promise.race([aiPromise, timeoutPromise]);
               if (aiRes && Array.isArray(aiRes.questions) && aiRes.questions.length > 0) {
@@ -741,45 +784,54 @@ export function SuperTournament() {
             }
           }
 
-          const needed = Math.max(0, QUESTIONS_PER_KNOCKOUT - aiQuestions.length);
+          const needed = Math.max(0, roomQCount - aiQuestions.length);
           let fallbackDeck: TournamentQuestion[] = [];
           if (needed > 0) {
             fallbackDeck = await buildTournamentRoundQuestions(
               catId,
               roundSeed,
-              needed + 4,
+              needed + 8,
               (loaded, target) =>
                 setDeckLoadProgress({
-                  loaded: Math.min(QUESTIONS_PER_KNOCKOUT, aiQuestions.length + loaded),
-                  target: Math.max(QUESTIONS_PER_KNOCKOUT, aiQuestions.length + target),
+                  loaded: Math.min(roomQCount, aiQuestions.length + loaded),
+                  target: Math.max(roomQCount, aiQuestions.length + target),
                 }),
-              { useLocalHistory: true, difficulty: currentRoomDiff }
+              {
+                useLocalHistory: true,
+                difficulty: currentRoomDiff,
+                excludedQuestionKeys: exclusions.questionKeys,
+                excludedAnswerKeys: exclusions.answerKeys,
+              }
             );
           }
 
-          const seenDeckKeys = new Set<string>();
-          const mergedDeck: TournamentQuestion[] = [];
-          for (const q of [...aiQuestions, ...fallbackDeck]) {
-            const normKey = (
-              q.badgeLabel === 'Sheng Slang'
-                ? `sheng:${q.emojiDisplay ?? ''}`
-                : q.playKind === 'trivia-mcq' ||
-                    q.playKind === 'confession-pick' ||
-                    q.playKind === 'truth-dare'
-                  ? q.prompt
-                  : q.answer
-            )
-              .toLowerCase()
-              .replace(/\s+/g, ' ')
-              .trim();
-            if (!normKey || seenDeckKeys.has(normKey)) continue;
-            seenDeckKeys.add(normKey);
-            mergedDeck.push(q);
-            if (mergedDeck.length >= QUESTIONS_PER_KNOCKOUT) break;
-          }
+          // Strict 30-tournament zero-repeat check on BOTH questions AND answers (+ unique choices)
+          const { deck: mergedDeck } = enforceStrictNoRepeatDeck(
+            [...aiQuestions, ...fallbackDeck],
+            exclusions.questionKeys,
+            exclusions.answerKeys,
+            roomQCount
+          );
 
           deck = mergedDeck;
           setAiDeckCount(aiQuestions.filter((q) => mergedDeck.some((m) => m.id === q.id)).length);
+
+          // Record BOTH questions & answers immediately into global 30-tournament ledger + local caches
+          if (deck.length > 0 && catId !== 'game-tap-battle') {
+            const pairs = deck.map((q) => extractAntiRepeatPair(q));
+            void recordTournamentUsedRoundItems({
+              tournamentId: room.id,
+              categoryId: catId,
+              items: pairs,
+            });
+            recordTournamentUsedKeys(
+              pairs.flatMap((p) => [p.questionKey, p.answerKey].filter(Boolean))
+            );
+            recordAiUsedQuestions(
+              pairs.flatMap((p) => [p.questionKey, p.answerKey].filter(Boolean))
+            );
+          }
+
           if (isSupabaseConfigured && deck.length > 0) {
             const ch = supabase.channel(`super-deck-${room.id}-r${room.current_round}`);
             void ch.subscribe((status) => {
@@ -794,7 +846,7 @@ export function SuperTournament() {
             });
           }
         } else {
-          // Briefly listen for Creator's anti-repeat deck broadcast, then fall back deterministically
+          // Briefly listen for Creator's anti-repeat deck broadcast, then fall back using global exclusions
           deck = await new Promise<TournamentQuestion[] | null>((resolve) => {
             let settled = false;
             const ch = supabase.channel(`super-deck-${room.id}-r${room.current_round}`);
@@ -815,12 +867,39 @@ export function SuperTournament() {
           });
 
           if (!deck) {
-            deck = await buildTournamentRoundQuestions(
+            const exclusions = await fetchTournamentExclusions({
+              tournamentId: room.id,
+              categoryId: catId,
+            });
+            const rawFallback = await buildTournamentRoundQuestions(
               catId,
               roundSeed,
-              QUESTIONS_PER_KNOCKOUT,
+              roomQCount + 6,
               (loaded, target) => setDeckLoadProgress({ loaded, target }),
-              { useLocalHistory: false, difficulty: currentRoomDiff }
+              {
+                useLocalHistory: true,
+                difficulty: currentRoomDiff,
+                excludedQuestionKeys: exclusions.questionKeys,
+                excludedAnswerKeys: exclusions.answerKeys,
+              }
+            );
+            deck = enforceStrictNoRepeatDeck(
+              rawFallback,
+              exclusions.questionKeys,
+              exclusions.answerKeys,
+              roomQCount
+            ).deck;
+          }
+          // Mirror finalized round items locally so every participant's browser stays repeat-free too
+          if (deck.length > 0 && catId !== 'game-tap-battle') {
+            const pairs = deck.map((q) => extractAntiRepeatPair(q));
+            void recordTournamentUsedRoundItems({
+              tournamentId: room.id,
+              categoryId: catId,
+              items: pairs,
+            });
+            recordTournamentUsedKeys(
+              pairs.flatMap((p) => [p.questionKey, p.answerKey].filter(Boolean))
             );
           }
           setAiDeckCount(deck.filter((q) => q.id.startsWith('ai-')).length);
@@ -1043,10 +1122,22 @@ export function SuperTournament() {
 
     setPlayingRoundNum(null);
     if (room.status === 'active' && room.current_round > playingRoundNum) {
-      showToast(`Round ${playingRoundNum} ended! Launching Round ${room.current_round} of 6…`, 'info');
+      const totalR = clampTournamentRounds(room.categories.length || TOURNAMENT_DEFAULT_ROUNDS);
+      showToast(
+        `Round ${playingRoundNum} ended! Launching Round ${room.current_round} of ${totalR}…`,
+        'info'
+      );
     }
   }, [playingRoundNum, room, roundDeck.length, showToast, submitRoundToServer, syncScorecardFromDeck]);
 
+  const roomTotalRounds = useMemo(
+    () => clampTournamentRounds(room?.categories?.length || TOURNAMENT_DEFAULT_ROUNDS),
+    [room?.categories?.length]
+  );
+  const roomQuestionsPerRound = useMemo(
+    () => parseQuestionsPerRound(room?.rules),
+    [room?.rules]
+  );
   const roomDifficulty = useMemo<TournamentDifficulty>(
     () => parseTournamentDifficulty(room?.rules),
     [room?.rules]
@@ -1057,22 +1148,21 @@ export function SuperTournament() {
   );
   const roomQuestionSeconds = roomDiffMeta.questionSeconds;
   const roomSlotSeconds = roomQuestionSeconds + REVEAL_SECONDS;
-  const roomSyncTotalSec = QUESTIONS_PER_KNOCKOUT * roomSlotSeconds;
+  const roomSyncTotalSec = roomQuestionsPerRound * roomSlotSeconds;
 
-  // Match actual server window (`round_ends_at - round_started_at`) so Amateur (460s) & Pro (380s)
-  // NEVER get cut off at 360s before all 20 questions submit on older Supabase functions!
+  // Match actual server window (`round_ends_at - round_started_at`) so 10..30 question rounds stay synced cleanly!
   const serverRoundSpanSec = useMemo(() => {
     if (!room || room.status !== 'active' || !room.round_started_at || !room.round_ends_at) {
       return roomSyncTotalSec;
     }
     const span =
       (new Date(room.round_ends_at).getTime() - new Date(room.round_started_at).getTime()) / 1000;
-    return span >= 120 && span <= 650 ? span : roomSyncTotalSec;
+    return span >= 60 && span <= 1250 ? span : roomSyncTotalSec;
   }, [room, roomSyncTotalSec]);
 
   const effectiveSlotSeconds =
     serverRoundSpanSec < roomSyncTotalSec
-      ? Math.max(8, (serverRoundSpanSec - 4) / QUESTIONS_PER_KNOCKOUT)
+      ? Math.max(8, (serverRoundSpanSec - 4) / Math.max(1, roomQuestionsPerRound))
       : roomSlotSeconds;
   const effectiveQuestionSeconds =
     serverRoundSpanSec < roomSyncTotalSec
@@ -1427,15 +1517,80 @@ export function SuperTournament() {
     };
   }, [myLiveDisplayName, playingRoundNum, room, showToast, user]);
 
+  const buildRandomLineup = (count: number): TournamentGameId[] => {
+    const safeCount = clampTournamentRounds(count);
+    const ids = TOURNAMENT_CATEGORIES.map((c) => c.id);
+    const result: TournamentGameId[] = [];
+    while (result.length < safeCount) {
+      const batch = secureShuffle([...ids]);
+      for (const id of batch) {
+        if (result.length >= safeCount) break;
+        result.push(id);
+      }
+    }
+    return result;
+  };
+
+  const applyHostRoundCount = (nextCount: number) => {
+    const safeCount = clampTournamentRounds(nextCount);
+    setHostRoundCount(safeCount);
+    setSelectedCats((prev) => {
+      if (prev.length === safeCount) return prev;
+      if (prev.length > safeCount) return prev.slice(0, safeCount);
+      const next = [...prev];
+      const pool = secureShuffle(TOURNAMENT_CATEGORIES.map((c) => c.id));
+      for (const id of pool) {
+        if (next.length >= safeCount) break;
+        if (!next.includes(id)) next.push(id);
+      }
+      // If more than 14 rounds requested (e.g. 15), repeat fresh picks to fill slot
+      while (next.length < safeCount) {
+        next.push(pool[next.length % pool.length]);
+      }
+      return next;
+    });
+  };
+
+  const applyHostQuestionsPerRound = (nextQ: number) => {
+    const safeQ = clampQuestionsPerRound(nextQ);
+    setHostQuestionsPerRound(safeQ);
+    setHostRoundSec(computeTournamentRoundDurationSec(hostDifficulty, safeQ));
+  };
+
   const toggleHostCategory = (catId: TournamentGameId) => {
     setSelectedCats((prev) => {
-      if (prev.includes(catId)) return prev.filter((c) => c !== catId);
-      if (prev.length >= 6) {
-        showToast('Exactly 6 rounds allowed per Super Tournament.', 'info');
+      const idx = prev.lastIndexOf(catId);
+      if (idx !== -1 && prev.length === hostRoundCount) {
+        const copy = [...prev];
+        copy.splice(idx, 1);
+        return copy;
+      }
+      if (prev.length >= hostRoundCount) {
+        showToast(
+          `Already picked ${hostRoundCount} round${hostRoundCount === 1 ? '' : 's'}. Remove one or raise rounds up to ${TOURNAMENT_MAX_ROUNDS}.`,
+          'info'
+        );
         return prev;
       }
       return [...prev, catId];
     });
+  };
+
+  const addRepeatCategory = (catId: TournamentGameId) => {
+    setSelectedCats((prev) => {
+      if (prev.length >= hostRoundCount) {
+        showToast(
+          `All ${hostRoundCount} round slot${hostRoundCount === 1 ? '' : 's'} are filled.`,
+          'info'
+        );
+        return prev;
+      }
+      return [...prev, catId];
+    });
+  };
+
+  const removeCategoryAt = (slotIdx: number) => {
+    setSelectedCats((prev) => prev.filter((_, i) => i !== slotIdx));
   };
 
   const handleCreateTournament = async () => {
@@ -1444,16 +1599,27 @@ export function SuperTournament() {
       showToast('Give your tournament a title (at least 3 letters).', 'info');
       return;
     }
-    if (selectedCats.length !== 6) {
-      showToast('Pick exactly 6 categories to host a Super Tournament.', 'info');
+    if (selectedCats.length !== hostRoundCount) {
+      showToast(
+        `Pick exactly ${hostRoundCount} round${hostRoundCount === 1 ? '' : 's'} to host this Super Tournament.`,
+        'info'
+      );
       return;
     }
 
     setCreating(true);
     try {
       const code = generateTournamentCode();
-      const diffMeta = getTournamentDifficultyMeta(hostDifficulty);
-      const savedRules = [formatDifficultyRule(hostDifficulty), ...stripDifficultyRule(hostRules)];
+      const computedRoundSec = computeTournamentRoundDurationSec(
+        hostDifficulty,
+        hostQuestionsPerRound
+      );
+      const baseRules = stripQuestionsPerRoundRule(stripDifficultyRule(hostRules));
+      const savedRules = [
+        formatDifficultyRule(hostDifficulty),
+        formatQuestionsPerRoundRule(hostQuestionsPerRound),
+        ...baseRules,
+      ];
       const { data, error } = await supabase
         .from('super_tournaments')
         .insert({
@@ -1463,7 +1629,7 @@ export function SuperTournament() {
           rules: savedRules,
           categories: selectedCats,
           max_players: hostMaxPlayers,
-          round_duration_sec: hostRoundSec || diffMeta.roundDurationSec,
+          round_duration_sec: computedRoundSec,
           status: 'lobby',
         })
         .select('id')
@@ -1544,7 +1710,7 @@ export function SuperTournament() {
     try {
       const { error } = await supabase.rpc('start_super_tournament', {
         p_tournament_id: room.id,
-        p_countdown_sec: 12,
+        p_countdown_sec: TOURNAMENT_LOBBY_COUNTDOWN_SECONDS,
       });
       if (error) throw error;
       showToast('Live countdown started — get ready! ⏱️', 'success');
@@ -1804,9 +1970,10 @@ export function SuperTournament() {
       }
     }
 
+    const roundCount = roomTotalRounds;
     const rows = players.map((p) => {
       const pRounds = byUser.get(p.user_id) ?? [];
-      const rScores: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
+      const rScores: number[] = Array.from({ length: roundCount }, () => 0);
       let totalCorrect = 0;
       let totalQuestions = 0;
       let totalTimeMs = 0;
@@ -1822,7 +1989,7 @@ export function SuperTournament() {
       }
 
       for (const r of bestByRound.values()) {
-        if (r.round_number >= 1 && r.round_number <= 6) {
+        if (r.round_number >= 1 && r.round_number <= roundCount) {
           rScores[r.round_number - 1] = r.score;
         }
         totalCorrect += r.correct;
@@ -1832,7 +1999,7 @@ export function SuperTournament() {
 
       // For the signed-in user, fall back to saved local round totals / scorecard entries if DB shows 0
       if (user?.id && p.user_id === user.id) {
-        for (let rNum = 1; rNum <= 6; rNum += 1) {
+        for (let rNum = 1; rNum <= roundCount; rNum += 1) {
           if (rScores[rNum - 1] > 0) continue;
           const saved = localMap[String(rNum)];
           if (saved && saved.score > 0) {
@@ -1865,7 +2032,7 @@ export function SuperTournament() {
       // Graceful fallback when roundHistory rows are missing but player row recorded current round stats
       if (totalQuestions === 0 && (p.current_round_correct > 0 || p.current_round_score > 0)) {
         totalCorrect = p.current_round_correct;
-        totalQuestions = QUESTIONS_PER_KNOCKOUT;
+        totalQuestions = roomQuestionsPerRound;
         if (totalTimeMs === 0) totalTimeMs = p.current_round_time_ms;
       }
 
@@ -1896,7 +2063,7 @@ export function SuperTournament() {
       return 0;
     });
     return rows;
-  }, [players, room, roundHistory, scorecardEntries, user?.id]);
+  }, [players, room, roomQuestionsPerRound, roomTotalRounds, roundHistory, scorecardEntries, user?.id]);
 
   const championStanding = totalStandings[0] ?? null;
   const runnerUpStanding = totalStandings[1] ?? null;
@@ -1928,14 +2095,14 @@ export function SuperTournament() {
     setAiForecastError('');
     try {
       const catNames = room.categories
-        .slice(0, 6)
+        .slice(0, roomTotalRounds)
         .map((id) => getTournamentCategoryMeta(id)?.shortTitle ?? id)
         .join(', ');
       const res = await predictGameOutcomeWithAi({
         mode: 'tournament',
         level: parseTournamentDifficulty(room.rules),
         currentRound: Math.max(1, room.current_round || 1),
-        totalRounds: Math.min(6, room.categories.length || 6),
+        totalRounds: roomTotalRounds,
         topicSummary: catNames,
         players: totalStandings.slice(0, 8).map((s) => ({
           name: s.displayName,
@@ -1956,7 +2123,7 @@ export function SuperTournament() {
     } finally {
       setAiForecastLoading(false);
     }
-  }, [aiForecast, aiForecastKey, currentForecastSignature, room, totalStandings, user]);
+  }, [aiForecast, aiForecastKey, currentForecastSignature, room, roomTotalRounds, totalStandings, user]);
 
   const totalReportMeta = useMemo<TotalTournamentReportMeta | null>(() => {
     if (!room || totalStandings.length === 0) return null;
@@ -1966,12 +2133,12 @@ export function SuperTournament() {
       ? top.totalPoints === second.totalPoints
         ? `Tie at ${top.totalPoints.toLocaleString()} pts vs ${second.displayName} — won by faster total time`
         : `${top.displayName} (${top.totalPoints.toLocaleString()} pts) beat ${second.displayName} (${second.totalPoints.toLocaleString()} pts) by +${(top.totalPoints - second.totalPoints).toLocaleString()} pts`
-      : `Final score: ${top.totalPoints.toLocaleString()} pts across 6 rounds`;
+      : `Final score: ${top.totalPoints.toLocaleString()} pts across ${roomTotalRounds} round${roomTotalRounds === 1 ? '' : 's'}`;
     return {
       tournamentId: room.id,
       tournamentTitle: room.title,
       tournamentCode: room.code,
-      categories: room.categories.slice(0, 6).map((cid, idx) => ({
+      categories: room.categories.slice(0, roomTotalRounds).map((cid, idx) => ({
         round: idx + 1,
         title: getTournamentCategoryMeta(cid).title,
       })),
@@ -1980,14 +2147,22 @@ export function SuperTournament() {
       winnerTotalPoints: top?.totalPoints ?? 0,
       statusLabel:
         room.status === 'finished'
-          ? 'Final 6-Round Official Results'
-          : `Progress After Round ${room.current_round}/6`,
-      difficultyLabel: `${roomDiffMeta.label} (${roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}× pts · ${roomDiffMeta.questionSeconds}s/Q)`,
+          ? `Final ${roomTotalRounds}-Round Official Results`
+          : `Progress After Round ${room.current_round}/${roomTotalRounds}`,
+      difficultyLabel: `${roomDiffMeta.label} (${roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}× pts · ${roomDiffMeta.questionSeconds}s/Q · ${roomQuestionsPerRound} Qs/R)`,
       runnerUpSummary,
       personalEntries: scorecardEntries,
       personalPlayerName: myLiveDisplayName,
     };
-  }, [myLiveDisplayName, room, roomDiffMeta, scorecardEntries, totalStandings]);
+  }, [
+    myLiveDisplayName,
+    room,
+    roomDiffMeta,
+    roomQuestionsPerRound,
+    roomTotalRounds,
+    scorecardEntries,
+    totalStandings,
+  ]);
 
   const winnerPlayer =
     (championStanding ? players.find((p) => p.user_id === championStanding.userId) : null) ??
@@ -1995,7 +2170,7 @@ export function SuperTournament() {
     null;
 
   const shareText = room
-    ? `🏆 Join my Super Tournament "${room.title}"! 6 games & fresh rounds, cumulative points decide the Champion. Code: ${room.code}`
+    ? `🏆 Join my Super Tournament "${room.title}"! ${roomTotalRounds} round${roomTotalRounds === 1 ? '' : 's'} × ${roomQuestionsPerRound} questions, cumulative points decide the Champion. Code: ${room.code}`
     : '';
 
   return (
@@ -2049,7 +2224,7 @@ export function SuperTournament() {
               <div className="my-auto rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center space-y-3">
                 <Loader2 size={28} className="mx-auto animate-spin text-[#EC4899]" />
                 <p className="font-display text-base font-bold">
-                  Loading Round {playingRoundNum}/6: {activeCategoryMeta.title}
+                  Loading Round {playingRoundNum}/{roomTotalRounds}: {activeCategoryMeta.title}
                 </p>
                 {deckLoadProgress && (
                   <div className="mx-auto max-w-[240px] space-y-1.5">
@@ -2070,14 +2245,15 @@ export function SuperTournament() {
                   </div>
                 )}
                 <p className="text-xs text-[#76768C]">
-                  Everyone in Round {playingRoundNum} plays the exact same 20 questions.
+                  Everyone in Round {playingRoundNum} plays the exact same {roomQuestionsPerRound}{' '}
+                  questions.
                 </p>
               </div>
             ) : currentQ && currentQ.playKind === 'tap-battle' ? (
               <div className="flex flex-1 flex-col items-center justify-between space-y-4 pb-6 pt-2">
                 <div className="flex w-full items-center justify-between gap-2 text-xs font-bold tabular-nums">
                   <span className="rounded-full bg-black/6 dark:bg-white/10 px-3 py-1">
-                    R{playingRoundNum}/6 · Tap Battle
+                    R{playingRoundNum}/{roomTotalRounds} · Tap Battle
                   </span>
                   <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/15 px-3 py-1 text-rose-500">
                     <Clock size={12} />
@@ -2403,15 +2579,15 @@ export function SuperTournament() {
                         : room.status === 'countdown'
                           ? 'Starting Together'
                           : room.status === 'intermission'
-                            ? `1-Min Break · Next R${room.current_round}/6`
+                            ? `${TOURNAMENT_INTERMISSION_SECONDS}s Break · Next R${room.current_round}/${roomTotalRounds}`
                             : room.status === 'active'
-                              ? `Round ${room.current_round} / 6 · Synced`
+                              ? `Round ${room.current_round} / ${roomTotalRounds} · Synced`
                               : 'Cup Finished 🏆'}
                     </span>
                     <span className="rounded-full bg-white/20 px-2.5 py-1 text-[10px] font-extrabold tracking-wide backdrop-blur-sm">
                       {roomDiffMeta.emoji} {roomDiffMeta.label} ·{' '}
                       {roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}× ·{' '}
-                      {roomDiffMeta.questionSeconds}s/Q
+                      {roomDiffMeta.questionSeconds}s/Q · {roomQuestionsPerRound} Qs
                     </span>
                   </div>
                   <button
@@ -2439,19 +2615,20 @@ export function SuperTournament() {
                 ) : room.status === 'intermission' ? (
                   <div className="py-3 text-center space-y-1.5">
                     <p className="text-xs font-bold uppercase tracking-wider text-amber-200">
-                      Next Round Starts Automatically
+                      {TOURNAMENT_INTERMISSION_SECONDS}s Intermission · Launching Next Round
                     </p>
                     <p className="font-display text-6xl font-extrabold tabular-nums animate-pulse">
                       00:{String(intermissionSecLeft).padStart(2, '0')}
                     </p>
                     {activeCategoryMeta && (
                       <p className="text-sm font-extrabold">
-                        Round {room.current_round}/6: {activeCategoryMeta.emoji}{' '}
+                        Round {room.current_round}/{roomTotalRounds}: {activeCategoryMeta.emoji}{' '}
                         {activeCategoryMeta.title}
                       </p>
                     )}
                     <p className="text-[11px] text-white/85">
-                      Everyone receives the exact same 20 questions together when the timer hits 0!
+                      Everyone receives the exact same {roomQuestionsPerRound} questions together when
+                      the timer hits 0!
                     </p>
                   </div>
                 ) : room.status === 'finished' && winnerPlayer ? (
@@ -2478,8 +2655,13 @@ export function SuperTournament() {
                         <button
                           type="button"
                           onClick={() => {
-                            const name = exportTournamentTotalResultsPdf(totalReportMeta);
-                            showToast(`Total Results PDF saved: ${name}`, 'success');
+                            void exportTournamentTotalResultsPdf(totalReportMeta)
+                              .then((name) =>
+                                showToast(`Total Results PDF saved: ${name}`, 'success')
+                              )
+                              .catch(() =>
+                                showToast('Could not generate PDF right now.', 'error')
+                              );
                           }}
                           className="inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-2xl bg-black/35 border border-white/25 px-4 text-xs font-extrabold text-white shadow-lg cursor-pointer hover:bg-black/50"
                         >
@@ -2547,17 +2729,18 @@ export function SuperTournament() {
                   const playingPlayers = players.filter((p) => p.status === 'playing');
                   const doneCount = playingPlayers.filter((p) => p.current_round_submitted_at).length;
                   const nextCatId =
-                    room.current_round < 6 ? room.categories[room.current_round] : null;
+                    room.current_round < roomTotalRounds ? room.categories[room.current_round] : null;
                   const nextCatMeta = nextCatId ? getTournamentCategoryMeta(nextCatId) : null;
                   return (
                     <div className="rounded-2xl bg-black/25 px-4 py-3 text-center text-xs font-bold space-y-1">
                       <p>
-                        ✅ Round {room.current_round}/6 locked in ({myPlayer.current_round_score} pts)!
+                        ✅ Round {room.current_round}/{roomTotalRounds} locked in (
+                        {myPlayer.current_round_score} pts)!
                       </p>
                       <p className="text-[11px] font-semibold text-white/85 tabular-nums">
                         {doneCount}/{playingPlayers.length} players finished ·{' '}
                         {nextCatMeta
-                          ? `Next: Round ${room.current_round + 1}/6 (${nextCatMeta.emoji} ${nextCatMeta.shortTitle})`
+                          ? `Next: Round ${room.current_round + 1}/${roomTotalRounds} (${nextCatMeta.emoji} ${nextCatMeta.shortTitle})`
                           : 'Final round — crowning Champion next!'}
                       </p>
                     </div>
@@ -2606,40 +2789,43 @@ export function SuperTournament() {
                   </span>
                 </div>
                 <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
-                  {(['Lobby', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'Winner'] as const).map(
-                    (stage, idx) => {
-                      const isDone =
-                        room.status === 'finished' ||
-                        (idx === 0 && room.status !== 'lobby') ||
-                        (idx >= 1 && idx <= 6 && room.current_round > idx);
-                      const isCurrent =
-                        (idx === 0 && (room.status === 'lobby' || room.status === 'countdown')) ||
-                        (idx >= 1 &&
-                          idx <= 6 &&
-                          (room.status === 'active' || room.status === 'intermission') &&
-                          room.current_round === idx) ||
-                        (idx === 7 && room.status === 'finished');
-                      return (
-                        <div key={stage} className="flex items-center gap-1 shrink-0">
-                          <span
-                            className={`rounded-lg px-2 py-1 text-[10px] font-extrabold ${
-                              isCurrent
-                                ? 'bg-brand-gradient text-white shadow-sm'
-                                : isDone
-                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                                  : 'bg-black/5 dark:bg-white/6 text-[#76768C] dark:text-[#8E8EA6]'
-                            }`}
-                          >
-                            {isDone && !isCurrent ? '✓ ' : ''}
-                            {stage}
-                          </span>
-                          {idx < 7 && (
-                            <span className="text-[10px] text-[#B4B4C7] dark:text-white/20">›</span>
-                          )}
-                        </div>
-                      );
-                    }
-                  )}
+                  {[
+                    'Lobby',
+                    ...Array.from({ length: roomTotalRounds }, (_, i) => `R${i + 1}`),
+                    'Winner',
+                  ].map((stage, idx, arr) => {
+                    const lastIdx = arr.length - 1;
+                    const isDone =
+                      room.status === 'finished' ||
+                      (idx === 0 && room.status !== 'lobby') ||
+                      (idx >= 1 && idx <= roomTotalRounds && room.current_round > idx);
+                    const isCurrent =
+                      (idx === 0 && (room.status === 'lobby' || room.status === 'countdown')) ||
+                      (idx >= 1 &&
+                        idx <= roomTotalRounds &&
+                        (room.status === 'active' || room.status === 'intermission') &&
+                        room.current_round === idx) ||
+                      (idx === lastIdx && room.status === 'finished');
+                    return (
+                      <div key={stage} className="flex items-center gap-1 shrink-0">
+                        <span
+                          className={`rounded-lg px-2 py-1 text-[10px] font-extrabold ${
+                            isCurrent
+                              ? 'bg-brand-gradient text-white shadow-sm'
+                              : isDone
+                                ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                : 'bg-black/5 dark:bg-white/6 text-[#76768C] dark:text-[#8E8EA6]'
+                          }`}
+                        >
+                          {isDone && !isCurrent ? '✓ ' : ''}
+                          {stage}
+                        </span>
+                        {idx < lastIdx && (
+                          <span className="text-[10px] text-[#B4B4C7] dark:text-white/20">›</span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2761,7 +2947,11 @@ export function SuperTournament() {
                         <span>Official Winner &amp; Opponent Calculation</span>
                       </p>
                       <p className="text-[11px] text-[#76768C] dark:text-[#9898B0]">
-                        Formula: R1 + R2 + R3 + R4 + R5 + R6 = Total Points ({roomDiffMeta.label}{' '}
+                        Formula:{' '}
+                        {roomTotalRounds <= 6
+                          ? Array.from({ length: roomTotalRounds }, (_, i) => `R${i + 1}`).join(' + ')
+                          : `R1 + … + R${roomTotalRounds}`}{' '}
+                        = Total Points ({roomDiffMeta.label}{' '}
                         {roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}× · fastest
                         time breaks ties)
                       </p>
@@ -2770,8 +2960,13 @@ export function SuperTournament() {
                       <button
                         type="button"
                         onClick={() => {
-                          const name = exportTournamentTotalResultsPdf(totalReportMeta);
-                          showToast(`Total Results PDF saved: ${name}`, 'success');
+                          void exportTournamentTotalResultsPdf(totalReportMeta)
+                            .then((name) =>
+                              showToast(`Total Results PDF saved: ${name}`, 'success')
+                            )
+                            .catch(() =>
+                              showToast('Could not generate PDF right now.', 'error')
+                            );
                         }}
                         className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer shrink-0"
                       >
@@ -2894,12 +3089,11 @@ export function SuperTournament() {
                         <tr className="border-b border-black/8 dark:border-white/10 text-[#76768C]">
                           <th className="py-1.5 pr-1.5 font-bold">#</th>
                           <th className="py-1.5 pr-2 font-bold">Player</th>
-                          <th className="py-1.5 px-1 font-bold text-right">R1</th>
-                          <th className="py-1.5 px-1 font-bold text-right">R2</th>
-                          <th className="py-1.5 px-1 font-bold text-right">R3</th>
-                          <th className="py-1.5 px-1 font-bold text-right">R4</th>
-                          <th className="py-1.5 px-1 font-bold text-right">R5</th>
-                          <th className="py-1.5 px-1 font-bold text-right">R6</th>
+                          {Array.from({ length: roomTotalRounds }, (_, i) => (
+                            <th key={i} className="py-1.5 px-1 font-bold text-right">
+                              R{i + 1}
+                            </th>
+                          ))}
                           <th className="py-1.5 px-1.5 font-bold text-right">Acc</th>
                           <th className="py-1.5 px-1.5 font-bold text-right">Gap</th>
                           <th className="py-1.5 pl-2 font-extrabold text-right text-amber-600 dark:text-amber-400">
@@ -3452,17 +3646,22 @@ export function SuperTournament() {
                               }}
                               className="flex flex-wrap gap-1 w-full text-left cursor-pointer"
                             >
-                              {t.categories.slice(0, 6).map((cid) => {
+                              {t.categories.slice(0, 8).map((cid, cIdx) => {
                                 const m = getTournamentCategoryMeta(cid);
                                 return (
                                   <span
-                                    key={cid}
+                                    key={`${cid}-${cIdx}`}
                                     className="rounded-full bg-black/5 dark:bg-white/8 px-2 py-0.5 text-[10px] font-semibold"
                                   >
                                     {m.emoji} {m.shortTitle}
                                   </span>
                                 );
                               })}
+                              {t.categories.length > 8 && (
+                                <span className="rounded-full bg-black/5 dark:bg-white/8 px-2 py-0.5 text-[10px] font-bold">
+                                  +{t.categories.length - 8} more
+                                </span>
+                              )}
                             </button>
                           </div>
                         );
@@ -3509,7 +3708,9 @@ export function SuperTournament() {
                             type="button"
                             onClick={() => {
                               setHostDifficulty(lvl.id);
-                              setHostRoundSec(lvl.roundDurationSec);
+                              setHostRoundSec(
+                                computeTournamentRoundDurationSec(lvl.id, hostQuestionsPerRound)
+                              );
                             }}
                             className={`flex min-h-[82px] flex-col items-start justify-between rounded-2xl border p-2.5 text-left transition-all cursor-pointer ${
                               active
@@ -3539,21 +3740,137 @@ export function SuperTournament() {
                       {getTournamentDifficultyMeta(hostDifficulty).tagline} · Auto round clock:{' '}
                       <span className="font-bold tabular-nums">
                         {Math.floor(hostRoundSec / 60)}m {String(hostRoundSec % 60).padStart(2, '0')}s
-                      </span>
+                      </span>{' '}
+                      · Reveal: <strong>{TOURNAMENT_REVEAL_SECONDS}s</strong> · Between rounds:{' '}
+                      <strong>{TOURNAMENT_INTERMISSION_SECONDS}s</strong>
                     </p>
+                  </div>
+
+                  {/* Custom Rounds (1–15) & Questions Per Round (10–30) */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold">Total Rounds (1–15)</label>
+                        <span className="rounded-full bg-[#EC4899]/15 px-2.5 py-0.5 text-xs font-extrabold text-[#EC4899] tabular-nums">
+                          {hostRoundCount} {hostRoundCount === 1 ? 'Round' : 'Rounds'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => applyHostRoundCount(hostRoundCount - 1)}
+                          disabled={hostRoundCount <= TOURNAMENT_MIN_ROUNDS}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-black/10 dark:border-white/12 text-base font-extrabold cursor-pointer disabled:opacity-35"
+                          aria-label="Decrease rounds"
+                        >
+                          −
+                        </button>
+                        <input
+                          type="range"
+                          min={TOURNAMENT_MIN_ROUNDS}
+                          max={TOURNAMENT_MAX_ROUNDS}
+                          step={1}
+                          value={hostRoundCount}
+                          onChange={(e) => applyHostRoundCount(Number(e.target.value))}
+                          className="flex-1 accent-[#EC4899] cursor-pointer"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => applyHostRoundCount(hostRoundCount + 1)}
+                          disabled={hostRoundCount >= TOURNAMENT_MAX_ROUNDS}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-black/10 dark:border-white/12 text-base font-extrabold cursor-pointer disabled:opacity-35"
+                          aria-label="Increase rounds"
+                        >
+                          +
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[1, 3, 6, 9, 12, 15].map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => applyHostRoundCount(n)}
+                            className={`min-h-[30px] rounded-full px-2.5 text-[11px] font-bold tabular-nums cursor-pointer ${
+                              hostRoundCount === n
+                                ? 'bg-brand-gradient text-white'
+                                : 'bg-black/5 dark:bg-white/8 text-[#525266] dark:text-[#B4B4C7] hover:bg-black/10'
+                            }`}
+                          >
+                            {n}R
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4 space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="text-xs font-bold">Questions / Round (10–30)</label>
+                        <span className="rounded-full bg-violet-500/15 px-2.5 py-0.5 text-xs font-extrabold text-[#7C3AED] dark:text-violet-300 tabular-nums">
+                          {hostQuestionsPerRound} Qs
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => applyHostQuestionsPerRound(hostQuestionsPerRound - 1)}
+                          disabled={hostQuestionsPerRound <= TOURNAMENT_MIN_QUESTIONS}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-black/10 dark:border-white/12 text-base font-extrabold cursor-pointer disabled:opacity-35"
+                          aria-label="Decrease questions per round"
+                        >
+                          −
+                        </button>
+                        <input
+                          type="range"
+                          min={TOURNAMENT_MIN_QUESTIONS}
+                          max={TOURNAMENT_MAX_QUESTIONS}
+                          step={1}
+                          value={hostQuestionsPerRound}
+                          onChange={(e) => applyHostQuestionsPerRound(Number(e.target.value))}
+                          className="flex-1 accent-[#7C3AED] cursor-pointer"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => applyHostQuestionsPerRound(hostQuestionsPerRound + 1)}
+                          disabled={hostQuestionsPerRound >= TOURNAMENT_MAX_QUESTIONS}
+                          className="flex h-10 w-10 items-center justify-center rounded-xl border border-black/10 dark:border-white/12 text-base font-extrabold cursor-pointer disabled:opacity-35"
+                          aria-label="Increase questions per round"
+                        >
+                          +
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {[10, 15, 20, 25, 30].map((q) => (
+                          <button
+                            key={q}
+                            type="button"
+                            onClick={() => applyHostQuestionsPerRound(q)}
+                            className={`min-h-[30px] rounded-full px-2.5 text-[11px] font-bold tabular-nums cursor-pointer ${
+                              hostQuestionsPerRound === q
+                                ? 'bg-violet-600 text-white'
+                                : 'bg-black/5 dark:bg-white/8 text-[#525266] dark:text-[#B4B4C7] hover:bg-black/10'
+                            }`}
+                          >
+                            {q} Qs
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
 
                   {/* Quick All-Games Presets + Randomizer */}
                   <div className="space-y-2">
                     <p className="text-xs font-bold text-[#76768C] dark:text-[#9898B0]">
-                      One-Tap 6-Round Presets (Zero Solo Overlap)
+                      One-Tap Presets &amp; Randomizer
                     </p>
                     <div className="flex flex-wrap gap-1.5">
                       {TOURNAMENT_PRESETS.map((preset) => (
                         <button
                           key={preset.id}
                           type="button"
-                          onClick={() => setSelectedCats([...preset.categories])}
+                          onClick={() => {
+                            setHostRoundCount(preset.categories.length);
+                            setSelectedCats([...preset.categories]);
+                          }}
                           className="min-h-[34px] rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-3 text-[11px] font-bold hover:border-[#EC4899]/60 cursor-pointer"
                         >
                           {preset.emoji} {preset.label}
@@ -3561,30 +3878,59 @@ export function SuperTournament() {
                       ))}
                       <button
                         type="button"
-                        onClick={() =>
-                          setSelectedCats(
-                            secureShuffle(TOURNAMENT_CATEGORIES.map((c) => c.id)).slice(0, 6)
-                          )
-                        }
+                        onClick={() => setSelectedCats(buildRandomLineup(hostRoundCount))}
                         className="min-h-[34px] rounded-full bg-brand-gradient px-3 text-[11px] font-extrabold text-white cursor-pointer"
                       >
-                        🎲 Random 6 Mix
+                        🎲 Random {hostRoundCount} Mix
                       </button>
                     </div>
                   </div>
 
-                  {/* Pick 6 Games & Fresh Discovery Modes */}
+                  {/* Selected Round Order Lineup */}
+                  {selectedCats.length > 0 && (
+                    <div className="rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-3 space-y-2">
+                      <div className="flex items-center justify-between text-[11px] font-bold">
+                        <span>Round Order (Tap × to swap any slot)</span>
+                        <span className="text-[#76768C] tabular-nums">
+                          {selectedCats.length} / {hostRoundCount}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {selectedCats.map((cid, sIdx) => {
+                          const m = getTournamentCategoryMeta(cid);
+                          return (
+                            <button
+                              key={`${cid}-${sIdx}`}
+                              type="button"
+                              onClick={() => removeCategoryAt(sIdx)}
+                              className="inline-flex items-center gap-1 rounded-full bg-black/5 dark:bg-white/8 px-2.5 py-1 text-[10.5px] font-bold hover:bg-rose-500/15 hover:text-rose-600 cursor-pointer"
+                            >
+                              <span className="text-[#7C3AED] dark:text-violet-300">R{sIdx + 1}</span>
+                              <span>{m.emoji}</span>
+                              <span className="max-w-[96px] truncate">{m.shortTitle}</span>
+                              <span className="opacity-60">×</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Pick Games & Fresh Discovery Modes */}
                   <div className="space-y-3">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold">Choose 6 Games / Rounds</span>
+                      <span className="text-xs font-bold">
+                        Choose {hostRoundCount} Game{hostRoundCount === 1 ? '' : 's'} / Round
+                        {hostRoundCount === 1 ? '' : 's'}
+                      </span>
                       <span
                         className={`rounded-full px-2.5 py-0.5 text-[11px] font-extrabold tabular-nums ${
-                          selectedCats.length === 6
+                          selectedCats.length === hostRoundCount
                             ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                             : 'bg-[#EC4899]/15 text-[#EC4899]'
                         }`}
                       >
-                        {selectedCats.length} / 6
+                        {selectedCats.length} / {hostRoundCount}
                       </span>
                     </div>
 
@@ -3594,12 +3940,17 @@ export function SuperTournament() {
                       </p>
                       <div className="grid grid-cols-2 gap-2">
                         {TOURNAMENT_CATEGORIES.filter((c) => c.group === 'app-games').map((cat) => {
-                          const picked = selectedCats.includes(cat.id);
+                          const countPicked = selectedCats.filter((id) => id === cat.id).length;
+                          const picked = countPicked > 0;
                           return (
                             <button
                               key={cat.id}
                               type="button"
-                              onClick={() => toggleHostCategory(cat.id)}
+                              onClick={() =>
+                                picked && selectedCats.length < hostRoundCount
+                                  ? addRepeatCategory(cat.id)
+                                  : toggleHostCategory(cat.id)
+                              }
                               className={`flex min-h-[50px] items-center gap-2 rounded-2xl border px-3 py-1.5 text-left text-xs font-bold transition-all cursor-pointer ${
                                 picked
                                   ? 'border-[#EC4899] bg-[#EC4899]/12 text-[#EC4899]'
@@ -3608,7 +3959,11 @@ export function SuperTournament() {
                             >
                               <span className="text-lg shrink-0">{cat.emoji}</span>
                               <span className="min-w-0 flex-1 truncate">{cat.shortTitle}</span>
-                              {picked && <Check size={14} className="shrink-0" />}
+                              {picked && (
+                                <span className="shrink-0 text-[10px] font-extrabold tabular-nums">
+                                  {countPicked > 1 ? `×${countPicked}` : <Check size={14} />}
+                                </span>
+                              )}
                             </button>
                           );
                         })}
@@ -3621,12 +3976,17 @@ export function SuperTournament() {
                       </p>
                       <div className="grid grid-cols-2 gap-2">
                         {TOURNAMENT_CATEGORIES.filter((c) => c.group === 'fresh-visual').map((cat) => {
-                          const picked = selectedCats.includes(cat.id);
+                          const countPicked = selectedCats.filter((id) => id === cat.id).length;
+                          const picked = countPicked > 0;
                           return (
                             <button
                               key={cat.id}
                               type="button"
-                              onClick={() => toggleHostCategory(cat.id)}
+                              onClick={() =>
+                                picked && selectedCats.length < hostRoundCount
+                                  ? addRepeatCategory(cat.id)
+                                  : toggleHostCategory(cat.id)
+                              }
                               className={`flex min-h-[50px] items-center gap-2 rounded-2xl border px-3 py-1.5 text-left text-xs font-bold transition-all cursor-pointer ${
                                 picked
                                   ? 'border-[#EC4899] bg-[#EC4899]/12 text-[#EC4899]'
@@ -3635,7 +3995,11 @@ export function SuperTournament() {
                             >
                               <span className="text-lg shrink-0">{cat.emoji}</span>
                               <span className="min-w-0 flex-1 truncate">{cat.shortTitle}</span>
-                              {picked && <Check size={14} className="shrink-0" />}
+                              {picked && (
+                                <span className="shrink-0 text-[10px] font-extrabold tabular-nums">
+                                  {countPicked > 1 ? `×${countPicked}` : <Check size={14} />}
+                                </span>
+                              )}
                             </button>
                           );
                         })}
@@ -3667,7 +4031,8 @@ export function SuperTournament() {
                           {String(hostRoundSec % 60).padStart(2, '0')}s
                         </span>
                         <span className="text-[10.5px] font-semibold text-[#76768C]">
-                          20 Qs × {getTournamentDifficultyMeta(hostDifficulty).slotSeconds}s
+                          {hostQuestionsPerRound} Qs ×{' '}
+                          {getTournamentDifficultyMeta(hostDifficulty).slotSeconds}s
                         </span>
                       </div>
                     </div>
@@ -3675,7 +4040,12 @@ export function SuperTournament() {
 
                   {/* Editable Rules */}
                   <div className="space-y-2 rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4">
-                    <p className="text-xs font-bold">Tournament Rules</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold">Tournament Rules</p>
+                      <span className="text-[10.5px] font-semibold text-[#76768C]">
+                        Zero repeat · {TOURNAMENT_NO_REPEAT_WINDOW} tournaments
+                      </span>
+                    </div>
                     <ul className="space-y-1.5 text-xs text-[#525266] dark:text-[#B4B4C7]">
                       {hostRules.map((r, i) => (
                         <li key={i} className="flex items-start gap-2">

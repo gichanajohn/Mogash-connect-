@@ -492,7 +492,7 @@ function savePersistedUsedList(userKey: string, categoryId: string, list: string
  * secure shuffling before & after resolving so questions feel fresh for ages.
  */
 export async function buildVerifiedRoundDeck(
-  categoryId: GuessCategoryId,
+  categoryId: string,
   pool: GuessItem[],
   targetCount: number,
   onProgress?: (progress: DeckBuildProgress) => void,
@@ -644,9 +644,16 @@ export function buildEasyChoices(
       ? options.fallbackPool.filter((item) => item.gender === target.gender)
       : [];
 
-  // Prefer same gender in same category first, then same gender from fallback,
-  // and only as a last resort fill from same category (if group/untagged has < 3 entries).
+  // For structured brand categories, prefer distractors from the exact same subcategory first
+  // (e.g. Kenyan Banks vs Kenyan Banks, Smartphones vs Smartphones) for sharper gameplay!
+  const sameSubcategoryInPool = target.subcategory
+    ? sameGenderInPool.filter((item) => item.subcategory === target.subcategory)
+    : [];
+
+  // Prefer same subcategory first, then same gender in same category, then same gender from fallback,
+  // and only as a last resort fill from the full category pool.
   const orderedCandidates = [
+    ...pickFrom(sameSubcategoryInPool),
     ...pickFrom(sameGenderInPool),
     ...pickFrom(sameGenderInFallback),
     ...pickFrom(pool),

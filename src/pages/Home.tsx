@@ -15,16 +15,22 @@ import { StoriesRow } from '../components/StoriesRow';
 import { StoryViewer } from '../components/StoryViewer';
 import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
-import { useConversations } from '../hooks/useConversations';
 import { useFeed, type FeedTab } from '../hooks/useFeed';
-import { useNotifications } from '../hooks/useNotifications';
+import { getBadgeCounts, subscribeBadgeCounts } from '../lib/cache';
 import type { FeedPost, StoryGroup } from '../lib/types';
 
 export function Home() {
   const navigate = useNavigate();
   const { profile } = useAuth();
-  const { unreadCount } = useNotifications();
+  const [badges, setBadges] = useState(() => getBadgeCounts());
+  const unreadCount = badges.unreadNotifications;
+  const totalUnread = badges.unreadChats;
   const userCounty = profile?.county?.trim() || null;
+
+  useEffect(() => {
+    setBadges(getBadgeCounts());
+    return subscribeBadgeCounts(setBadges);
+  }, []);
 
   const [tab, setTab] = useState<FeedTab>('for_you');
   const {
@@ -52,7 +58,6 @@ export function Home() {
   } | null>(null);
   const [storiesRefreshTick, setStoriesRefreshTick] = useState(0);
   const [activeCommentsPost, setActiveCommentsPost] = useState<FeedPost | null>(null);
-  const { totalUnread } = useConversations();
   const postIds = useMemo(() => posts.map((p) => p.id), [posts]);
   const { musicMap, refreshPostMusic, removePostMusicLocal } = usePostMusicMap(postIds);
 
@@ -124,7 +129,7 @@ export function Home() {
           className="flex flex-1 flex-col min-w-0 max-w-full md:max-w-[720px] lg:max-w-[740px] xl:max-w-[680px]"
         >
         {/* Sticky Top Bar (Instagram Style) */}
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 backdrop-blur-md">
+        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b glass-hd px-4">
           <div
             className="flex items-center gap-1 cursor-pointer md:hidden"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
@@ -240,7 +245,7 @@ export function Home() {
         <div
           role="tablist"
           aria-label="Feed filter"
-          className="sticky top-14 z-20 grid grid-cols-4 border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 backdrop-blur-md"
+          className="sticky top-14 z-20 grid grid-cols-4 border-b glass-hd"
         >
           {(
             [

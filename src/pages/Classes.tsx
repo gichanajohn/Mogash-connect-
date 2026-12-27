@@ -431,7 +431,13 @@ export function Classes() {
               className="relative flex h-28 w-full items-center justify-center overflow-hidden rounded-2xl border border-dashed border-black/15 dark:border-white/20 bg-black/[0.03] dark:bg-[#0B0B12] cursor-pointer"
             >
               {coverPreview ? (
-                <img src={coverPreview} alt="Cover preview" className="h-full w-full object-cover" />
+                <img
+                  src={coverPreview}
+                  alt="Cover preview"
+                  referrerPolicy="no-referrer"
+                  decoding="async"
+                  className="h-full w-full object-cover"
+                />
               ) : (
                 <div className="flex flex-col items-center gap-1.5 text-xs text-[#76768C] dark:text-[#9898B0]">
                   <ImagePlus size={20} className="text-[#EC4899]" />

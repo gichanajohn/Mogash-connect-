@@ -27,6 +27,10 @@ import {
   getTieredTriviaForDifficulty,
   type TournamentDifficulty,
 } from './tournamentDifficulty';
+import {
+  dedupeQuestionOptions,
+  normalizeAntiRepeatKey,
+} from './tournamentAntiRepeat';
 import { WYR_200_LIST } from './wyr200';
 
 export type TournamentGameId =
@@ -287,6 +291,18 @@ const LEGACY_TO_TOURNAMENT_MAP: Record<string, TournamentGameId> = {
   'fashion-sportswear': 'tour-logos-brands',
   'food-drinks': 'tour-logos-brands',
   'gaming-brands': 'tour-logos-brands',
+  'brand-tech': 'tour-logos-brands',
+  'brand-cars': 'tour-logos-brands',
+  'brand-food': 'tour-logos-brands',
+  'brand-social': 'tour-logos-brands',
+  'brand-fashion': 'tour-logos-brands',
+  'brand-movies': 'tour-logos-brands',
+  'brand-gaming': 'tour-logos-brands',
+  'brand-finance': 'tour-logos-brands',
+  'brand-drinks': 'tour-logos-brands',
+  'brand-travel': 'tour-logos-brands',
+  'brand-retail': 'tour-logos-brands',
+  'brand-media': 'tour-logos-brands',
   'wild-animals': 'tour-wild-earth',
   'birds-sea-life': 'tour-wild-earth',
 };
@@ -536,38 +552,66 @@ async function buildVisualTournamentQuestions(
   targetCount: number,
   onProgress?: (loaded: number, target: number) => void,
   useLocalHistory = false,
-  difficulty: TournamentDifficulty = 'amateur'
+  difficulty: TournamentDifficulty = 'amateur',
+  excludedQuestionKeys?: Set<string>,
+  excludedAnswerKeys?: Set<string>
 ): Promise<TournamentQuestion[]> {
   const soloKeys = await getAllSoloGuessKeys();
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
+  const extQ = excludedQuestionKeys ?? new Set<string>();
+  const extA = excludedAnswerKeys ?? new Set<string>();
   const combinedExclude = new Set<string>(soloKeys);
   const meta = getTournamentCategoryMeta(catId);
 
-  let discovered: Array<GuessItem & { preResolvedUrl?: string }> = [];
-  const preferCuratedFirst = difficulty === 'amateur' || difficulty === 'pro';
+  const isAnswerOrVisualBlocked = (answer: string): boolean => {
+    const nk = normalizeText(answer);
+    const ak = normalizeAntiRepeatKey(answer);
+    const vk = normalizeAntiRepeatKey(`visual:${answer}`);
+    return (
+      prevUsed.has(nk) ||
+      extA.has(ak) ||
+      extQ.has(vk) ||
+      extQ.has(ak)
+    );
+  };
 
-  if (catId !== 'tour-flags-territories' && !preferCuratedFirst) {
+  let discovered: Array<GuessItem & { preResolvedUrl?: string }> = [];
+  const fallbackRawCheck = TOURNAMENT_EXCLUSIVE_FALLBACK_VISUALS[catId].filter((item) => {
+    const k = normalizeText(item.answer);
+    const wk = item.wikiTitle ? normalizeText(item.wikiTitle) : '';
+    return k && !soloKeys.has(k) && (!wk || !soloKeys.has(wk));
+  });
+  const unseenFallbackCount = fallbackRawCheck.filter((i) => !isAnswerOrVisualBlocked(i.answer)).length;
+  const preferCuratedFirst =
+    (difficulty === 'amateur' || difficulty === 'pro') && unseenFallbackCount >= targetCount;
+
+  // Query live Wikipedia categories whenever higher difficulty OR unseen curated items fall short!
+  if (catId !== 'tour-flags-territories' && (!preferCuratedFirst || unseenFallbackCount < targetCount)) {
     const wikiCats = WIKI_CATEGORY_POOLS[catId];
     const h = seedHash(seed);
-    const chosenCat = wikiCats[h % wikiCats.length];
-    const secondCat = wikiCats[(h + 1) % wikiCats.length];
-    const prefix1 = ALPHA_PREFIXES[h % ALPHA_PREFIXES.length];
-    const prefix2 = ALPHA_PREFIXES[(h >> 5) % ALPHA_PREFIXES.length];
-
     const opts = {
       isPerson: catId === 'tour-faces-world' || catId === 'tour-faces-football',
       isFootballer: catId === 'tour-faces-football',
       preferLogo: catId === 'tour-logos-brands',
     };
 
-    const batch1 = await fetchLiveWikiCategoryItems(chosenCat, prefix1, combinedExclude, opts);
-    discovered.push(...batch1);
-    onProgress?.(Math.min(targetCount, discovered.length), targetCount);
+    // Exclude already-used items during live discovery so every batch brings brand-new answers!
+    const liveExclude = new Set<string>(combinedExclude);
+    for (const a of extA) liveExclude.add(a);
 
-    if (discovered.length < targetCount + 6) {
-      const batch2 = await fetchLiveWikiCategoryItems(secondCat, prefix2, combinedExclude, opts);
-      discovered.push(...batch2);
+    const maxBatches = 4;
+    for (let b = 0; b < maxBatches; b += 1) {
+      const catPick = wikiCats[(h + b) % wikiCats.length];
+      const prefixPick = ALPHA_PREFIXES[(h + b * 5 + (h >> (b * 3))) % ALPHA_PREFIXES.length];
+      const batch = await fetchLiveWikiCategoryItems(catPick, prefixPick, liveExclude, opts);
+      for (const item of batch) {
+        if (!isAnswerOrVisualBlocked(item.answer)) {
+          discovered.push(item);
+          liveExclude.add(normalizeText(item.answer));
+        }
+      }
       onProgress?.(Math.min(targetCount, discovered.length), targetCount);
+      if (discovered.length >= targetCount + 8) break;
     }
   }
 
@@ -580,35 +624,32 @@ async function buildVisualTournamentQuestions(
   }
 
   // Fallback Tournament-Exclusive pool (STRICTLY filtered against soloKeys!)
-  const fallbackRaw = TOURNAMENT_EXCLUSIVE_FALLBACK_VISUALS[catId].filter((item) => {
-    const k = normalizeText(item.answer);
-    const wk = item.wikiTitle ? normalizeText(item.wikiTitle) : '';
-    return k && !soloKeys.has(k) && (!wk || !soloKeys.has(wk));
-  });
+  const fallbackRaw = fallbackRawCheck;
 
   // Sort unseen items ahead of previously used tournament items (while preserving seed determinism)
   const freshLive: Array<GuessItem & { preResolvedUrl?: string }> = [];
   const reusedLive: Array<GuessItem & { preResolvedUrl?: string }> = [];
   for (const item of seededShuffle(Array.from(deduped.values()), `${seed}-live`)) {
-    if (prevUsed.has(normalizeText(item.answer))) reusedLive.push(item);
+    if (isAnswerOrVisualBlocked(item.answer)) reusedLive.push(item);
     else freshLive.push(item);
   }
 
   const freshFallback: GuessItem[] = [];
   const reusedFallback: GuessItem[] = [];
   for (const item of seededShuffle(fallbackRaw, `${seed}-fb`)) {
-    if (prevUsed.has(normalizeText(item.answer))) reusedFallback.push(item);
+    if (isAnswerOrVisualBlocked(item.answer)) reusedFallback.push(item);
     else freshFallback.push(item);
   }
 
+  // ALWAYS prefer unseen (fresh) items across BOTH live and fallback pools before ever touching seen items
   const combinedPool: Array<GuessItem & { preResolvedUrl?: string }> = preferCuratedFirst
-    ? [...freshFallback, ...reusedFallback, ...freshLive, ...reusedLive].slice(
+    ? [...freshFallback, ...freshLive, ...reusedFallback, ...reusedLive].slice(
         0,
-        Math.max(targetCount * 2, 36)
+        Math.max(targetCount * 2, 48)
       )
     : [...freshLive, ...freshFallback, ...reusedLive, ...reusedFallback].slice(
         0,
-        Math.max(targetCount * 2, 36)
+        Math.max(targetCount * 2, 48)
       );
 
   // Separate items that already have verified Wikimedia thumbnails vs fallback items needing resolution
@@ -642,7 +683,7 @@ async function buildVisualTournamentQuestions(
   const distractPool: GuessItem[] = [...combinedPool, ...fallbackRaw];
 
   const questions: TournamentQuestion[] = chosenItems.map((entry, idx) => {
-    const options = buildEasyChoices(entry.item, distractPool, {
+    const rawOpts = buildEasyChoices(entry.item, distractPool, {
       seed: `${seed}-opt-${idx}-${entry.item.id}`,
       fallbackPool: fallbackRaw,
     });
@@ -654,7 +695,7 @@ async function buildVisualTournamentQuestions(
       imageUrl: entry.imageUrl,
       maskMode: entry.item.maskMode ?? meta.defaultMask ?? 'none',
       answer: entry.item.answer,
-      options,
+      options: dedupeQuestionOptions(rawOpts, entry.item.answer),
     };
   });
 
@@ -667,12 +708,23 @@ async function buildTriviaTournamentQuestions(
   targetCount: number,
   onProgress?: (loaded: number, target: number) => void,
   useLocalHistory = false,
-  difficulty: TournamentDifficulty = 'amateur'
+  difficulty: TournamentDifficulty = 'amateur',
+  excludedQuestionKeys?: Set<string>,
+  excludedAnswerKeys?: Set<string>
 ): Promise<TournamentQuestion[]> {
   const soloTrivia = getSoloTriviaSet();
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
+  const extQ = excludedQuestionKeys ?? new Set<string>();
+  const extA = excludedAnswerKeys ?? new Set<string>();
 
-  // Use clean, curated, difficulty-matched questions first (no obscure random Wikipedia clues!)
+  const isBlocked = (q: { question: string; answer: string }) => {
+    const nq = normalizeText(q.question);
+    const aq = normalizeAntiRepeatKey(q.question);
+    const aa = normalizeAntiRepeatKey(q.answer);
+    return prevUsed.has(nq) || extQ.has(aq) || (Boolean(aa) && extA.has(aa));
+  };
+
+  // Use clean, curated, difficulty-matched questions first
   const tieredBank = getTieredTriviaForDifficulty(difficulty).filter(
     (q) => !soloTrivia.has(normalizeText(q.question))
   );
@@ -680,22 +732,26 @@ async function buildTriviaTournamentQuestions(
     (q) => !soloTrivia.has(normalizeText(q.question))
   );
 
-  // Deduplicate by normalized question text so rounds never repeat prompts
+  // Deduplicate by normalized question AND normalized answer so neither repeats
   const primaryPool = seededShuffle(tieredBank, `${seed}-tier-${difficulty}`);
   const secondaryPool = seededShuffle(generalCleanBank, `${seed}-btr`);
 
-  const unseenPrimary = primaryPool.filter((q) => !prevUsed.has(normalizeText(q.question)));
-  const seenPrimary = primaryPool.filter((q) => prevUsed.has(normalizeText(q.question)));
-  const unseenSecondary = secondaryPool.filter((q) => !prevUsed.has(normalizeText(q.question)));
-  const seenSecondary = secondaryPool.filter((q) => prevUsed.has(normalizeText(q.question)));
+  const unseenPrimary = primaryPool.filter((q) => !isBlocked(q));
+  const unseenSecondary = secondaryPool.filter((q) => !isBlocked(q));
+  const seenPrimary = primaryPool.filter((q) => isBlocked(q));
+  const seenSecondary = secondaryPool.filter((q) => isBlocked(q));
 
   const orderedMap = new Map<
     string,
     { id: string; tag: string; question: string; answer: string; options: [string, string, string, string] }
   >();
-  for (const q of [...unseenPrimary, ...seenPrimary, ...unseenSecondary, ...seenSecondary]) {
+  const usedAnswers = new Set<string>();
+  for (const q of [...unseenPrimary, ...unseenSecondary, ...seenPrimary, ...seenSecondary]) {
     const k = normalizeText(q.question);
-    if (!orderedMap.has(k)) orderedMap.set(k, q);
+    const ak = normalizeAntiRepeatKey(q.answer);
+    if (orderedMap.has(k) || (ak && usedAnswers.has(ak))) continue;
+    orderedMap.set(k, q);
+    if (ak) usedAnswers.add(ak);
     if (orderedMap.size >= targetCount) break;
   }
 
@@ -708,7 +764,7 @@ async function buildTriviaTournamentQuestions(
     badgeLabel: q.tag,
     prompt: q.question,
     answer: q.answer,
-    options: seededShuffle(q.options, `${seed}-topt-${idx}`),
+    options: dedupeQuestionOptions(seededShuffle(q.options, `${seed}-topt-${idx}`), q.answer),
   }));
 }
 
@@ -717,10 +773,14 @@ async function buildShengTournamentQuestions(
   targetCount: number,
   onProgress?: (loaded: number, target: number) => void,
   useLocalHistory = false,
-  difficulty: TournamentDifficulty = 'amateur'
+  difficulty: TournamentDifficulty = 'amateur',
+  excludedQuestionKeys?: Set<string>,
+  excludedAnswerKeys?: Set<string>
 ): Promise<TournamentQuestion[]> {
   const entries = await loadCsvShengEntries();
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
+  const extQ = excludedQuestionKeys ?? new Set<string>();
+  const extA = excludedAnswerKeys ?? new Set<string>();
 
   // Filter Sheng complexity gently by difficulty tier so Amateur/Pro get clear everyday slang
   const validEntries = entries.filter(
@@ -742,9 +802,30 @@ async function buildShengTournamentQuestions(
           : validEntries
         : validEntries;
 
-  const shuffled = seededShuffle(primaryPool, `${seed}-sheng-${difficulty}`);
-  const unseen = shuffled.filter((e) => !prevUsed.has(normalizeText(`sheng:${e.word}`)));
-  const seen = shuffled.filter((e) => prevUsed.has(normalizeText(`sheng:${e.word}`)));
+  const isBlocked = (e: { word: string; meaning: string }) => {
+    const k = normalizeText(`sheng:${e.word}`);
+    const qk = normalizeAntiRepeatKey(`sheng:${e.word}`);
+    const ak = normalizeAntiRepeatKey(e.meaning);
+    return prevUsed.has(k) || extQ.has(qk) || (Boolean(ak) && extA.has(ak));
+  };
+
+  // Pull from ALL valid entries if primary tier runs low after multiple tournaments
+  const primaryShuffled = seededShuffle(primaryPool, `${seed}-sheng-${difficulty}`);
+  const fullShuffled = seededShuffle(validEntries, `${seed}-sheng-all`);
+  const unseen: typeof validEntries = [];
+  const seen: typeof validEntries = [];
+  const usedWords = new Set<string>();
+  const usedMeanings = new Set<string>();
+
+  for (const e of [...primaryShuffled, ...fullShuffled]) {
+    const wk = normalizeAntiRepeatKey(e.word);
+    const mk = normalizeAntiRepeatKey(e.meaning);
+    if (!wk || usedWords.has(wk) || (mk && usedMeanings.has(mk))) continue;
+    usedWords.add(wk);
+    if (mk) usedMeanings.add(mk);
+    if (isBlocked(e)) seen.push(e);
+    else unseen.push(e);
+  }
   const picked = [...unseen, ...seen].slice(0, targetCount);
 
   onProgress?.(picked.length, targetCount);
@@ -786,27 +867,44 @@ function buildEmojiTournamentQuestions(
   targetCount: number,
   onProgress?: (loaded: number, target: number) => void,
   useLocalHistory = false,
-  difficulty: TournamentDifficulty = 'amateur'
+  difficulty: TournamentDifficulty = 'amateur',
+  excludedQuestionKeys?: Set<string>,
+  excludedAnswerKeys?: Set<string>
 ): TournamentQuestion[] {
   const soloEmojiAnswers = getSoloEmojiSet();
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
+  const extQ = excludedQuestionKeys ?? new Set<string>();
+  const extA = excludedAnswerKeys ?? new Set<string>();
 
   const cleanBank = TOURNAMENT_EMOJI_BANK.filter(
     (e) => !soloEmojiAnswers.has(normalizeText(e.answer))
   );
-  // Shorter/familiar answers first on Amateur & Pro for fair pacing
   const sortedByClarity =
     difficulty === 'amateur' || difficulty === 'pro'
       ? [...cleanBank].sort((a, b) => a.answer.length - b.answer.length)
       : cleanBank;
 
-  const poolForOrder =
+  const primaryPool =
     difficulty === 'amateur'
       ? seededShuffle(sortedByClarity.slice(0, Math.max(targetCount + 12, 32)), `${seed}-em-easy`)
       : seededShuffle(cleanBank, `${seed}-emoji-${difficulty}`);
+  const backupPool = seededShuffle(cleanBank, `${seed}-emoji-all`);
 
-  const unseen = poolForOrder.filter((e) => !prevUsed.has(normalizeText(e.answer)));
-  const seen = poolForOrder.filter((e) => prevUsed.has(normalizeText(e.answer)));
+  const isBlocked = (e: { answer: string }) =>
+    prevUsed.has(normalizeText(e.answer)) ||
+    extA.has(normalizeAntiRepeatKey(e.answer)) ||
+    extQ.has(normalizeAntiRepeatKey(e.answer));
+
+  const seenAns = new Set<string>();
+  const unseen: typeof cleanBank = [];
+  const seen: typeof cleanBank = [];
+  for (const e of [...primaryPool, ...backupPool]) {
+    const ak = normalizeAntiRepeatKey(e.answer);
+    if (!ak || seenAns.has(ak)) continue;
+    seenAns.add(ak);
+    if (isBlocked(e)) seen.push(e);
+    else unseen.push(e);
+  }
   const picked = [...unseen, ...seen].slice(0, targetCount);
 
   onProgress?.(picked.length, targetCount);
@@ -848,12 +946,20 @@ async function buildCaptionTournamentQuestions(
   seed: string,
   targetCount: number,
   onProgress?: (loaded: number, target: number) => void,
-  useLocalHistory = false
+  useLocalHistory = false,
+  excludedQuestionKeys?: Set<string>,
+  excludedAnswerKeys?: Set<string>
 ): Promise<TournamentQuestion[]> {
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
+  const extQ = excludedQuestionKeys ?? new Set<string>();
+  const extA = excludedAnswerKeys ?? new Set<string>();
   const shuffled = seededShuffle(TOURNAMENT_CAPTION_BANK, `${seed}-caption`);
-  const unseen = shuffled.filter((c) => !prevUsed.has(normalizeText(c.winningCaption)));
-  const seen = shuffled.filter((c) => prevUsed.has(normalizeText(c.winningCaption)));
+  const isBlocked = (c: { winningCaption: string; sceneHint: string }) =>
+    prevUsed.has(normalizeText(c.winningCaption)) ||
+    extA.has(normalizeAntiRepeatKey(c.winningCaption)) ||
+    extQ.has(normalizeAntiRepeatKey(c.sceneHint));
+  const unseen = shuffled.filter((c) => !isBlocked(c));
+  const seen = shuffled.filter((c) => isBlocked(c));
   const picked = [...unseen, ...seen].slice(0, targetCount);
 
   // Batch fetch scene thumbnails cleanly from Wikipedia in one single HTTP request
@@ -919,16 +1025,24 @@ function buildWyrTournamentQuestions(
   seed: string,
   targetCount: number,
   onProgress?: (loaded: number, target: number) => void,
-  useLocalHistory = false
+  useLocalHistory = false,
+  excludedQuestionKeys?: Set<string>,
+  excludedAnswerKeys?: Set<string>
 ): TournamentQuestion[] {
   const soloWyr = getSoloWyrSet();
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
+  const extQ = excludedQuestionKeys ?? new Set<string>();
+  const extA = excludedAnswerKeys ?? new Set<string>();
   const clean = TOURNAMENT_WYR_BANK.filter(
     (w) => !soloWyr.has(normalizeText(`${w.optionA} ${w.optionB}`))
   );
   const shuffled = seededShuffle(clean, `${seed}-wyr`);
-  const unseen = shuffled.filter((w) => !prevUsed.has(normalizeText(w.optionA)));
-  const seen = shuffled.filter((w) => prevUsed.has(normalizeText(w.optionA)));
+  const isBlocked = (w: { optionA: string; optionB: string }) =>
+    prevUsed.has(normalizeText(w.optionA)) ||
+    extA.has(normalizeAntiRepeatKey(w.optionA)) ||
+    extQ.has(normalizeAntiRepeatKey(`${w.optionA} OR ${w.optionB}`));
+  const unseen = shuffled.filter((w) => !isBlocked(w));
+  const seen = shuffled.filter((w) => isBlocked(w));
   const picked = [...unseen, ...seen].slice(0, targetCount);
 
   onProgress?.(picked.length, targetCount);
@@ -948,14 +1062,18 @@ function buildNhieTournamentQuestions(
   seed: string,
   targetCount: number,
   onProgress?: (loaded: number, target: number) => void,
-  useLocalHistory = false
+  useLocalHistory = false,
+  excludedQuestionKeys?: Set<string>
 ): TournamentQuestion[] {
   const soloNhie = getSoloNhieSet();
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
+  const extQ = excludedQuestionKeys ?? new Set<string>();
   const clean = TOURNAMENT_NHIE_BANK.filter((n) => !soloNhie.has(normalizeText(n.statement)));
   const shuffled = seededShuffle(clean, `${seed}-nhie`);
-  const unseen = shuffled.filter((n) => !prevUsed.has(normalizeText(n.statement)));
-  const seen = shuffled.filter((n) => prevUsed.has(normalizeText(n.statement)));
+  const isBlocked = (n: { statement: string }) =>
+    prevUsed.has(normalizeText(n.statement)) || extQ.has(normalizeAntiRepeatKey(n.statement));
+  const unseen = shuffled.filter((n) => !isBlocked(n));
+  const seen = shuffled.filter((n) => isBlocked(n));
   const picked = [...unseen, ...seen].slice(0, targetCount);
 
   onProgress?.(picked.length, targetCount);
@@ -974,12 +1092,16 @@ function buildTruthDareTournamentQuestions(
   seed: string,
   targetCount: number,
   onProgress?: (loaded: number, target: number) => void,
-  useLocalHistory = false
+  useLocalHistory = false,
+  excludedQuestionKeys?: Set<string>
 ): TournamentQuestion[] {
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
+  const extQ = excludedQuestionKeys ?? new Set<string>();
   const shuffled = seededShuffle(TOURNAMENT_TRUTH_DARE_BANK, `${seed}-td`);
-  const unseen = shuffled.filter((t) => !prevUsed.has(normalizeText(t.text)));
-  const seen = shuffled.filter((t) => prevUsed.has(normalizeText(t.text)));
+  const isBlocked = (t: { text: string }) =>
+    prevUsed.has(normalizeText(t.text)) || extQ.has(normalizeAntiRepeatKey(t.text));
+  const unseen = shuffled.filter((t) => !isBlocked(t));
+  const seen = shuffled.filter((t) => isBlocked(t));
   const picked = [...unseen, ...seen].slice(0, targetCount);
 
   onProgress?.(picked.length, targetCount);
@@ -1006,11 +1128,18 @@ export async function buildTournamentRoundQuestions(
   seed: string,
   targetCount: number,
   onProgress?: (loaded: number, target: number) => void,
-  options?: { useLocalHistory?: boolean; difficulty?: TournamentDifficulty }
+  options?: {
+    useLocalHistory?: boolean;
+    difficulty?: TournamentDifficulty;
+    excludedQuestionKeys?: Set<string>;
+    excludedAnswerKeys?: Set<string>;
+  }
 ): Promise<TournamentQuestion[]> {
   const catId = resolveTournamentCategoryId(rawCategoryId);
   const useLocal = Boolean(options?.useLocalHistory);
   const difficulty: TournamentDifficulty = options?.difficulty ?? 'amateur';
+  const extQ = options?.excludedQuestionKeys;
+  const extA = options?.excludedAnswerKeys;
 
   switch (catId) {
     case 'tour-faces-world':
@@ -1025,29 +1154,55 @@ export async function buildTournamentRoundQuestions(
         targetCount,
         onProgress,
         useLocal,
-        difficulty
+        difficulty,
+        extQ,
+        extA
       );
 
     case 'game-trivia':
-      return buildTriviaTournamentQuestions(seed, targetCount, onProgress, useLocal, difficulty);
+      return buildTriviaTournamentQuestions(
+        seed,
+        targetCount,
+        onProgress,
+        useLocal,
+        difficulty,
+        extQ,
+        extA
+      );
 
     case 'game-sheng':
-      return buildShengTournamentQuestions(seed, targetCount, onProgress, useLocal, difficulty);
+      return buildShengTournamentQuestions(
+        seed,
+        targetCount,
+        onProgress,
+        useLocal,
+        difficulty,
+        extQ,
+        extA
+      );
 
     case 'game-emoji':
-      return buildEmojiTournamentQuestions(seed, targetCount, onProgress, useLocal, difficulty);
+      return buildEmojiTournamentQuestions(
+        seed,
+        targetCount,
+        onProgress,
+        useLocal,
+        difficulty,
+        extQ,
+        extA
+      );
 
     case 'game-caption':
-      return buildCaptionTournamentQuestions(seed, targetCount, onProgress, useLocal);
+      return buildCaptionTournamentQuestions(seed, targetCount, onProgress, useLocal, extQ, extA);
 
     case 'game-wyr':
-      return buildWyrTournamentQuestions(seed, targetCount, onProgress, useLocal);
+      return buildWyrTournamentQuestions(seed, targetCount, onProgress, useLocal, extQ, extA);
 
     case 'game-nhie':
-      return buildNhieTournamentQuestions(seed, targetCount, onProgress, useLocal);
+      return buildNhieTournamentQuestions(seed, targetCount, onProgress, useLocal, extQ);
 
     case 'game-truth-dare':
-      return buildTruthDareTournamentQuestions(seed, targetCount, onProgress, useLocal);
+      return buildTruthDareTournamentQuestions(seed, targetCount, onProgress, useLocal, extQ);
 
     case 'game-tap-battle':
       onProgress?.(1, 1);

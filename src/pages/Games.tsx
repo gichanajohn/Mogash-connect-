@@ -20,6 +20,7 @@ import {
 import { AnimatePresence } from 'motion/react';
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import gamesArenaHero from '../assets/images/games_arena_hero_1798373294859.jpg';
 import { SendToFriendSheet } from '../components/SendToFriendSheet';
 import { useXP } from '../hooks/useXP';
 import { buildAppShareUrl } from '../lib/cache';
@@ -247,26 +248,20 @@ export function Games() {
   return (
     <div className="mx-auto w-full max-w-5xl space-y-5 pb-6">
       {/* Compact Progression & Quick Challenge Bar */}
-      <section className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-w-0">
-          <div className="min-w-0">
-            <p className="font-display text-sm font-bold text-[#111118] dark:text-white truncate">
-              Lv {levelInfo.level} · {levelInfo.name} {levelInfo.emoji}
-            </p>
-            <p className="text-xs text-[#76768C] dark:text-[#9898B0] tabular-nums">
-              {xp.toLocaleString()} XP total · {GAMES.length} games ready
-            </p>
-          </div>
-          <span className="inline-flex items-center gap-1 rounded-full bg-[#F59E0B]/12 px-3 py-1 text-xs font-bold text-[#F59E0B] tabular-nums shrink-0">
-            <Flame size={13} className="fill-[#F59E0B]" />
-            <span>{streak}d streak</span>
-          </span>
+      <section className="surface-hd flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-3xl p-4 sm:p-5">
+        <div className="min-w-0 space-y-0.5">
+          <p className="font-display text-sm sm:text-base font-bold text-[#0D0D14] dark:text-[#F6F6FB] truncate">
+            Lv {levelInfo.level} · {levelInfo.name} {levelInfo.emoji}
+          </p>
+          <p className="text-xs text-[#6C6C84] dark:text-[#9C9CB8] tabular-nums">
+            {xp.toLocaleString()} XP · {streak}d streak · {GAMES.length} games ready
+          </p>
         </div>
 
         <button
           type="button"
           onClick={() => setInvitePickerOpen(true)}
-          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-brand-gradient px-4 text-xs font-bold text-white shadow-brand-glow active:scale-[0.98] transition-transform cursor-pointer"
+          className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-2xl bg-brand-gradient px-5 text-xs font-bold text-white shadow-brand-glow active:scale-[0.98] transition-transform cursor-pointer"
         >
           <Send size={14} />
           <span>Challenge a Friend</span>
@@ -275,14 +270,14 @@ export function Games() {
 
       {/* Search & Category Filters */}
       <div className="space-y-3">
-        <div className="flex items-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
-          <Search size={16} className="shrink-0 text-[#76768C]" />
+        <div className="surface-hd flex items-center rounded-2xl px-3.5 focus-within:border-[#EC4899]">
+          <Search size={16} className="shrink-0 text-[#6C6C84]" />
           <input
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search games, duels, or quizzes..."
-            className="min-h-[44px] w-full bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
+            className="min-h-[44px] w-full bg-transparent px-2.5 text-sm text-[#0D0D14] dark:text-[#F6F6FB] placeholder:text-[#6C6C84] dark:placeholder:text-[#8484A0] focus:outline-none"
           />
           {searchQuery && (
             <button
@@ -329,22 +324,36 @@ export function Games() {
           <button
             type="button"
             onClick={() => navigate(featured.route)}
-            className={`relative w-full overflow-hidden rounded-3xl bg-gradient-to-br ${featured.accent} p-5 sm:p-6 text-left text-white shadow-xl hover:brightness-105 transition-all cursor-pointer`}
+            className="group relative flex min-h-[210px] sm:min-h-[240px] w-full items-end overflow-hidden rounded-3xl border border-white/12 bg-[#090912] p-5 sm:p-7 text-left text-white shadow-[0_24px_60px_-20px_rgba(124,58,237,0.5)] cursor-pointer"
           >
-            <div className="flex items-start justify-between gap-4">
+            <img
+              src={gamesArenaHero}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 h-full w-full object-cover object-center transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-r from-[#07070E]/92 via-[#07070E]/68 to-[#07070E]/20"
+            />
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-t from-[#07070E]/82 via-transparent to-transparent"
+            />
+            <div className="relative z-10 flex w-full items-end justify-between gap-4">
               <div className="space-y-2 max-w-lg">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-white/90">
-                  <FeaturedIcon size={13} />
+                <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300/95">
+                  <FeaturedIcon size={14} />
                   <span>{featured.category} · {featured.aiLabel}</span>
-                </span>
-                <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight">
+                </p>
+                <h2 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-white drop-shadow-sm">
                   {featured.title}
                 </h2>
-                <p className="text-xs sm:text-sm text-white/92 leading-relaxed">
+                <p className="text-xs sm:text-sm text-white/85 leading-relaxed max-w-md">
                   {featured.description}
                 </p>
               </div>
-              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-white/20 backdrop-blur-sm">
+              <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/20 bg-white/12 backdrop-blur-xl transition-transform duration-200 group-hover:translate-x-0.5">
                 <ArrowRight size={22} />
               </span>
             </div>
@@ -435,7 +444,7 @@ export function Games() {
                   key={game.id}
                   type="button"
                   onClick={() => navigate(game.route)}
-                  className="group flex flex-col items-start gap-3 rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4 text-left hover:border-[#EC4899]/50 transition-all cursor-pointer"
+                  className="group surface-hd surface-hd-interactive flex flex-col items-start gap-3 rounded-3xl p-4 sm:p-5 text-left cursor-pointer"
                 >
                   <div className="flex w-full items-center justify-between gap-2">
                     <span

@@ -19,7 +19,6 @@ import {
   User,
   X,
 } from 'lucide-react';
-import QRCode from 'qrcode';
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
@@ -83,13 +82,24 @@ export function DesktopSidebar() {
 
   useEffect(() => {
     if (!inviteModalOpen || !inviteShareUrl) return;
-    QRCode.toDataURL(inviteShareUrl, {
-      width: 240,
-      margin: 2,
-      color: { dark: '#111118', light: '#FFFFFF' },
-    })
-      .then((url) => setInviteQrUrl(url))
-      .catch(() => setInviteQrUrl(null));
+    let active = true;
+    import('qrcode')
+      .then((mod) =>
+        mod.default.toDataURL(inviteShareUrl, {
+          width: 240,
+          margin: 2,
+          color: { dark: '#111118', light: '#FFFFFF' },
+        })
+      )
+      .then((url) => {
+        if (active) setInviteQrUrl(url);
+      })
+      .catch(() => {
+        if (active) setInviteQrUrl(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [inviteModalOpen, inviteShareUrl]);
 
   const handleCloseCreate = useCallback(() => setCreateOpen(false), []);
@@ -222,7 +232,7 @@ export function DesktopSidebar() {
     <>
       <aside
         aria-label="Desktop navigation"
-        className="hidden md:flex fixed inset-y-0 left-0 z-40 md:w-[224px] lg:w-[256px] xl:w-[272px] flex-col border-r border-black/8 dark:border-white/8 bg-white/95 dark:bg-[#111119]/95 backdrop-blur-xl select-none"
+        className="hidden md:flex fixed inset-y-0 left-0 z-40 md:w-[224px] lg:w-[256px] xl:w-[272px] flex-col border-r glass-hd select-none"
       >
         {/* Brand Header */}
         <div className="flex h-16 shrink-0 items-center px-5 border-b border-black/6 dark:border-white/8">

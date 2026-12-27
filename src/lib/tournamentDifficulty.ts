@@ -21,7 +21,14 @@ export interface TournamentDifficultyMeta {
 }
 
 export const TOURNAMENT_QUESTIONS_PER_ROUND = 20;
-export const TOURNAMENT_REVEAL_SECONDS = 3;
+export const TOURNAMENT_REVEAL_SECONDS = 5;
+export const TOURNAMENT_INTERMISSION_SECONDS = 6;
+export const TOURNAMENT_LOBBY_COUNTDOWN_SECONDS = 6;
+export const TOURNAMENT_MIN_ROUNDS = 1;
+export const TOURNAMENT_MAX_ROUNDS = 15;
+export const TOURNAMENT_DEFAULT_ROUNDS = 6;
+export const TOURNAMENT_MIN_QUESTIONS = 10;
+export const TOURNAMENT_MAX_QUESTIONS = 30;
 
 export const TOURNAMENT_DIFFICULTIES: TournamentDifficultyMeta[] = [
   {
@@ -173,6 +180,55 @@ export function parseTournamentDifficulty(rules: string[] | null | undefined): T
 export function stripDifficultyRule(rules: string[] | null | undefined): string[] {
   if (!Array.isArray(rules)) return [];
   return rules.filter((r) => !/^difficulty(?:\s+level)?\s*:/i.test(String(r ?? '').trim()));
+}
+
+const QUESTIONS_RULE_PREFIX = 'Questions Per Round:';
+
+export function clampTournamentRounds(n: number | null | undefined): number {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return TOURNAMENT_DEFAULT_ROUNDS;
+  return Math.max(TOURNAMENT_MIN_ROUNDS, Math.min(TOURNAMENT_MAX_ROUNDS, Math.round(num)));
+}
+
+export function clampQuestionsPerRound(n: number | null | undefined): number {
+  const num = Number(n);
+  if (!Number.isFinite(num)) return TOURNAMENT_QUESTIONS_PER_ROUND;
+  return Math.max(TOURNAMENT_MIN_QUESTIONS, Math.min(TOURNAMENT_MAX_QUESTIONS, Math.round(num)));
+}
+
+export function computeTournamentRoundDurationSec(
+  difficulty: TournamentDifficulty | string | null | undefined,
+  questionsPerRound: number = TOURNAMENT_QUESTIONS_PER_ROUND
+): number {
+  const meta = getTournamentDifficultyMeta(difficulty);
+  const safeQ = clampQuestionsPerRound(questionsPerRound);
+  return safeQ * meta.slotSeconds;
+}
+
+export function formatQuestionsPerRoundRule(count: number): string {
+  const safeQ = clampQuestionsPerRound(count);
+  return `${QUESTIONS_RULE_PREFIX} ${safeQ}`;
+}
+
+/**
+ * Safely extracts the custom questions-per-round count stored inside `super_tournaments.rules`
+ * so existing rooms and databases work cleanly with zero extra schema columns.
+ */
+export function parseQuestionsPerRound(rules: string[] | null | undefined): number {
+  if (!Array.isArray(rules)) return TOURNAMENT_QUESTIONS_PER_ROUND;
+  for (const raw of rules) {
+    const line = String(raw ?? '').trim();
+    const match = line.match(/^questions?\s*(?:per\s*round)?\s*:\s*(\d+)/i);
+    if (match?.[1]) {
+      return clampQuestionsPerRound(Number(match[1]));
+    }
+  }
+  return TOURNAMENT_QUESTIONS_PER_ROUND;
+}
+
+export function stripQuestionsPerRoundRule(rules: string[] | null | undefined): string[] {
+  if (!Array.isArray(rules)) return [];
+  return rules.filter((r) => !/^questions?\s*(?:per\s*round)?\s*:/i.test(String(r ?? '').trim()));
 }
 
 export function calculateTournamentQuestionPoints(params: {

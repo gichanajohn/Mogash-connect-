@@ -1,5 +1,4 @@
 import { Check, Clapperboard, Copy, Home, Menu, Plus, Search, X } from 'lucide-react';
-import QRCode from 'qrcode';
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
@@ -41,13 +40,24 @@ export function BottomNav() {
 
   useEffect(() => {
     if (!inviteModalOpen || !inviteShareUrl) return;
-    QRCode.toDataURL(inviteShareUrl, {
-      width: 240,
-      margin: 2,
-      color: { dark: '#111118', light: '#FFFFFF' },
-    })
-      .then((url) => setInviteQrUrl(url))
-      .catch(() => setInviteQrUrl(null));
+    let active = true;
+    import('qrcode')
+      .then((mod) =>
+        mod.default.toDataURL(inviteShareUrl, {
+          width: 240,
+          margin: 2,
+          color: { dark: '#111118', light: '#FFFFFF' },
+        })
+      )
+      .then((url) => {
+        if (active) setInviteQrUrl(url);
+      })
+      .catch(() => {
+        if (active) setInviteQrUrl(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [inviteModalOpen, inviteShareUrl]);
 
   const handleCloseCreate = useCallback(() => setCreateOpen(false), []);
@@ -92,10 +102,10 @@ export function BottomNav() {
     <>
       <nav
         aria-label="Primary navigation"
-        className={`md:hidden fixed bottom-0 left-1/2 z-40 w-full max-w-[480px] -translate-x-1/2 border-t backdrop-blur-lg pb-safe sm:rounded-b-[28px] ${
+        className={`md:hidden fixed bottom-0 left-1/2 z-40 w-full max-w-[480px] -translate-x-1/2 border-t pb-safe sm:rounded-b-[28px] ${
           isReelsRoute
-            ? 'border-white/10 bg-black/92 text-white'
-            : 'border-black/8 dark:border-white/8 bg-white/95 dark:bg-[#15151F]/95'
+            ? 'border-white/12 bg-black/88 backdrop-blur-2xl text-white'
+            : 'glass-hd'
         }`}
       >
         <div className="grid h-14 grid-cols-5 items-center px-1">

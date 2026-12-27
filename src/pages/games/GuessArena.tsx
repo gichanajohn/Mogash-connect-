@@ -24,6 +24,11 @@ import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { LogoMaskOverlay } from '../../components/games/LogoMaskOverlay';
 import { useAuth } from '../../hooks/useAuth';
 import {
+  getBrandSubcategories,
+  isBrandCsvCategoryId,
+  type BrandCsvCategoryId,
+} from '../../lib/csvBrands';
+import {
   getCategoryMeta,
   GUESS_CATEGORIES,
   GUESS_GROUPS,
@@ -49,6 +54,7 @@ import type { GameLeaderboardEntry } from '../../lib/types';
 
 type GameMode = 'easy' | 'hard';
 type GameStage = 'home' | 'loading' | 'error' | 'playing' | 'finished';
+type LogoHideMode = 'smart' | 'strict' | 'off';
 
 interface RoundFeedback {
   status: 'correct' | 'wrong' | 'skipped' | 'timeout';
@@ -131,8 +137,12 @@ export function GuessArena() {
   // Home selection state
   const [activeGroup, setActiveGroup] = useState<GuessGroupId>('all');
   const [mode, setMode] = useState<GameMode>('easy');
-  const [hideLogoText, setHideLogoText] = useState(true);
+  const [logoHideMode, setLogoHideMode] = useState<LogoHideMode>('smart');
   const [selectedCategory, setSelectedCategory] = useState<GuessCategoryId>('football-legends');
+  const [selectedSubcategory, setSelectedSubcategory] = useState<string>('all');
+  const [brandSheetCategory, setBrandSheetCategory] = useState<BrandCsvCategoryId | null>(null);
+  const [brandSubcategories, setBrandSubcategories] = useState<Array<{ name: string; count: number }>>([]);
+  const [brandSubLoading, setBrandSubLoading] = useState(false);
   const [personalBests, setPersonalBests] = useState<Partial<Record<GuessCategoryId, number>>>(
     () => getPersonalBests()
   );
@@ -223,14 +233,33 @@ export function GuessArena() {
     return buildEasyChoices(currentItem, pool);
   }, [categoryPool, currentItem, deck, mode]);
 
+  const openBrandCategorySheet = useCallback(async (categoryId: BrandCsvCategoryId) => {
+    setBrandSheetCategory(categoryId);
+    setBrandSubLoading(true);
+    try {
+      const subs = await getBrandSubcategories(categoryId);
+      setBrandSubcategories(subs);
+    } catch {
+      setBrandSubcategories([]);
+    } finally {
+      setBrandSubLoading(false);
+    }
+  }, []);
+
   const startCategoryRound = useCallback(
-    async (categoryId: GuessCategoryId, nextMode: GameMode = mode) => {
+    async (
+      categoryId: GuessCategoryId,
+      nextMode: GameMode = mode,
+      subcategory: string = 'all'
+    ) => {
       if (advanceTimerRef.current) {
         window.clearTimeout(advanceTimerRef.current);
         advanceTimerRef.current = null;
       }
 
+      setBrandSheetCategory(null);
       setSelectedCategory(categoryId);
+      setSelectedSubcategory(subcategory);
       setMode(nextMode);
       setStage('loading');
       setErrorMsg(null);
@@ -238,17 +267,23 @@ export function GuessArena() {
       scoreSavedRef.current = false;
 
       try {
-        const pool = await loadCategoryItems(categoryId);
+        const pool = await loadCategoryItems(categoryId, subcategory);
         if (pool.length < 4) {
           throw new Error('Not enough items in this category yet.');
         }
-        setCategoryPool(pool);
+        // Keep full category pool for richer choices when a subcategory is small
+        const fullPool =
+          subcategory !== 'all' && isBrandCsvCategoryId(categoryId)
+            ? await loadCategoryItems(categoryId, 'all')
+            : pool;
+        setCategoryPool(fullPool.length >= pool.length ? fullPool : pool);
 
         const meta = getCategoryMeta(categoryId);
+        const targetDeckSize = Math.min(ROUND_SIZE, pool.length);
         const verified = await buildVerifiedRoundDeck(
-          categoryId,
+          subcategory !== 'all' ? `${categoryId}:${subcategory}` : categoryId,
           pool,
-          ROUND_SIZE,
+          targetDeckSize,
           (prog) => {
             setLoadProgress(prog);
           },
@@ -517,10 +552,13 @@ export function GuessArena() {
         ? 'object-cover object-center'
         : 'object-contain p-8';
 
+  const isLogoOrCrest = currentMeta.imageKind === 'logo' || currentMeta.imageKind === 'crest';
   const activeMaskMode: LogoMaskMode =
-    hideLogoText && !feedback && currentItem
+    logoHideMode !== 'off' && !feedback && currentItem && isLogoOrCrest
       ? currentItem.maskMode ?? currentMeta.defaultMask ?? 'none'
       : 'none';
+  const showStrictVeil =
+    logoHideMode === 'strict' && !feedback && Boolean(currentItem) && isLogoOrCrest;
 
   const shareText = `🎯 I scored ${score} pts (${correctCount}/${deck.length}) on "${currentMeta.title}" in Face & Logo Guess! Can you beat my score?`;
 
@@ -617,26 +655,38 @@ export function GuessArena() {
                 </button>
               </div>
 
-              {/* Hide Text on Logos Toggle */}
-              <button
-                type="button"
-                onClick={() => setHideLogoText((v) => !v)}
-                className="flex min-h-[44px] w-full items-center justify-between rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 text-xs font-semibold cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-2 text-[#111118] dark:text-[#F5F5FA]">
-                  <EyeOff size={15} className={hideLogoText ? 'text-[#EC4899]' : 'text-[#76768C]'} />
-                  <span>Hide club &amp; brand names inside logos</span>
+              {/* Hide Names on Logos Mode Selector (Smart / Strict / Off) */}
+              <div className="flex min-h-[46px] w-full items-center justify-between gap-2 rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 py-1.5 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-[#111118] dark:text-[#F5F5FA] shrink-0">
+                  <EyeOff
+                    size={15}
+                    className={logoHideMode !== 'off' ? 'text-[#EC4899]' : 'text-[#76768C]'}
+                  />
+                  <span>Hide names</span>
                 </span>
-                <span
-                  className={`rounded-full px-2.5 py-0.5 text-[10.5px] font-extrabold ${
-                    hideLogoText
-                      ? 'bg-[#EC4899]/15 text-[#EC4899]'
-                      : 'bg-black/8 dark:bg-white/10 text-[#76768C]'
-                  }`}
-                >
-                  {hideLogoText ? 'ON' : 'OFF'}
-                </span>
-              </button>
+                <div className="flex items-center gap-1 rounded-xl bg-black/5 dark:bg-white/6 p-0.5">
+                  {(
+                    [
+                      { id: 'smart', label: 'Smart' },
+                      { id: 'strict', label: 'Strict' },
+                      { id: 'off', label: 'Off' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setLogoHideMode(opt.id)}
+                      className={`min-h-[30px] rounded-lg px-2.5 text-[11px] font-bold transition-all cursor-pointer ${
+                        logoHideMode === opt.id
+                          ? 'bg-brand-gradient text-white shadow-sm'
+                          : 'text-[#525266] dark:text-[#9898B0] hover:text-[#111118] dark:hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
               {/* Scrollable Group Tabs (All + 6 Groups) */}
               <div className="flex gap-1.5 overflow-x-auto no-scrollbar rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-1">
@@ -675,7 +725,13 @@ export function GuessArena() {
                             key={cat.id}
                             type="button"
                             whileTap={{ scale: 0.98 }}
-                            onClick={() => void startCategoryRound(cat.id)}
+                            onClick={() => {
+                              if (isBrandCsvCategoryId(cat.id)) {
+                                void openBrandCategorySheet(cat.id);
+                              } else {
+                                void startCategoryRound(cat.id);
+                              }
+                            }}
                             className="block w-full overflow-hidden rounded-[24px] border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] text-left shadow-md hover:border-[#EC4899]/50 transition-all cursor-pointer"
                           >
                             <div
@@ -760,7 +816,7 @@ export function GuessArena() {
                 </GradientButton>
                 <GradientButton
                   fullWidth={false}
-                  onClick={() => void startCategoryRound(selectedCategory, mode)}
+                  onClick={() => void startCategoryRound(selectedCategory, mode, selectedSubcategory)}
                 >
                   Retry
                 </GradientButton>
@@ -814,8 +870,12 @@ export function GuessArena() {
                   />
 
                   {/* Shared opaque No-Name text mask for crests/logos while guessing */}
-                  {imageLoaded && activeMaskMode !== 'none' && (
-                    <LogoMaskOverlay mode={activeMaskMode} revealed={Boolean(feedback)} />
+                  {imageLoaded && (activeMaskMode !== 'none' || showStrictVeil) && (
+                    <LogoMaskOverlay
+                      mode={activeMaskMode}
+                      revealed={Boolean(feedback)}
+                      strict={showStrictVeil}
+                    />
                   )}
 
                   {/* Circular Ring Timer */}
@@ -824,12 +884,12 @@ export function GuessArena() {
                   </div>
 
                   {/* Subtle prompt chip when guessing landmark country or masked crest */}
-                  {!feedback && (currentMeta.id === 'landmarks' || activeMaskMode !== 'none') && (
+                  {!feedback && (currentMeta.id === 'landmarks' || activeMaskMode !== 'none' || showStrictVeil) && (
                     <span className="absolute left-3 top-3 z-20 inline-flex items-center gap-1 rounded-full bg-black/60 px-3 py-1 text-[10.5px] font-bold text-white backdrop-blur-md">
-                      {activeMaskMode !== 'none' ? (
+                      {activeMaskMode !== 'none' || showStrictVeil ? (
                         <>
                           <EyeOff size={11} />
-                          <span>Name hidden</span>
+                          <span>{showStrictVeil && activeMaskMode === 'none' ? 'Strict mask' : 'Name hidden'}</span>
                         </>
                       ) : (
                         <span>Guess the country</span>
@@ -1064,15 +1124,109 @@ export function GuessArena() {
                 </button>
               </div>
               <p className="text-xs leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
-                Portraits, landmark photos, and football club crests are provided via the{' '}
-                <strong>Wikipedia REST API / Wikimedia Commons</strong>. Country flags come from{' '}
-                <strong>Flagcdn</strong>, and brand emblems come from <strong>Simple Icons</strong>.
-                All trademarks and images belong to their respective owners and contributors.
+                Portraits, landmark photos, Kenyan &amp; regional brand logos, and football club
+                crests are provided via the <strong>Wikipedia REST API / Wikimedia Commons</strong>.
+                Country flags come from <strong>Flagcdn</strong>, and pure symbol marks come from{' '}
+                <strong>Simple Icons</strong>. Brand categories are organized from the structured
+                Kenyan &amp; Global Brands Directory. All trademarks belong to their respective
+                owners.
               </p>
               <GradientButton onClick={() => setInfoOpen(false)}>Got it</GradientButton>
             </motion.div>
           </motion.div>
         )}
+      </AnimatePresence>
+
+      {/* Structured Brand Category Subcategory Picker */}
+      <AnimatePresence>
+        {brandSheetCategory && (() => {
+          const sheetMeta = getCategoryMeta(brandSheetCategory);
+          return (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setBrandSheetCategory(null)}
+              className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 p-0 sm:p-4 backdrop-blur-xs"
+            >
+              <motion.div
+                initial={{ y: 36, opacity: 0 }}
+                animate={{ y: 0, opacity: 1 }}
+                exit={{ y: 36, opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                onClick={(e) => e.stopPropagation()}
+                className="w-full max-w-md rounded-t-3xl sm:rounded-3xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 space-y-4 shadow-2xl max-h-[82dvh] overflow-y-auto"
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="flex h-12 w-12 items-center justify-center rounded-2xl text-2xl text-white shadow-md shrink-0"
+                      style={{
+                        background: `linear-gradient(135deg, ${sheetMeta.accentFrom}, ${sheetMeta.accentTo})`,
+                      }}
+                    >
+                      {sheetMeta.emoji}
+                    </div>
+                    <div>
+                      <h2 className="font-display text-base font-extrabold leading-tight">
+                        {sheetMeta.title}
+                      </h2>
+                      <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
+                        {sheetMeta.subtitle}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setBrandSheetCategory(null)}
+                    aria-label="Close category options"
+                    className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
+
+                <GradientButton
+                  onClick={() => void startCategoryRound(brandSheetCategory, mode, 'all')}
+                >
+                  Play all {sheetMeta.countLabel}
+                </GradientButton>
+
+                <div className="space-y-2">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+                    Or focus on a subcategory
+                  </p>
+                  {brandSubLoading ? (
+                    <div className="flex items-center justify-center py-4 text-xs text-[#76768C] gap-2">
+                      <Loader2 size={15} className="animate-spin text-[#EC4899]" />
+                      <span>Loading subcategories…</span>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {brandSubcategories.map((sub) => (
+                        <button
+                          key={sub.name}
+                          type="button"
+                          onClick={() =>
+                            void startCategoryRound(brandSheetCategory, mode, sub.name)
+                          }
+                          className="flex min-h-[48px] w-full items-center justify-between gap-2 rounded-2xl border border-black/8 dark:border-white/10 bg-[#F6F6FA] dark:bg-white/[0.04] px-3.5 py-2.5 text-left hover:border-[#EC4899]/50 transition-colors cursor-pointer"
+                        >
+                          <span className="text-xs font-bold text-[#111118] dark:text-[#F5F5FA]">
+                            {sub.name}
+                          </span>
+                          <span className="text-[11px] font-semibold text-[#76768C] dark:text-[#9898B0] tabular-nums shrink-0">
+                            {sub.count} brands
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </motion.div>
+            </motion.div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* Top Guessers Modal */}

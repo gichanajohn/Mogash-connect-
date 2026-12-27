@@ -6,10 +6,13 @@ import {
   Eye,
   FileText,
   Flag,
+  Flame,
   ImagePlus,
+  Loader2,
   Pause,
   Play,
   Plus,
+  RefreshCw,
   RotateCcw,
   Shield,
   SlidersHorizontal,
@@ -44,12 +47,20 @@ import type {
   CaptionMode,
   CaptionPermissions,
 } from '../../lib/captionTypes';
+import {
+  CAPTION_TRENDING_CATEGORIES,
+  fetchTrendingCaptionItems,
+  type CaptionTrendingCategoryId,
+  type CaptionTrendingItem,
+} from '../../lib/captionTrending';
 import { supabase } from '../../lib/supabase';
 
 interface CaptionAdminPanelProps {
   permissions: CaptionPermissions;
   challenges: CaptionChallenge[];
   onChallengesChanged: () => Promise<void>;
+  initialTrendingDraft?: CaptionTrendingItem | null;
+  onConsumeTrendingDraft?: () => void;
 }
 
 type AdminSection = 'competitions' | 'moderation' | 'points' | 'roles';
@@ -65,6 +76,8 @@ export function CaptionAdminPanel({
   permissions,
   challenges,
   onChallengesChanged,
+  initialTrendingDraft,
+  onConsumeTrendingDraft,
 }: CaptionAdminPanelProps) {
   const { user } = useAuth();
   const { showToast } = useToast();
@@ -93,6 +106,40 @@ export function CaptionAdminPanel({
   );
   const [publishNow, setPublishNow] = useState(true);
   const [uploadingImg, setUploadingImg] = useState(false);
+
+  // Trending Photo Library picker
+  const [trendOpen, setTrendOpen] = useState(false);
+  const [trendCat, setTrendCat] = useState<CaptionTrendingCategoryId>('all');
+  const [trendSeed, setTrendSeed] = useState(0);
+  const [trendLoading, setTrendLoading] = useState(false);
+  const [trendItems, setTrendItems] = useState<CaptionTrendingItem[]>([]);
+
+  useEffect(() => {
+    if (!initialTrendingDraft) return;
+    setSection('competitions');
+    setEditingId(null);
+    setTitle(initialTrendingDraft.title.slice(0, 120));
+    setDescription(initialTrendingDraft.prompt.slice(0, 600));
+    setImageUrl(initialTrendingDraft.imageUrl);
+    showToast(`Loaded "${initialTrendingDraft.title}" into Create Competition!`, 'success');
+    onConsumeTrendingDraft?.();
+  }, [initialTrendingDraft, onConsumeTrendingDraft, showToast]);
+
+  const loadTrendPicker = useCallback(async (cat: CaptionTrendingCategoryId, seed: number) => {
+    setTrendLoading(true);
+    try {
+      const next = await fetchTrendingCaptionItems(cat, { limit: 8, shuffleSeed: seed });
+      setTrendItems(next);
+    } finally {
+      setTrendLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (trendOpen) {
+      void loadTrendPicker(trendCat, trendSeed);
+    }
+  }, [loadTrendPicker, trendCat, trendOpen, trendSeed]);
   const [savingChallenge, setSavingChallenge] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -530,6 +577,18 @@ export function CaptionAdminPanel({
                   <ImagePlus size={15} />
                   <span>{uploadingImg ? 'Uploading...' : 'Upload Picture'}</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => setTrendOpen((o) => !o)}
+                  className={`flex min-h-[44px] items-center gap-2 rounded-xl border px-4 text-xs font-bold cursor-pointer ${
+                    trendOpen
+                      ? 'border-[#FBBF24] bg-[#F59E0B] text-[#061024]'
+                      : 'border-[#FBBF24]/40 bg-[#112247] text-[#FBBF24] hover:bg-[#172B57]'
+                  }`}
+                >
+                  <Flame size={15} />
+                  <span>Pick Trending</span>
+                </button>
                 <input
                   type="url"
                   value={imageUrl}
@@ -538,6 +597,80 @@ export function CaptionAdminPanel({
                   className="min-h-[44px] flex-1 rounded-xl border border-white/15 bg-[#061024] px-3 text-xs text-white placeholder:text-slate-400 focus:border-[#FBBF24] focus:outline-none"
                 />
               </div>
+
+              {trendOpen && (
+                <div className="rounded-2xl border border-[#FBBF24]/30 bg-[#09142B] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap gap-1">
+                      {CAPTION_TRENDING_CATEGORIES.map((cat) => (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setTrendCat(cat.id)}
+                          className={`rounded-lg px-2 py-1 text-[10.5px] font-bold cursor-pointer ${
+                            trendCat === cat.id
+                              ? 'bg-[#F59E0B] text-[#061024]'
+                              : 'bg-white/5 text-slate-300 hover:text-white'
+                          }`}
+                        >
+                          {cat.emoji} {cat.label}
+                        </button>
+                      ))}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={trendLoading}
+                      onClick={() => setTrendSeed((s) => s + 1)}
+                      className="inline-flex h-8 items-center gap-1 rounded-lg bg-white/10 px-2.5 text-[10.5px] font-bold text-[#FBBF24] cursor-pointer disabled:opacity-50"
+                    >
+                      {trendLoading ? (
+                        <Loader2 size={12} className="animate-spin" />
+                      ) : (
+                        <RefreshCw size={12} />
+                      )}
+                      <span>Shuffle</span>
+                    </button>
+                  </div>
+
+                  {trendLoading ? (
+                    <div className="grid grid-cols-4 gap-2 animate-pulse">
+                      {Array.from({ length: 4 }).map((_, i) => (
+                        <div key={i} className="aspect-[4/3] rounded-xl bg-white/10" />
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {trendItems.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setImageUrl(item.imageUrl);
+                            if (!title.trim()) setTitle(item.title.slice(0, 120));
+                            if (!description.trim()) setDescription(item.prompt.slice(0, 600));
+                            showToast(`Selected trending "${item.title}"`, 'success');
+                          }}
+                          className={`overflow-hidden rounded-xl border text-left cursor-pointer ${
+                            imageUrl === item.imageUrl
+                              ? 'border-[#FBBF24] ring-1 ring-[#FBBF24]'
+                              : 'border-white/10 hover:border-[#FBBF24]/60'
+                          }`}
+                        >
+                          <img
+                            src={item.imageUrl}
+                            alt={item.title}
+                            referrerPolicy="no-referrer"
+                            className="aspect-[4/3] w-full object-cover"
+                          />
+                          <p className="truncate bg-[#061024] px-1.5 py-1 text-[10px] font-semibold text-white">
+                            {item.title}
+                          </p>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {imageUrl && (
                 <div className="overflow-hidden rounded-2xl border border-white/10 bg-[#061024]">

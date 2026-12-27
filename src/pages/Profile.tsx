@@ -34,7 +34,6 @@ import {
   Zap,
 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
-import QRCode from 'qrcode';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
@@ -477,13 +476,24 @@ export function Profile() {
   }, [loading, searchParams]);
   useEffect(() => {
     if (!shareProfileOpen || !targetUserId) return;
-    QRCode.toDataURL(profileShareUrl, {
-      width: 240,
-      margin: 2,
-      color: { dark: '#111118', light: '#FFFFFF' },
-    })
-      .then((url) => setQrDataUrl(url))
-      .catch(() => setQrDataUrl(null));
+    let active = true;
+    import('qrcode')
+      .then((mod) =>
+        mod.default.toDataURL(profileShareUrl, {
+          width: 240,
+          margin: 2,
+          color: { dark: '#111118', light: '#FFFFFF' },
+        })
+      )
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [profileShareUrl, shareProfileOpen, targetUserId]);
 
   useEffect(() => {

@@ -877,7 +877,13 @@ export function ExportPublishSheet({
                 <div className="flex flex-col items-center gap-1.5">
                   <div className="h-24 w-16 overflow-hidden rounded-lg border border-white/15 bg-black">
                     {coverUrl ? (
-                      <img src={coverUrl} alt="Cover frame" className="h-full w-full object-cover" />
+                      <img
+                        src={coverUrl}
+                        alt="Cover frame"
+                        referrerPolicy="no-referrer"
+                        decoding="async"
+                        className="h-full w-full object-cover"
+                      />
                     ) : (
                       <div className="flex h-full w-full items-center justify-center text-white/30">
                         <ImageIcon size={16} />

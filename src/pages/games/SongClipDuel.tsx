@@ -6,7 +6,6 @@ import {
   Flag,
   Loader2,
   Search,
-  Sparkles,
   Volume2,
   WifiOff,
   X,
@@ -31,9 +30,7 @@ import {
   playVictorySfx,
   playWrongSfx,
 } from '../../lib/duelAudio';
-import { getAiSongHint } from '../../lib/aiEngine';
 import {
-  buildLocalSongHint,
   buildSongClipDuelDeck,
   formatMsAsSeconds,
   searchSongClipPreview,
@@ -66,8 +63,6 @@ export function SongClipDuel() {
   const [cooldownUntilMs, setCooldownUntilMs] = useState(0);
   const [artFailed, setArtFailed] = useState(false);
   const [elapsedMsDisplay, setElapsedMsDisplay] = useState(0);
-  const [songHint, setSongHint] = useState('');
-  const [songHintLoading, setSongHintLoading] = useState(false);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const prefetchAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -134,8 +129,6 @@ export function SongClipDuel() {
     setArtFailed(false);
     setAudioBlocked(false);
     setElapsedMsDisplay(0);
-    setSongHint('');
-    setSongHintLoading(false);
     lastTickRef.current = -1;
     stopAudio();
   }, [duel.room?.id, duel.room?.current_round, stopAudio]);
@@ -292,27 +285,6 @@ export function SongClipDuel() {
       showToast('Could not search music right now. Try again shortly.', 'error');
     } finally {
       setSearchingCatalog(false);
-    }
-  };
-
-  const handleLoadSongHint = async () => {
-    if (!currentRoundData || songHint || songHintLoading) return;
-    setSongHintLoading(true);
-    try {
-      const res = await getAiSongHint({
-        title: currentRoundData.title,
-        artist: currentRoundData.artist,
-        region: currentRoundData.regionLabel,
-      });
-      if (res?.hint?.trim()) {
-        setSongHint(res.hint.trim());
-      } else {
-        setSongHint(buildLocalSongHint(currentRoundData));
-      }
-    } catch {
-      setSongHint(buildLocalSongHint(currentRoundData));
-    } finally {
-      setSongHintLoading(false);
     }
   };
 
@@ -786,29 +758,6 @@ export function SongClipDuel() {
                       </button>
                     )}
 
-                    {!myMoveThisRound && (
-                      <div className="pt-1 w-full max-w-xs space-y-2">
-                        {songHint ? (
-                          <p className="rounded-xl bg-violet-500/10 border border-violet-500/25 px-3 py-2 text-xs font-medium text-violet-700 dark:text-violet-200 leading-snug">
-                            {songHint}
-                          </p>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={songHintLoading}
-                            onClick={() => void handleLoadSongHint()}
-                            className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-3.5 text-xs font-bold text-violet-700 dark:text-violet-300 cursor-pointer disabled:opacity-60"
-                          >
-                            {songHintLoading ? (
-                              <Loader2 size={13} className="animate-spin" />
-                            ) : (
-                              <Sparkles size={13} />
-                            )}
-                            <span>{songHintLoading ? 'Listening…' : 'AI Track Hint'}</span>
-                          </button>
-                        )}
-                      </div>
-                    )}
                   </div>
 
                   {/* Buzzer Options (Bottom Thumb Zone on Mobile) */}

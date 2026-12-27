@@ -38,7 +38,7 @@ export interface SmartRepliesResult {
 
 const clientTranslateCache = new Map<string, TranslateResult>();
 
-async function getAccessToken(): Promise<string> {
+async function getAccessToken(forceRefresh = false): Promise<string> {
   if (!isSupabaseConfigured) {
     throw new Error('Sign in is required to use AI tools.');
   }
@@ -50,7 +50,7 @@ async function getAccessToken(): Promise<string> {
     typeof session?.expires_at === 'number' &&
     session.expires_at * 1000 <= Date.now() + 60_000;
 
-  if (!session?.access_token || expiresSoon) {
+  if (forceRefresh || !session?.access_token || expiresSoon) {
     const refreshed = await supabase.auth.refreshSession();
     session = refreshed.data.session ?? session;
   }
@@ -61,26 +61,78 @@ async function getAccessToken(): Promise<string> {
   return session.access_token;
 }
 
-async function callAiEndpoint<T>(path: string, payload: Record<string, unknown>): Promise<T> {
-  const token = await getAccessToken();
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify(payload),
-  });
-
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    const msg =
-      typeof data.message === 'string' && data.message.trim()
-        ? data.message
-        : `AI request failed (${res.status}).`;
-    throw new Error(msg);
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
   }
-  return data as T;
+}
+
+async function callAiEndpoint<T>(
+  path: string,
+  payload: Record<string, unknown>,
+  timeoutMs = 20_000
+): Promise<T> {
+  let token = await getAccessToken(false);
+  let lastError: Error | null = null;
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetchWithTimeout(
+        path,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
+        },
+        timeoutMs
+      );
+
+      // Refresh expired session token once automatically on 401
+      if (res.status === 401 && attempt === 0) {
+        token = await getAccessToken(true);
+        continue;
+      }
+
+      const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      if (!res.ok) {
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+          await new Promise((r) => window.setTimeout(r, 420));
+          continue;
+        }
+        const msg =
+          typeof data.message === 'string' && data.message.trim()
+            ? data.message
+            : `AI request failed (${res.status}).`;
+        throw new Error(msg);
+      }
+      return data as T;
+    } catch (err) {
+      const isAbort = err instanceof DOMException && err.name === 'AbortError';
+      lastError = isAbort
+        ? new Error('AI took too long to respond. Please try again.')
+        : err instanceof Error
+          ? err
+          : new Error('AI is temporarily unavailable.');
+
+      if (attempt === 0 && (isAbort || lastError.message.includes('Failed to fetch'))) {
+        await new Promise((r) => window.setTimeout(r, 400));
+        continue;
+      }
+      throw lastError;
+    }
+  }
+  throw lastError ?? new Error('AI is temporarily unavailable.');
 }
 
 /**
@@ -94,7 +146,9 @@ export async function compressImageToAiBase64(
 ): Promise<{ imageBase64: string; mimeType: string }> {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
-    el.crossOrigin = 'anonymous';
+    if (/^https?:/i.test(srcUrl)) {
+      el.crossOrigin = 'anonymous';
+    }
     el.onload = () => resolve(el);
     el.onerror = () => reject(new Error('Could not load photo for AI analysis.'));
     el.src = srcUrl;
@@ -133,13 +187,17 @@ export async function generateCaptionFromPhotoWithAi(params: {
   location?: string;
 }): Promise<VisionCaptionResult> {
   const { imageBase64, mimeType } = await compressImageToAiBase64(params.imageSrc);
-  return callAiEndpoint<VisionCaptionResult>('/api/ai/vision-caption', {
-    imageBase64,
-    mimeType,
-    tone: params.tone,
-    hint: params.hint,
-    location: params.location,
-  });
+  return callAiEndpoint<VisionCaptionResult>(
+    '/api/ai/vision-caption',
+    {
+      imageBase64,
+      mimeType,
+      tone: params.tone,
+      hint: params.hint,
+      location: params.location,
+    },
+    26_000
+  );
 }
 
 export async function enhanceBioWithAi(params: {
@@ -300,18 +358,36 @@ export async function generateAiGameQuiz(params: {
   topic?: string;
   count: number;
   excludeQuestions?: string[];
+  excludeAnswers?: string[];
 }): Promise<AiGameQuizResult> {
   const mergedExcludes = Array.from(
-    new Set([...(params.excludeQuestions ?? []), ...getAiUsedQuestions()])
-  ).slice(-140);
+    new Set(
+      [...(params.excludeQuestions ?? []), ...getAiUsedQuestions()].map((q) =>
+        String(q ?? '').trim().slice(0, 120)
+      )
+    )
+  )
+    .filter(Boolean)
+    .slice(-180);
 
-  return callAiEndpoint<AiGameQuizResult>('/api/ai/game-quiz', {
-    level: params.level,
-    category: params.category,
-    topic: params.topic ?? '',
-    count: params.count,
-    excludeQuestions: mergedExcludes,
-  });
+  const mergedExcludeAnswers = Array.from(
+    new Set((params.excludeAnswers ?? []).map((a) => String(a ?? '').trim().slice(0, 90)))
+  )
+    .filter(Boolean)
+    .slice(-180);
+
+  return callAiEndpoint<AiGameQuizResult>(
+    '/api/ai/game-quiz',
+    {
+      level: params.level,
+      category: params.category,
+      topic: params.topic ?? '',
+      count: params.count,
+      excludeQuestions: mergedExcludes,
+      excludeAnswers: mergedExcludeAnswers,
+    },
+    28_000
+  );
 }
 
 export async function predictGameOutcomeWithAi(params: {

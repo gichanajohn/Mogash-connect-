@@ -1,12 +1,11 @@
 import { Ban, Loader2, Mail } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
-import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import { ApprovalCelebration } from './components/ApprovalCelebration';
 import { InstagramCallOverlay } from './components/chat/InstagramCallOverlay';
 import { LiveAlertWatcher } from './components/live/LiveAlertWatcher';
 import { CommandPalette } from './components/CommandPalette';
-import { CreatePost } from './components/CreatePost';
 import { DailyRewardHost } from './components/DailyRewardModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -32,131 +31,135 @@ import { usePushNotifications } from './hooks/usePushNotifications';
 import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider, useToast } from './hooks/useToast';
 import { SUPPORT_EMAIL } from './lib/config';
+import { lazyWithRetry } from './lib/lazyWithRetry';
 import { Home } from './pages/Home';
 import { LoginPage } from './pages/LoginPage';
 import { SignUpPage } from './pages/SignUpPage';
 import { WelcomePage } from './pages/WelcomePage';
 
-const Challenges = lazy(() =>
+const CreatePost = lazyWithRetry(() =>
+  import('./components/CreatePost').then((m) => ({ default: m.CreatePost }))
+);
+const Challenges = lazyWithRetry(() =>
   import('./pages/Challenges').then((m) => ({ default: m.Challenges }))
 );
-const ChatRoom = lazy(() =>
+const ChatRoom = lazyWithRetry(() =>
   import('./pages/ChatRoom').then((m) => ({ default: m.ChatRoom }))
 );
-const Chats = lazy(() =>
+const Chats = lazyWithRetry(() =>
   import('./pages/Chats').then((m) => ({ default: m.Chats }))
 );
-const ClassesPage = lazy(() =>
+const ClassesPage = lazyWithRetry(() =>
   import('./pages/Classes').then((m) => ({ default: m.ClassesPage }))
 );
-const ClassPage = lazy(() =>
+const ClassPage = lazyWithRetry(() =>
   import('./pages/ClassPage').then((m) => ({ default: m.ClassPage }))
 );
-const Explore = lazy(() =>
+const Explore = lazyWithRetry(() =>
   import('./pages/Explore').then((m) => ({ default: m.Explore }))
 );
-const FollowRequests = lazy(() =>
+const FollowRequests = lazyWithRetry(() =>
   import('./pages/FollowRequests').then((m) => ({ default: m.FollowRequests }))
 );
-const GemHistory = lazy(() =>
+const GemHistory = lazyWithRetry(() =>
   import('./pages/GemHistory').then((m) => ({ default: m.GemHistory }))
 );
-const Hashtag = lazy(() =>
+const Hashtag = lazyWithRetry(() =>
   import('./pages/Hashtag').then((m) => ({ default: m.Hashtag }))
 );
-const Notifications = lazy(() =>
+const Notifications = lazyWithRetry(() =>
   import('./pages/Notifications').then((m) => ({ default: m.Notifications }))
 );
-const People = lazy(() =>
+const People = lazyWithRetry(() =>
   import('./pages/People').then((m) => ({ default: m.People }))
 );
-const PostDetail = lazy(() =>
+const PostDetail = lazyWithRetry(() =>
   import('./pages/PostDetail').then((m) => ({ default: m.PostDetail }))
 );
-const Profile = lazy(() =>
+const Profile = lazyWithRetry(() =>
   import('./pages/Profile').then((m) => ({ default: m.Profile }))
 );
-const Reels = lazy(() =>
+const Reels = lazyWithRetry(() =>
   import('./pages/Reels').then((m) => ({ default: m.Reels }))
 );
-const Settings = lazy(() =>
+const Settings = lazyWithRetry(() =>
   import('./pages/Settings').then((m) => ({ default: m.Settings }))
 );
-const Shop = lazy(() =>
+const Shop = lazyWithRetry(() =>
   import('./pages/Shop').then((m) => ({ default: m.Shop }))
 );
 
-const AdminPanel = lazy(() =>
+const AdminPanel = lazyWithRetry(() =>
   import('./pages/admin/AdminPanel').then((m) => ({ default: m.AdminPanel }))
 );
-const Dating = lazy(() => import('./pages/Dating').then((m) => ({ default: m.Dating })));
-const StoryArchive = lazy(() =>
+const Dating = lazyWithRetry(() => import('./pages/Dating').then((m) => ({ default: m.Dating })));
+const StoryArchive = lazyWithRetry(() =>
   import('./pages/StoryArchive').then((m) => ({ default: m.StoryArchive }))
 );
-const LiveStream = lazy(() =>
+const LiveStream = lazyWithRetry(() =>
   import('./pages/LiveStream').then((m) => ({ default: m.LiveStream }))
 );
-const Studio = lazy(() =>
+const Studio = lazyWithRetry(() =>
   import('./pages/Studio').then((m) => ({ default: m.Studio }))
 );
-const TermsPage = lazy(() =>
+const TermsPage = lazyWithRetry(() =>
   import('./pages/legal/Terms').then((m) => ({ default: m.TermsPage }))
 );
-const PrivacyPage = lazy(() =>
+const PrivacyPage = lazyWithRetry(() =>
   import('./pages/legal/Privacy').then((m) => ({ default: m.PrivacyPage }))
 );
-const GuidelinesPage = lazy(() =>
+const GuidelinesPage = lazyWithRetry(() =>
   import('./pages/legal/Guidelines').then((m) => ({ default: m.GuidelinesPage }))
 );
-const DatingRulesPage = lazy(() =>
+const DatingRulesPage = lazyWithRetry(() =>
   import('./pages/legal/DatingRules').then((m) => ({ default: m.DatingRulesPage }))
 );
-const SafetyTipsPage = lazy(() =>
+const SafetyTipsPage = lazyWithRetry(() =>
   import('./pages/legal/SafetyTips').then((m) => ({ default: m.SafetyTipsPage }))
 );
-const SupportPage = lazy(() =>
+const SupportPage = lazyWithRetry(() =>
   import('./pages/legal/Support').then((m) => ({ default: m.SupportPage }))
 );
-const MusicTermsPage = lazy(() =>
+const MusicTermsPage = lazyWithRetry(() =>
   import('./pages/legal/MusicTerms').then((m) => ({ default: m.MusicTermsPage }))
 );
-const CaptionThis = lazy(() =>
+const CaptionThis = lazyWithRetry(() =>
   import('./pages/games/CaptionThis').then((m) => ({ default: m.CaptionThis }))
 );
-const EmojiGuess = lazy(() =>
+const EmojiGuess = lazyWithRetry(() =>
   import('./pages/games/EmojiGuess').then((m) => ({ default: m.EmojiGuess }))
 );
-const GuessArena = lazy(() =>
+const GuessArena = lazyWithRetry(() =>
   import('./pages/games/GuessArena').then((m) => ({ default: m.GuessArena }))
 );
-const GuessFootballer = lazy(() =>
+const GuessFootballer = lazyWithRetry(() =>
   import('./pages/games/GuessFootballer').then((m) => ({ default: m.GuessFootballer }))
 );
-const NeverHaveIEver = lazy(() =>
+const NeverHaveIEver = lazyWithRetry(() =>
   import('./pages/games/NeverHaveIEver').then((m) => ({ default: m.NeverHaveIEver }))
 );
-const ShengQuiz = lazy(() =>
+const ShengQuiz = lazyWithRetry(() =>
   import('./pages/games/ShengQuiz').then((m) => ({ default: m.ShengQuiz }))
 );
-const TapBattle = lazy(() =>
+const TapBattle = lazyWithRetry(() =>
   import('./pages/games/TapBattle').then((m) => ({ default: m.TapBattle }))
 );
-const TriviaMaster = lazy(() =>
+const TriviaMaster = lazyWithRetry(() =>
   import('./pages/games/TriviaMaster').then((m) => ({ default: m.TriviaMaster }))
 );
-const TruthOrDare = lazy(() =>
+const TruthOrDare = lazyWithRetry(() =>
   import('./pages/games/TruthOrDare').then((m) => ({ default: m.TruthOrDare }))
 );
-const SuperTournament = lazy(() =>
+const SuperTournament = lazyWithRetry(() =>
   import('./pages/games/SuperTournament').then((m) => ({ default: m.SuperTournament }))
 );
-const WouldYouRather = lazy(() =>
+const WouldYouRather = lazyWithRetry(() =>
   import('./pages/games/WouldYouRather').then((m) => ({ default: m.WouldYouRather }))
 );
-const ImposterDuel = lazy(() =>
+const ImposterDuel = lazyWithRetry(() =>
   import('./pages/games/ImposterDuel').then((m) => ({ default: m.ImposterDuel }))
 );
-const SongClipDuel = lazy(() =>
+const SongClipDuel = lazyWithRetry(() =>
   import('./pages/games/SongClipDuel').then((m) => ({ default: m.SongClipDuel }))
 );
 
@@ -261,6 +264,29 @@ function AppRoutes() {
       );
     });
   }, []);
+
+  // Warm the most visited tabs during browser idle time so switching tabs feels instant
+  useEffect(() => {
+    if (!user) return;
+    const prefetchCoreTabs = () => {
+      void import('./pages/Explore').catch(() => {});
+      void import('./pages/Chats').catch(() => {});
+      void import('./pages/Challenges').catch(() => {});
+      void import('./pages/Reels').catch(() => {});
+      void import('./pages/Profile').catch(() => {});
+      void import('./pages/Notifications').catch(() => {});
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof win.requestIdleCallback === 'function') {
+      const id = win.requestIdleCallback(prefetchCoreTabs, { timeout: 3000 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const timer = window.setTimeout(prefetchCoreTabs, 1400);
+    return () => window.clearTimeout(timer);
+  }, [user]);
 
   useEffect(() => {
     const onSwUpdate = (e: Event) => {

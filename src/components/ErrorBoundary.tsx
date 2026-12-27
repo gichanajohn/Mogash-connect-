@@ -1,27 +1,32 @@
 import { AlertTriangle, Mail, RotateCcw } from 'lucide-react';
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { APP_VERSION, SUPPORT_EMAIL } from '../lib/config';
+import { attemptStaleModuleReload, isDynamicImportError } from '../lib/lazyWithRetry';
 
 interface ErrorBoundaryState {
   hasError: boolean;
   errorMessage: string;
+  isModuleError: boolean;
 }
 
 export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBoundaryState> {
   constructor(props: { children: ReactNode }) {
     super(props);
-    this.state = { hasError: false, errorMessage: '' };
+    this.state = { hasError: false, errorMessage: '', isModuleError: false };
   }
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
     return {
       hasError: true,
       errorMessage: error?.message || 'Unexpected error',
+      isModuleError: isDynamicImportError(error),
     };
   }
 
-  componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    // Error captured in state for user recovery & reporting
+  componentDidCatch(error: Error, _info: ErrorInfo): void {
+    if (isDynamicImportError(error)) {
+      attemptStaleModuleReload();
+    }
   }
 
   render() {
@@ -51,9 +56,13 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, ErrorBound
             <AlertTriangle size={26} />
           </div>
           <div className="space-y-1.5">
-            <h1 className="font-display text-lg font-extrabold">Something went wrong</h1>
+            <h1 className="font-display text-lg font-extrabold">
+              {this.state.isModuleError ? 'Page needed a fresh refresh' : 'Something went wrong'}
+            </h1>
             <p className="text-xs leading-relaxed text-[#525266] dark:text-[#9898B0]">
-              Reload or head back home to keep going smoothly. If this keeps happening, let us know.
+              {this.state.isModuleError
+                ? 'A connection hiccup or app update interrupted loading this page. Tap reload to continue right where you left off.'
+                : 'Reload or head back home to keep going smoothly. If this keeps happening, let us know.'}
             </p>
           </div>
 

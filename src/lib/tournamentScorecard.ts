@@ -1,4 +1,3 @@
-import { jsPDF } from 'jspdf';
 
 export interface QuestionScoreEntry {
   round: number;
@@ -85,10 +84,11 @@ function pdfSafeText(text: string): string {
  * - Full Question-by-Question breakdown with running total
  * Downloads immediately to the user's device and returns the saved filename.
  */
-export function exportScorecardPdf(
+export async function exportScorecardPdf(
   meta: TournamentScorecardMeta,
   entries: QuestionScoreEntry[]
-): string {
+): Promise<string> {
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
@@ -350,7 +350,7 @@ export interface TotalPlayerStandingRow {
   displayName: string;
   username?: string;
   isWinner: boolean;
-  roundScores: [number, number, number, number, number, number];
+  roundScores: number[];
   totalPoints: number;
   totalCorrect: number;
   totalQuestions: number;
@@ -379,7 +379,10 @@ export interface TotalTournamentReportMeta {
  * - All 6 Tournament Games played legend
  * - Optional Personal Question-by-Question Scorecard breakdown on following pages
  */
-export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMeta): string {
+export async function exportTournamentTotalResultsPdf(
+  report: TotalTournamentReportMeta
+): Promise<string> {
+  const { jsPDF } = await import('jspdf');
   const doc = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
   const pageW = doc.internal.pageSize.getWidth();
   const pageH = doc.internal.pageSize.getHeight();
@@ -403,11 +406,21 @@ export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMet
     maxWidth: contentW - 140,
   });
 
+  const totalRounds = Math.max(
+    1,
+    report.categories.length || report.standings[0]?.roundScores.length || 6
+  );
+  const useLandscapeColumns = totalRounds > 8;
+  const roundFormulaLabel =
+    totalRounds <= 6
+      ? Array.from({ length: totalRounds }, (_, i) => `R${i + 1}`).join(' + ')
+      : `R1 .. R${totalRounds}`;
+
   doc.setTextColor(215, 215, 235);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.text(
-    `Code: ${pdfSafeText(report.tournamentCode)}   |   Players: ${report.standings.length}${report.difficultyLabel ? `   |   Level: ${pdfSafeText(report.difficultyLabel)}` : ''}   |   ${report.statusLabel || '6-Round Total Championship'}`,
+    `Code: ${pdfSafeText(report.tournamentCode)}   |   Players: ${report.standings.length}${report.difficultyLabel ? `   |   Level: ${pdfSafeText(report.difficultyLabel)}` : ''}   |   ${report.statusLabel || `${totalRounds}-Round Total Championship`}`,
     marginX,
     80
   );
@@ -424,7 +437,11 @@ export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMet
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(180, 83, 9);
-  doc.text('OVERALL TOURNAMENT WINNER (SUM OF ALL 6 ROUNDS)', marginX + 12, y + 17);
+  doc.text(
+    `OVERALL TOURNAMENT WINNER (SUM OF ALL ${totalRounds} ROUND${totalRounds === 1 ? '' : 'S'})`,
+    marginX + 12,
+    y + 17
+  );
 
   doc.setFontSize(14);
   doc.setTextColor(17, 17, 24);
@@ -446,16 +463,21 @@ export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMet
 
   y += 66;
 
-  // 6 Games / Rounds Legend Grid (3x2)
+  // Tournament Rounds Legend Grid (3 columns)
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10.5);
   doc.setTextColor(17, 17, 24);
-  doc.text('All 6 Tournament Rounds & Games Played', marginX, y);
+  doc.text(
+    `All ${totalRounds} Tournament Round${totalRounds === 1 ? '' : 's'} & Games Played`,
+    marginX,
+    y
+  );
   y += 10;
 
   const boxGap = 8;
   const boxW = (contentW - boxGap * 2) / 3;
-  report.categories.slice(0, 6).forEach((c, idx) => {
+  const legendCats = report.categories.slice(0, 15);
+  legendCats.forEach((c, idx) => {
     const col = idx % 3;
     const row = Math.floor(idx / 3);
     const bx = marginX + col * (boxW + boxGap);
@@ -476,14 +498,20 @@ export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMet
     doc.text(pdfSafeText(c.title).slice(0, 26), bx + 8, by + 22.5);
   });
 
-  y += (report.categories.length > 3 ? 68 : 34) + 14;
+  const legendRows = Math.max(1, Math.ceil(legendCats.length / 3));
+  y += legendRows * 34 + 14;
 
-  // Complete 6-Round Final Standings Matrix
+  // Complete Final Standings Matrix
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(17, 17, 24);
-  doc.text('Cumulative Points Standings (R1 + R2 + R3 + R4 + R5 + R6)', marginX, y);
+  doc.text(`Cumulative Points Standings (${roundFormulaLabel})`, marginX, y);
   y += 10;
+
+  const showRoundCols = !useLandscapeColumns;
+  const roundStartOffset = 148;
+  const roundSpanWidth = 240;
+  const roundStep = totalRounds > 0 ? roundSpanWidth / Math.max(totalRounds, 1) : 40;
 
   const drawStandingsHeader = () => {
     doc.setFillColor(24, 24, 38);
@@ -493,12 +521,15 @@ export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMet
     doc.setTextColor(255, 255, 255);
     doc.text('#', marginX + 8, y + 14);
     doc.text('PLAYER', marginX + 32, y + 14);
-    doc.text('R1', marginX + 168, y + 14, { align: 'right' });
-    doc.text('R2', marginX + 210, y + 14, { align: 'right' });
-    doc.text('R3', marginX + 252, y + 14, { align: 'right' });
-    doc.text('R4', marginX + 294, y + 14, { align: 'right' });
-    doc.text('R5', marginX + 336, y + 14, { align: 'right' });
-    doc.text('R6', marginX + 378, y + 14, { align: 'right' });
+    if (showRoundCols) {
+      for (let r = 0; r < totalRounds; r += 1) {
+        doc.text(`R${r + 1}`, marginX + roundStartOffset + (r + 1) * roundStep - 4, y + 14, {
+          align: 'right',
+        });
+      }
+    } else {
+      doc.text(`ROUNDS (${totalRounds})`, marginX + 368, y + 14, { align: 'right' });
+    }
     doc.text('ACC', marginX + 425, y + 14, { align: 'right' });
     doc.text('TIME', marginX + 470, y + 14, { align: 'right' });
     doc.text('TOTAL', marginX + contentW - 8, y + 14, { align: 'right' });
@@ -535,10 +566,25 @@ export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMet
 
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(65, 65, 88);
-    const rOffsets = [168, 210, 252, 294, 336, 378];
-    row.roundScores.forEach((rs, rIdx) => {
-      doc.text(rs > 0 ? rs.toLocaleString() : '0', marginX + rOffsets[rIdx], y + 13, { align: 'right' });
-    });
+    if (showRoundCols) {
+      for (let r = 0; r < totalRounds; r += 1) {
+        const rs = row.roundScores[r] ?? 0;
+        doc.text(
+          rs > 0 ? rs.toLocaleString() : '0',
+          marginX + roundStartOffset + (r + 1) * roundStep - 4,
+          y + 13,
+          { align: 'right' }
+        );
+      }
+    } else {
+      const compactRounds = row.roundScores
+        .slice(0, totalRounds)
+        .map((s) => (s > 0 ? `${s}` : '0'))
+        .join(' · ');
+      doc.setFontSize(6.5);
+      doc.text(compactRounds.slice(0, 56), marginX + 368, y + 13, { align: 'right' });
+      doc.setFontSize(8);
+    }
 
     const accStr =
       row.totalQuestions > 0 ? `${row.totalCorrect}/${row.totalQuestions}` : `${row.totalCorrect}`;

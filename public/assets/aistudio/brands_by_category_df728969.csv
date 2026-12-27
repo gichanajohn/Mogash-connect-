@@ -1,0 +1,365 @@
+Category Number,Category,Subcategory,Brand
+1,Technology & Gadgets,Smartphones & Mobile Brands,Apple
+1,Technology & Gadgets,Smartphones & Mobile Brands,Samsung
+1,Technology & Gadgets,Smartphones & Mobile Brands,Google (Pixel)
+1,Technology & Gadgets,Smartphones & Mobile Brands,Tecno
+1,Technology & Gadgets,Smartphones & Mobile Brands,Infinix
+1,Technology & Gadgets,Smartphones & Mobile Brands,Xiaomi
+1,Technology & Gadgets,Smartphones & Mobile Brands,Oppo
+1,Technology & Gadgets,Smartphones & Mobile Brands,Vivo
+1,Technology & Gadgets,Smartphones & Mobile Brands,Huawei
+1,Technology & Gadgets,Smartphones & Mobile Brands,Nokia
+1,Technology & Gadgets,Smartphones & Mobile Brands,OnePlus
+1,Technology & Gadgets,Smartphones & Mobile Brands,Itel
+1,Technology & Gadgets,Smartphones & Mobile Brands,Realme
+1,Technology & Gadgets,Smartphones & Mobile Brands,Motorola
+1,Technology & Gadgets,"Computers, Laptops & Hardware",HP
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Dell
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Lenovo
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Apple (Mac)
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Asus
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Acer
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Microsoft (Surface)
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Intel
+1,Technology & Gadgets,"Computers, Laptops & Hardware",AMD
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Nvidia
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Cisco
+1,Technology & Gadgets,"Computers, Laptops & Hardware",Sony
+1,Technology & Gadgets,"Computers, Laptops & Hardware",LG
+1,Technology & Gadgets,"Software, Cloud & AI",Google
+1,Technology & Gadgets,"Software, Cloud & AI",Microsoft
+1,Technology & Gadgets,"Software, Cloud & AI",Oracle
+1,Technology & Gadgets,"Software, Cloud & AI",Adobe
+1,Technology & Gadgets,"Software, Cloud & AI",OpenAI
+1,Technology & Gadgets,"Software, Cloud & AI",Meta
+1,Technology & Gadgets,"Software, Cloud & AI",Amazon (AWS)
+1,Technology & Gadgets,"Software, Cloud & AI",IBM
+1,Technology & Gadgets,"Software, Cloud & AI",Salesforce
+1,Technology & Gadgets,Gadgets & Accessories,JBL
+1,Technology & Gadgets,Gadgets & Accessories,Bose
+1,Technology & Gadgets,Gadgets & Accessories,Garmin
+1,Technology & Gadgets,Gadgets & Accessories,Logitech
+1,Technology & Gadgets,Gadgets & Accessories,Anker
+1,Technology & Gadgets,Gadgets & Accessories,Oraimo
+1,Technology & Gadgets,Gadgets & Accessories,DJI
+1,Technology & Gadgets,Gadgets & Accessories,GoPro
+2,Car Brands,Popular Everyday & Japanese Brands,Toyota
+2,Car Brands,Popular Everyday & Japanese Brands,Nissan
+2,Car Brands,Popular Everyday & Japanese Brands,Honda
+2,Car Brands,Popular Everyday & Japanese Brands,Subaru
+2,Car Brands,Popular Everyday & Japanese Brands,Mazda
+2,Car Brands,Popular Everyday & Japanese Brands,Mitsubishi
+2,Car Brands,Popular Everyday & Japanese Brands,Suzuki
+2,Car Brands,Popular Everyday & Japanese Brands,Isuzu
+2,Car Brands,Popular Everyday & Japanese Brands,Daihatsu
+2,Car Brands,Luxury & European Brands,BMW
+2,Car Brands,Luxury & European Brands,Mercedes-Benz
+2,Car Brands,Luxury & European Brands,Audi
+2,Car Brands,Luxury & European Brands,Volkswagen (VW)
+2,Car Brands,Luxury & European Brands,Porsche
+2,Car Brands,Luxury & European Brands,Land Rover
+2,Car Brands,Luxury & European Brands,Volvo
+2,Car Brands,Luxury & European Brands,Peugeot
+2,Car Brands,Luxury & European Brands,Jaguar
+2,Car Brands,Luxury & European Brands,Mini Cooper
+2,Car Brands,Luxury & European Brands,Lexus
+2,Car Brands,Electric & Modern Innovators,Tesla
+2,Car Brands,Electric & Modern Innovators,BYD
+2,Car Brands,Electric & Modern Innovators,Rivian
+2,Car Brands,Electric & Modern Innovators,Hyundai
+2,Car Brands,Electric & Modern Innovators,Kia
+2,Car Brands,Electric & Modern Innovators,Ford
+2,Car Brands,Electric & Modern Innovators,Chevrolet
+2,Car Brands,Electric & Modern Innovators,Jeep
+2,Car Brands,Electric & Modern Innovators,MG
+2,Car Brands,Commercial & Utility,Scania
+2,Car Brands,Commercial & Utility,Tata
+2,Car Brands,Commercial & Utility,Hino
+2,Car Brands,Commercial & Utility,Fuso
+2,Car Brands,Commercial & Utility,Mercedes-Benz Trucks
+3,Food & Restaurants,Global Fast Food Chains,KFC
+3,Food & Restaurants,Global Fast Food Chains,McDonald's
+3,Food & Restaurants,Global Fast Food Chains,Burger King
+3,Food & Restaurants,Global Fast Food Chains,Subway
+3,Food & Restaurants,Global Fast Food Chains,Pizza Hut
+3,Food & Restaurants,Global Fast Food Chains,Domino's
+3,Food & Restaurants,Global Fast Food Chains,Starbucks
+3,Food & Restaurants,Global Fast Food Chains,Taco Bell
+3,Food & Restaurants,Global Fast Food Chains,Popeyes
+3,Food & Restaurants,Global Fast Food Chains,Wendy's
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Java House
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Chicken Inn
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Pizza Inn
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Creamy Inn
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Galito's
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Big Square
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Artcaffé
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Steers
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Debonairs Pizza
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Chicken Cottage
+3,Food & Restaurants,Popular Kenyan & Regional Chains,Sonford Fish & Chips
+3,Food & Restaurants,Casual Dining & Cafés,CJ's (Cafe Javas)
+3,Food & Restaurants,Casual Dining & Cafés,Kilimanjaro Jamia
+3,Food & Restaurants,Casual Dining & Cafés,Fogo Gaucho
+3,Food & Restaurants,Casual Dining & Cafés,Carnivore
+3,Food & Restaurants,Casual Dining & Cafés,Mambo Italia
+3,Food & Restaurants,Casual Dining & Cafés,Nyama Mama
+3,Food & Restaurants,Casual Dining & Cafés,Pronto
+4,Social Media & Apps,Messaging & Communication,WhatsApp
+4,Social Media & Apps,Messaging & Communication,Telegram
+4,Social Media & Apps,Messaging & Communication,Signal
+4,Social Media & Apps,Messaging & Communication,Facebook Messenger
+4,Social Media & Apps,Messaging & Communication,Discord
+4,Social Media & Apps,Messaging & Communication,Skype
+4,Social Media & Apps,Messaging & Communication,Slack
+4,Social Media & Apps,Messaging & Communication,Zoom
+4,Social Media & Apps,Social Networking & Feeds,Instagram
+4,Social Media & Apps,Social Networking & Feeds,TikTok
+4,Social Media & Apps,Social Networking & Feeds,Facebook
+4,Social Media & Apps,Social Networking & Feeds,X (formerly Twitter)
+4,Social Media & Apps,Social Networking & Feeds,Snapchat
+4,Social Media & Apps,Social Networking & Feeds,LinkedIn
+4,Social Media & Apps,Social Networking & Feeds,Threads
+4,Social Media & Apps,Social Networking & Feeds,Reddit
+4,Social Media & Apps,Social Networking & Feeds,Pinterest
+4,Social Media & Apps,Local & Everyday Utility Apps,M-Pesa App
+4,Social Media & Apps,Local & Everyday Utility Apps,Safaricom App
+4,Social Media & Apps,Local & Everyday Utility Apps,Bolt
+4,Social Media & Apps,Local & Everyday Utility Apps,Uber
+4,Social Media & Apps,Local & Everyday Utility Apps,Glovo
+4,Social Media & Apps,Local & Everyday Utility Apps,Truecaller
+4,Social Media & Apps,Local & Everyday Utility Apps,CapCut
+4,Social Media & Apps,Local & Everyday Utility Apps,Canva
+5,Fashion & Clothing,Sportswear & Streetwear,Nike
+5,Fashion & Clothing,Sportswear & Streetwear,Adidas
+5,Fashion & Clothing,Sportswear & Streetwear,Puma
+5,Fashion & Clothing,Sportswear & Streetwear,Jordan
+5,Fashion & Clothing,Sportswear & Streetwear,New Balance
+5,Fashion & Clothing,Sportswear & Streetwear,Under Armour
+5,Fashion & Clothing,Sportswear & Streetwear,Reebok
+5,Fashion & Clothing,Sportswear & Streetwear,Converse
+5,Fashion & Clothing,Sportswear & Streetwear,Vans
+5,Fashion & Clothing,Sportswear & Streetwear,Supreme
+5,Fashion & Clothing,Luxury & Designer Brands,Gucci
+5,Fashion & Clothing,Luxury & Designer Brands,Louis Vuitton
+5,Fashion & Clothing,Luxury & Designer Brands,Dior
+5,Fashion & Clothing,Luxury & Designer Brands,Chanel
+5,Fashion & Clothing,Luxury & Designer Brands,Prada
+5,Fashion & Clothing,Luxury & Designer Brands,Balenciaga
+5,Fashion & Clothing,Luxury & Designer Brands,Versace
+5,Fashion & Clothing,Luxury & Designer Brands,Fendi
+5,Fashion & Clothing,Luxury & Designer Brands,Burberry
+5,Fashion & Clothing,Luxury & Designer Brands,Cartier
+5,Fashion & Clothing,Luxury & Designer Brands,Rolex
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,Zara
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,H&M
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,Uniqlo
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,Shein
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,Levi's
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,Mango
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,Gap
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,LC Waikiki
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,Woolworths
+5,Fashion & Clothing,Fast Fashion & Everyday Wear,Mr Price
+6,Movies & Entertainment,Streaming Platforms,Netflix
+6,Movies & Entertainment,Streaming Platforms,Disney+
+6,Movies & Entertainment,Streaming Platforms,Showmax
+6,Movies & Entertainment,Streaming Platforms,Prime Video
+6,Movies & Entertainment,Streaming Platforms,Max (HBO)
+6,Movies & Entertainment,Streaming Platforms,Apple TV+
+6,Movies & Entertainment,Streaming Platforms,Hulu
+6,Movies & Entertainment,Streaming Platforms,Paramount+
+6,Movies & Entertainment,Streaming Platforms,Viusasa
+6,Movies & Entertainment,Streaming Platforms,Peacock
+6,Movies & Entertainment,Major Film Studios,Disney
+6,Movies & Entertainment,Major Film Studios,Warner Bros.
+6,Movies & Entertainment,Major Film Studios,Universal Pictures
+6,Movies & Entertainment,Major Film Studios,Sony Pictures
+6,Movies & Entertainment,Major Film Studios,Paramount Pictures
+6,Movies & Entertainment,Major Film Studios,20th Century Studios
+6,Movies & Entertainment,Major Film Studios,Lionsgate
+6,Movies & Entertainment,Major Film Studios,A24
+6,Movies & Entertainment,Animation & Franchises,Pixar
+6,Movies & Entertainment,Animation & Franchises,Marvel Studios
+6,Movies & Entertainment,Animation & Franchises,DC Studios
+6,Movies & Entertainment,Animation & Franchises,DreamWorks
+6,Movies & Entertainment,Animation & Franchises,Studio Ghibli
+6,Movies & Entertainment,Animation & Franchises,Illumination
+7,Gaming Brands,Consoles & Hardware,PlayStation (Sony)
+7,Gaming Brands,Consoles & Hardware,Xbox (Microsoft)
+7,Gaming Brands,Consoles & Hardware,Nintendo
+7,Gaming Brands,Consoles & Hardware,Steam Deck (Valve)
+7,Gaming Brands,Consoles & Hardware,Meta Quest
+7,Gaming Brands,Consoles & Hardware,Razer
+7,Gaming Brands,Consoles & Hardware,Logitech G
+7,Gaming Brands,Popular Games & Platforms,Roblox
+7,Gaming Brands,Popular Games & Platforms,Minecraft
+7,Gaming Brands,Popular Games & Platforms,Fortnite
+7,Gaming Brands,Popular Games & Platforms,Grand Theft Auto (GTA)
+7,Gaming Brands,Popular Games & Platforms,Call of Duty
+7,Gaming Brands,Popular Games & Platforms,FC (formerly FIFA)
+7,Gaming Brands,Popular Games & Platforms,PUBG Mobile
+7,Gaming Brands,Popular Games & Platforms,Free Fire
+7,Gaming Brands,Popular Games & Platforms,Valorant
+7,Gaming Brands,Popular Games & Platforms,Among Us
+7,Gaming Brands,Game Publishers & Developers,EA Sports (Electronic Arts)
+7,Gaming Brands,Game Publishers & Developers,Epic Games
+7,Gaming Brands,Game Publishers & Developers,Rockstar Games
+7,Gaming Brands,Game Publishers & Developers,Activision Blizzard
+7,Gaming Brands,Game Publishers & Developers,Ubisoft
+7,Gaming Brands,Game Publishers & Developers,Tencent Games
+7,Gaming Brands,Game Publishers & Developers,Riot Games
+7,Gaming Brands,Game Publishers & Developers,Capcom
+7,Gaming Brands,Game Publishers & Developers,Bandai Namco
+8,Banks & Finance,Kenyan & Regional Banks,Equity Bank
+8,Banks & Finance,Kenyan & Regional Banks,KCB Bank
+8,Banks & Finance,Kenyan & Regional Banks,Co-operative Bank
+8,Banks & Finance,Kenyan & Regional Banks,NCBA Bank
+8,Banks & Finance,Kenyan & Regional Banks,Absa Bank Kenya
+8,Banks & Finance,Kenyan & Regional Banks,Stanbic Bank
+8,Banks & Finance,Kenyan & Regional Banks,Standard Chartered Kenya
+8,Banks & Finance,Kenyan & Regional Banks,I&M Bank
+8,Banks & Finance,Kenyan & Regional Banks,Family Bank
+8,Banks & Finance,Kenyan & Regional Banks,Diamond Trust Bank (DTB)
+8,Banks & Finance,Kenyan & Regional Banks,Kingdom Bank
+8,Banks & Finance,Mobile Money & Fintech,M-Pesa (Safaricom)
+8,Banks & Finance,Mobile Money & Fintech,Airtel Money
+8,Banks & Finance,Mobile Money & Fintech,Flutterwave
+8,Banks & Finance,Mobile Money & Fintech,Paystack
+8,Banks & Finance,Mobile Money & Fintech,Chipper Cash
+8,Banks & Finance,Mobile Money & Fintech,Pesapal
+8,Banks & Finance,Mobile Money & Fintech,Loop
+8,Banks & Finance,Global Banking & Payments,Visa
+8,Banks & Finance,Global Banking & Payments,Mastercard
+8,Banks & Finance,Global Banking & Payments,PayPal
+8,Banks & Finance,Global Banking & Payments,American Express
+8,Banks & Finance,Global Banking & Payments,Stripe
+8,Banks & Finance,Global Banking & Payments,Western Union
+8,Banks & Finance,Global Banking & Payments,Chase
+8,Banks & Finance,Global Banking & Payments,HSBC
+8,Banks & Finance,Global Banking & Payments,Barclays
+8,Banks & Finance,Global Banking & Payments,Citi
+8,Banks & Finance,Global Banking & Payments,Goldman Sachs
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Coca-Cola
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Pepsi
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Fanta
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Sprite
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Mountain Dew
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Stoney Tangawizi
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Krest
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Mirinda
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),7Up
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Schweppes
+9,Drinks & Beverages,Carbonated Soft Drinks (Sodas),Dr Pepper
+9,Drinks & Beverages,Energy & Sports Drinks,Red Bull
+9,Drinks & Beverages,Energy & Sports Drinks,Monster Energy
+9,Drinks & Beverages,Energy & Sports Drinks,Predator Energy
+9,Drinks & Beverages,Energy & Sports Drinks,Powerade
+9,Drinks & Beverages,Energy & Sports Drinks,Gatorade
+9,Drinks & Beverages,Energy & Sports Drinks,Lucozade
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Dasani
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Keringet
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Quencher
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Minute Maid
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Del Monte
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Pick N Peel
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Afia
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Ribena
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Tropicana
+9,Drinks & Beverages,"Water, Juices & Local Favorites",Novida
+9,Drinks & Beverages,"Coffee, Tea & Hot Beverages",Java House
+9,Drinks & Beverages,"Coffee, Tea & Hot Beverages",Starbucks
+9,Drinks & Beverages,"Coffee, Tea & Hot Beverages",Ketepa
+9,Drinks & Beverages,"Coffee, Tea & Hot Beverages",Kericho Gold
+9,Drinks & Beverages,"Coffee, Tea & Hot Beverages",Dormans
+9,Drinks & Beverages,"Coffee, Tea & Hot Beverages",Nescafé
+9,Drinks & Beverages,"Coffee, Tea & Hot Beverages",Milo
+10,Airlines & Travel,Kenyan & African Airlines,Kenya Airways (KQ)
+10,Airlines & Travel,Kenyan & African Airlines,Jambojet
+10,Airlines & Travel,Kenyan & African Airlines,Safarilink
+10,Airlines & Travel,Kenyan & African Airlines,Fly540
+10,Airlines & Travel,Kenyan & African Airlines,Ethiopian Airlines
+10,Airlines & Travel,Kenyan & African Airlines,South African Airways
+10,Airlines & Travel,Kenyan & African Airlines,RwandAir
+10,Airlines & Travel,Kenyan & African Airlines,EgyptAir
+10,Airlines & Travel,Kenyan & African Airlines,Royal Air Maroc
+10,Airlines & Travel,Global Airlines,Emirates
+10,Airlines & Travel,Global Airlines,Qatar Airways
+10,Airlines & Travel,Global Airlines,Lufthansa
+10,Airlines & Travel,Global Airlines,Etihad Airways
+10,Airlines & Travel,Global Airlines,British Airways
+10,Airlines & Travel,Global Airlines,KLM
+10,Airlines & Travel,Global Airlines,Air France
+10,Airlines & Travel,Global Airlines,Turkish Airlines
+10,Airlines & Travel,Global Airlines,Singapore Airlines
+10,Airlines & Travel,Global Airlines,Delta Air Lines
+10,Airlines & Travel,Global Airlines,United Airlines
+10,Airlines & Travel,Booking & Travel Platforms,Booking.com
+10,Airlines & Travel,Booking & Travel Platforms,Expedia
+10,Airlines & Travel,Booking & Travel Platforms,Airbnb
+10,Airlines & Travel,Booking & Travel Platforms,Tripadvisor
+10,Airlines & Travel,Booking & Travel Platforms,Skyscanner
+10,Airlines & Travel,Booking & Travel Platforms,Uber
+10,Airlines & Travel,Booking & Travel Platforms,Bolt
+10,Airlines & Travel,Booking & Travel Platforms,Little Cab
+11,Shopping & Retail,Kenyan & Regional Supermarkets,Naivas
+11,Shopping & Retail,Kenyan & Regional Supermarkets,Carrefour
+11,Shopping & Retail,Kenyan & Regional Supermarkets,Quickmart
+11,Shopping & Retail,Kenyan & Regional Supermarkets,Chandarana Foodplus
+11,Shopping & Retail,Kenyan & Regional Supermarkets,Cleanshelf
+11,Shopping & Retail,Kenyan & Regional Supermarkets,Magunas
+11,Shopping & Retail,Kenyan & Regional Supermarkets,Eastmatt
+11,Shopping & Retail,E-Commerce & Marketplaces,Amazon
+11,Shopping & Retail,E-Commerce & Marketplaces,Alibaba
+11,Shopping & Retail,E-Commerce & Marketplaces,AliExpress
+11,Shopping & Retail,E-Commerce & Marketplaces,Jumia
+11,Shopping & Retail,E-Commerce & Marketplaces,Kilimall
+11,Shopping & Retail,E-Commerce & Marketplaces,eBay
+11,Shopping & Retail,E-Commerce & Marketplaces,Shein
+11,Shopping & Retail,E-Commerce & Marketplaces,Temu
+11,Shopping & Retail,E-Commerce & Marketplaces,Jiji
+11,Shopping & Retail,E-Commerce & Marketplaces,Shopify
+11,Shopping & Retail,Global Retail Giants,Walmart
+11,Shopping & Retail,Global Retail Giants,Target
+11,Shopping & Retail,Global Retail Giants,Costco
+11,Shopping & Retail,Global Retail Giants,IKEA
+11,Shopping & Retail,Global Retail Giants,Zara
+11,Shopping & Retail,Global Retail Giants,H&M
+11,Shopping & Retail,Global Retail Giants,Nike
+11,Shopping & Retail,Global Retail Giants,Adidas
+11,Shopping & Retail,Global Retail Giants,Uniqlo
+12,Music & Media,Music Streaming & Audio,Spotify
+12,Music & Media,Music Streaming & Audio,Apple Music
+12,Music & Media,Music Streaming & Audio,YouTube Music
+12,Music & Media,Music Streaming & Audio,Boomplay
+12,Music & Media,Music Streaming & Audio,Audiomack
+12,Music & Media,Music Streaming & Audio,SoundCloud
+12,Music & Media,Music Streaming & Audio,Tidal
+12,Music & Media,Music Streaming & Audio,Deezer
+12,Music & Media,Music Streaming & Audio,Amazon Music
+12,Music & Media,Music Streaming & Audio,Shazam
+12,Music & Media,Record Labels & Distribution,Universal Music Group (UMG)
+12,Music & Media,Record Labels & Distribution,Sony Music
+12,Music & Media,Record Labels & Distribution,Warner Music Group
+12,Music & Media,Record Labels & Distribution,Empire
+12,Music & Media,Record Labels & Distribution,Sol Generation
+12,Music & Media,Record Labels & Distribution,Mavin Records
+12,Music & Media,Record Labels & Distribution,Roc Nation
+12,Music & Media,"Video, Film & Entertainment",Netflix
+12,Music & Media,"Video, Film & Entertainment",YouTube
+12,Music & Media,"Video, Film & Entertainment",Disney+
+12,Music & Media,"Video, Film & Entertainment",Showmax
+12,Music & Media,"Video, Film & Entertainment",Prime Video
+12,Music & Media,"Video, Film & Entertainment",TikTok
+12,Music & Media,"Video, Film & Entertainment",Twitch
+12,Music & Media,"Video, Film & Entertainment",HBO Max
+12,Music & Media,"Video, Film & Entertainment",Viusasa
+12,Music & Media,News & Broadcasting,BBC
+12,Music & Media,News & Broadcasting,CNN
+12,Music & Media,News & Broadcasting,Al Jazeera
+12,Music & Media,News & Broadcasting,Citizen TV
+12,Music & Media,News & Broadcasting,NTV Kenya
+12,Music & Media,News & Broadcasting,KTN
+12,Music & Media,News & Broadcasting,KBC
+12,Music & Media,News & Broadcasting,Nation Media Group
+12,Music & Media,News & Broadcasting,Standard Group

@@ -31,7 +31,7 @@ export function MobileShell({
 
   return (
     <div
-      className={`relative min-h-dvh w-full bg-[#F6F6FA] dark:bg-[#0B0B12] text-[#111118] dark:text-[#F5F5FA] flex justify-center ${
+      className={`relative min-h-dvh w-full bg-[#F4F4F9] dark:bg-[#07070C] text-[#0D0D14] dark:text-[#F6F6FB] flex justify-center ${
         showDesktopNav
           ? `sm:py-4 sm:px-4 md:py-0 md:px-0 md:block ${DESKTOP_SIDEBAR_OFFSET_CLASS}`
           : 'sm:py-6 sm:px-6'
@@ -44,14 +44,14 @@ export function MobileShell({
           showDesktopNav ? 'md:hidden' : ''
         }`}
       >
-        <div className="absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-[#7C3AED]/12 blur-[120px]" />
-        <div className="absolute bottom-0 left-1/3 h-80 w-80 rounded-full bg-[#EC4899]/10 blur-[120px]" />
+        <div className="absolute -top-32 left-1/2 h-[28rem] w-[28rem] -translate-x-1/2 rounded-full bg-[#7C3AED]/14 blur-[130px]" />
+        <div className="absolute bottom-0 left-1/3 h-80 w-80 rounded-full bg-[#EC4899]/11 blur-[130px]" />
       </div>
 
       <div
-        className={`relative z-10 flex min-h-dvh sm:min-h-[calc(100dvh-2rem)] w-full max-w-[480px] flex-col bg-[#F6F6FA] dark:bg-[#0B0B12] sm:rounded-[28px] sm:border sm:border-black/8 dark:sm:border-white/10 sm:shadow-2xl overflow-x-clip ${
+        className={`relative z-10 flex min-h-dvh sm:min-h-[calc(100dvh-2rem)] w-full max-w-[480px] flex-col bg-[#F4F4F9]/95 dark:bg-[#07070C]/95 sm:rounded-[28px] sm:border sm:border-black/8 dark:sm:border-white/10 sm:shadow-2xl overflow-x-clip ${
           showDesktopNav
-            ? `${DESKTOP_WIDTH_MAP[desktopWidth]} md:min-h-dvh md:rounded-none md:border-0 md:shadow-none`
+            ? `${DESKTOP_WIDTH_MAP[desktopWidth]} md:min-h-dvh md:rounded-none md:border-0 md:shadow-none md:bg-transparent md:dark:bg-transparent`
             : 'md:max-w-[780px] lg:max-w-[860px] md:min-h-[calc(100dvh-3rem)]'
         } ${
           withBottomNavPadding

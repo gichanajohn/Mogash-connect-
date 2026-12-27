@@ -650,9 +650,12 @@ async function handleMusicLookupRequest(req: express.Request, res: express.Respo
 // Server-side non-chatbot AI Engine (Gemini via @google/genai Interactions)
 // ---------------------------------------------------------------------------
 const AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
-const AI_ATTEMPT_TIMEOUT_MS = 14_000;
+const AI_ATTEMPT_TIMEOUT_MS = 10_000;
+const AI_FALLBACK_TIMEOUT_MS = 18_000;
 const AI_RATE_WINDOW_MS = 60_000;
 const AI_RATE_MAX_REQUESTS = 40;
+let cachedGeminiClient: GoogleGenAI | null = null;
+let cachedGeminiKey = '';
 const aiRateBuckets = new Map<string, number[]>();
 const aiTranslateCache = new Map<string, { data: { translated: string; detectedLanguage: string }; expiresAt: number }>();
 
@@ -673,10 +676,15 @@ function getGeminiClient(): GoogleGenAI | null {
     ''
   ).trim();
   if (!apiKey) return null;
-  return new GoogleGenAI({
+  if (cachedGeminiClient && cachedGeminiKey === apiKey) {
+    return cachedGeminiClient;
+  }
+  cachedGeminiKey = apiKey;
+  cachedGeminiClient = new GoogleGenAI({
     apiKey,
     httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
   });
+  return cachedGeminiClient;
 }
 
 function checkAiRateLimit(userId: string): boolean {
@@ -707,17 +715,23 @@ async function authorizeAiRequest(
   res.setHeader('Vary', 'Origin');
 
   const reqOrigin = req.headers.origin;
-  const forwardedHost = String(req.headers['x-forwarded-host'] || '')
-    .split(',')[0]
-    .trim();
-  const reqHost = forwardedHost || req.headers.host;
-  if (typeof reqOrigin === 'string' && reqHost) {
+  const forwardedHosts = String(req.headers['x-forwarded-host'] || '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean);
+  const directHost = String(req.headers.host || '').trim().toLowerCase();
+  if (typeof reqOrigin === 'string' && (forwardedHosts.length > 0 || directHost)) {
     try {
       const parsedOrigin = new URL(reqOrigin);
-      const allowedHosts = new Set(
-        [forwardedHost, String(req.headers.host || '')].filter(Boolean)
-      );
-      if (!allowedHosts.has(parsedOrigin.host)) {
+      const originHost = parsedOrigin.host.toLowerCase();
+      const allowedHosts = new Set([...forwardedHosts, directHost].filter(Boolean));
+      const isSameCloudPreview =
+        originHost.endsWith('.run.app') &&
+        (allowedHosts.has(originHost) ||
+          directHost.startsWith('localhost') ||
+          directHost.startsWith('127.0.0.1') ||
+          forwardedHosts.some((h) => h.endsWith('.run.app')));
+      if (!allowedHosts.has(originHost) && !isSameCloudPreview) {
         res.status(403).json({ error: 'forbidden_origin', message: 'Origin not allowed.' });
         return null;
       }
@@ -783,7 +797,16 @@ function parseJsonResponse<T>(outputText: string | undefined): T {
   if (!cleaned) {
     throw new Error('Empty AI response');
   }
-  return JSON.parse(cleaned) as T;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1)) as T;
+    }
+    throw new Error('Invalid JSON in AI response');
+  }
 }
 
 function extractInteractionText(interaction: unknown): string {
@@ -817,23 +840,31 @@ async function runAiJson<T>(
     schema: Record<string, unknown>;
   }
 ): Promise<T> {
+  const attempts: Array<{ model: string; minimalThinking: boolean; timeoutMs: number }> = [
+    { model: AI_MODELS[0], minimalThinking: true, timeoutMs: AI_ATTEMPT_TIMEOUT_MS },
+    { model: AI_MODELS[0], minimalThinking: false, timeoutMs: AI_ATTEMPT_TIMEOUT_MS },
+    { model: AI_MODELS[1], minimalThinking: true, timeoutMs: AI_FALLBACK_TIMEOUT_MS },
+  ];
+
   let lastErr: unknown;
-  for (const model of AI_MODELS) {
+  for (const attempt of attempts) {
     try {
+      const payload: Parameters<GoogleGenAI['interactions']['create']>[0] = {
+        model: attempt.model,
+        store: false,
+        system_instruction: params.system_instruction,
+        input: params.input,
+        ...(attempt.minimalThinking ? { generation_config: { thinking_level: 'minimal' } } : {}),
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: params.schema,
+        },
+      };
       const interaction = await Promise.race([
-        ai.interactions.create({
-          model,
-          store: false,
-          system_instruction: params.system_instruction,
-          input: params.input,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: params.schema,
-          },
-        }),
+        ai.interactions.create(payload),
         new Promise<never>((_, reject) => {
-          setTimeout(() => reject(new Error(`AI_TIMEOUT:${model}`)), AI_ATTEMPT_TIMEOUT_MS);
+          setTimeout(() => reject(new Error(`AI_TIMEOUT:${attempt.model}`)), attempt.timeoutMs);
         }),
       ]);
       const text = extractInteractionText(interaction);
@@ -849,7 +880,7 @@ async function runAiJson<T>(
       if (status === 401 || status === 403 || msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
         throw err;
       }
-      console.warn('AI_MODEL_FALLBACK', model, status || msg.slice(0, 120));
+      console.warn('AI_MODEL_FALLBACK', attempt.model, status || msg.slice(0, 120));
     }
   }
   throw lastErr ?? new Error('All AI models unavailable');
@@ -1412,6 +1443,7 @@ async function handleAiGameQuiz(req: express.Request, res: express.Response): Pr
       topic?: unknown;
       count?: unknown;
       excludeQuestions?: unknown;
+      excludeAnswers?: unknown;
     };
 
     const rawLevel = String(body.level ?? 'amateur').trim().toLowerCase();
@@ -1421,13 +1453,20 @@ async function handleAiGameQuiz(req: express.Request, res: express.Response): Pr
     const category = ALLOWED_QUIZ_CATEGORIES.has(rawCat) ? rawCat : 'trivia';
 
     const topic = String(body.topic ?? '').trim().slice(0, 80);
-    const requestedCount = Math.max(1, Math.min(20, Math.round(Number(body.count) || 10)));
+    const requestedCount = Math.max(1, Math.min(30, Math.round(Number(body.count) || 10)));
 
     const clientExcludes = Array.isArray(body.excludeQuestions)
       ? body.excludeQuestions
           .map((q) => String(q ?? '').trim().slice(0, 180))
           .filter(Boolean)
-          .slice(0, 160)
+          .slice(0, 220)
+      : [];
+
+    const clientExcludeAnswers = Array.isArray(body.excludeAnswers)
+      ? body.excludeAnswers
+          .map((a) => String(a ?? '').trim().slice(0, 120))
+          .filter(Boolean)
+          .slice(0, 220)
       : [];
 
     const serverExcludes = getServerQuizHistory(user.id);
@@ -1438,8 +1477,19 @@ async function handleAiGameQuiz(req: express.Request, res: express.Response): Pr
       const k = normalizeQuizDedupKey(item);
       if (!k || excludedSet.has(k)) continue;
       excludedSet.add(k);
-      if (excludePromptList.length < 90) {
+      if (excludePromptList.length < 110) {
         excludePromptList.push(item.slice(0, 120));
+      }
+    }
+
+    const excludedAnswersSet = new Set<string>();
+    const excludeAnswerPromptList: string[] = [];
+    for (const ans of clientExcludeAnswers) {
+      const ak = normalizeQuizDedupKey(ans);
+      if (!ak || excludedAnswersSet.has(ak)) continue;
+      excludedAnswersSet.add(ak);
+      if (excludeAnswerPromptList.length < 110) {
+        excludeAnswerPromptList.push(ans.slice(0, 90));
       }
     }
 
@@ -1465,11 +1515,17 @@ async function handleAiGameQuiz(req: express.Request, res: express.Response): Pr
         'Nairobi Sheng / Kenyan street-slang quiz: put ONE authentic, respectful, commonly used Kenyan Sheng word/phrase in `emoji` (e.g. "Mtaa", "Noma", "Mbogi") and put "What does this Sheng word mean?" in `question`. Put 4 short English/Swahili meaning options (similar word length) in `options` with exact matching `answer`.',
     };
 
-    const askCount = Math.min(24, requestedCount + 2);
-    const excludeBlock =
+    const askCount = Math.min(34, requestedCount + 4);
+    const excludeBlock = [
       excludePromptList.length > 0
-        ? `\nDO NOT repeat or rephrase ANY of these already-used questions/answers:\n- ${excludePromptList.join('\n- ')}`
-        : '';
+        ? `\nDO NOT repeat or rephrase ANY of these already-used questions:\n- ${excludePromptList.join('\n- ')}`
+        : '',
+      excludeAnswerPromptList.length > 0
+        ? `\nDO NOT use ANY of these already-used answers:\n- ${excludeAnswerPromptList.join('\n- ')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const parsed = await runAiJson<{
       questions?: Array<{
@@ -1567,14 +1623,20 @@ async function handleAiGameQuiz(req: express.Request, res: express.Response): Pr
             : questionText
       );
       const altKey = normalizeQuizDedupKey(questionText);
+      const answerKey = normalizeQuizDedupKey(matchedAnswer);
       if (
         !dedupKey ||
         excludedSet.has(dedupKey) ||
         excludedSet.has(altKey) ||
+        (answerKey && excludedAnswersSet.has(answerKey)) ||
         seenBatch.has(dedupKey) ||
-        seenBatch.has(altKey)
+        seenBatch.has(altKey) ||
+        (answerKey && seenBatch.has(`ans:${answerKey}`))
       ) {
         continue;
+      }
+      if (answerKey) {
+        seenBatch.add(`ans:${answerKey}`);
       }
 
       if (category === 'emoji' && !emojiText) continue;
@@ -2210,21 +2272,23 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Larger JSON body limit strictly scoped to multimodal photo caption endpoint
+  // Larger JSON body limit scoped to multimodal photo caption endpoint
   app.post('/api/ai/vision-caption', express.json({ limit: '1.5mb' }), (req, res) => {
     void handleAiVisionCaption(req, res);
   });
 
-  // Allow up to ~160 excluded question strings for zero-repeat AI game quizzes & duels
-  app.post('/api/ai/game-quiz', express.json({ limit: '64kb' }), (req, res) => {
+  // Generous 64kb JSON body limit for all text/game AI routes
+  app.use('/api/ai', express.json({ limit: '64kb' }));
+
+  app.post('/api/ai/game-quiz', (req, res) => {
     void handleAiGameQuiz(req, res);
   });
 
-  app.post('/api/ai/imposter', express.json({ limit: '64kb' }), (req, res) => {
+  app.post('/api/ai/imposter', (req, res) => {
     void handleAiImposter(req, res);
   });
 
-  app.post('/api/ai/duel-assist', express.json({ limit: '64kb' }), (req, res) => {
+  app.post('/api/ai/duel-assist', (req, res) => {
     void handleAiDuelAssist(req, res);
   });
 

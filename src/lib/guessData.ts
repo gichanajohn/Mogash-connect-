@@ -1,3 +1,10 @@
+import {
+  BRAND_CSV_CATEGORIES,
+  isBrandCsvCategoryId,
+  loadBrandCategoryItems,
+  loadCsvBrands,
+  type BrandCsvCategoryId,
+} from './csvBrands';
 import { loadCsvFootballers, POSITION_LABELS, type CsvFootballer } from './csvPlayers';
 
 export type GuessGroupId =
@@ -50,7 +57,8 @@ export type GuessCategoryId =
   | 'food-drinks'
   | 'wild-animals'
   | 'birds-sea-life'
-  | 'gaming-brands';
+  | 'gaming-brands'
+  | BrandCsvCategoryId;
 
 export interface GuessItem {
   id: string;
@@ -67,6 +75,8 @@ export interface GuessItem {
   gender?: GuessGender;
   /** Optional text-hiding mask applied to crests/logos that contain printed names */
   maskMode?: LogoMaskMode;
+  /** Optional CSV subcategory label used for smart same-type distractors and filtering */
+  subcategory?: string;
 }
 
 export interface GuessCategoryMeta {
@@ -276,7 +286,7 @@ export const GUESS_CATEGORIES: GuessCategoryMeta[] = [
     countLabel: '42 places',
   },
 
-  // Logos (No-Name Mode masks out printed text!)
+  // Logos (Club Crests + 12 Structured Global & Kenyan Brand Categories from CSV)
   {
     id: 'club-logos',
     group: 'logos',
@@ -291,55 +301,20 @@ export const GUESS_CATEGORIES: GuessCategoryMeta[] = [
     countLabel: '44 crests',
     defaultMask: 'top-bottom',
   },
-  {
-    id: 'tech-apps',
-    group: 'logos',
-    title: 'Tech & Apps',
-    shortTitle: 'Tech',
-    subtitle: 'Pure icons · no brand names',
-    emoji: '📱',
-    imageKind: 'logo',
-    accentFrom: '#0284C7',
-    accentTo: '#6366F1',
-    countLabel: '36 icons',
-  },
-  {
-    id: 'car-brands',
-    group: 'logos',
-    title: 'Car Brands',
-    shortTitle: 'Cars',
-    subtitle: 'Emblems with text hidden',
-    emoji: '🏎️',
-    imageKind: 'logo',
-    accentFrom: '#334155',
-    accentTo: '#DC2626',
-    countLabel: '32 emblems',
-  },
-  {
-    id: 'fashion-sportswear',
-    group: 'logos',
-    title: 'Fashion & Sportswear',
-    shortTitle: 'Fashion',
-    subtitle: 'Symbols & luxury crests',
-    emoji: '👟',
-    imageKind: 'logo',
-    accentFrom: '#BE185D',
-    accentTo: '#7C3AED',
-    tall: true,
-    countLabel: '24 brands',
-  },
-  {
-    id: 'food-drinks',
-    group: 'logos',
-    title: 'Food & Drinks',
-    shortTitle: 'Food',
-    subtitle: 'Restaurants, delivery & stores',
-    emoji: '🍔',
-    imageKind: 'logo',
-    accentFrom: '#EA580C',
-    accentTo: '#F59E0B',
-    countLabel: '24 brands',
-  },
+  ...BRAND_CSV_CATEGORIES.map((cat) => ({
+    id: cat.id,
+    group: 'logos' as const,
+    title: cat.title,
+    shortTitle: cat.shortTitle,
+    subtitle: cat.subtitle,
+    emoji: cat.emoji,
+    imageKind: 'logo' as const,
+    accentFrom: cat.accentFrom,
+    accentTo: cat.accentTo,
+    tall: cat.tall,
+    countLabel: cat.countLabel,
+    defaultMask: 'wordmark-blur' as const,
+  })),
 
   // Nature
   {
@@ -1159,7 +1134,14 @@ let cachedLegendItems: GuessItem[] | null = null;
 let cachedActiveItems: GuessItem[] | null = null;
 let cachedAllFootballItems: GuessItem[] | null = null;
 
-export async function loadCategoryItems(categoryId: GuessCategoryId): Promise<GuessItem[]> {
+export async function loadCategoryItems(
+  categoryId: GuessCategoryId,
+  subcategory?: string
+): Promise<GuessItem[]> {
+  if (isBrandCsvCategoryId(categoryId)) {
+    return loadBrandCategoryItems(categoryId, subcategory);
+  }
+
   if (
     categoryId === 'football-legends' ||
     categoryId === 'football-active' ||
@@ -1288,9 +1270,16 @@ export async function getAllSoloGuessKeys(): Promise<Set<string>> {
   if (cachedAllSoloKeys) return cachedAllSoloKeys;
   const set = new Set<string>(getStaticSoloGuessKeys());
   try {
-    const csvPlayers = await loadCsvFootballers();
+    const [csvPlayers, csvBrands] = await Promise.all([
+      loadCsvFootballers(),
+      loadCsvBrands(),
+    ]);
     for (const p of csvPlayers) {
       const norm = normalizeExclusionKey(p.name);
+      if (norm) set.add(norm);
+    }
+    for (const b of csvBrands) {
+      const norm = normalizeExclusionKey(b.brand);
       if (norm) set.add(norm);
     }
   } catch {

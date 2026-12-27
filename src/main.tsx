@@ -1,10 +1,19 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { attemptStaleModuleReload, clearStaleModuleReloadFlag } from './lib/lazyWithRetry';
 
 // Upgrade any legacy hash links (e.g. /#/profile/123) into clean browser paths
 // while leaving Supabase auth hash callbacks untouched.
 if (typeof window !== 'undefined') {
+  clearStaleModuleReloadFlag();
+
+  window.addEventListener('vite:preloadError', (event) => {
+    if (attemptStaleModuleReload()) {
+      event.preventDefault();
+    }
+  });
+
   const { hash } = window.location;
   const isAuthHashCallback =
     hash.includes('access_token=') ||

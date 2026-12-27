@@ -225,7 +225,13 @@ export function LiveShareSheet({
     const text = encodeURIComponent(
       `Join @${hostUsername}'s LIVE right now: ${title}\n${liveUrl}`
     );
-    window.open(`https://api.whatsapp.com/send?text=${text}`, '_blank', 'noopener,noreferrer');
+    const link = document.createElement('a');
+    link.href = `https://api.whatsapp.com/send?text=${text}`;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
   };
 
   const handleNativeShare = async () => {

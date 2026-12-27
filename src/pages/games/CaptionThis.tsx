@@ -21,6 +21,7 @@ import { CaptionAdminPanel } from '../../components/caption-this/CaptionAdminPan
 import { CaptionLeaderboards } from '../../components/caption-this/CaptionLeaderboards';
 import { CaptionShareModal } from '../../components/caption-this/CaptionShareModal';
 import { CaptionSubmitAndVote } from '../../components/caption-this/CaptionSubmitAndVote';
+import { CaptionTrendingStudio } from '../../components/caption-this/CaptionTrendingStudio';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
 import type { ShareCardPayload } from '../../lib/captionShareCard';
@@ -42,9 +43,10 @@ import type {
   CaptionMode,
   CaptionPermissions,
 } from '../../lib/captionTypes';
+import type { CaptionTrendingItem } from '../../lib/captionTrending';
 import { isSupabaseConfigured } from '../../lib/supabase';
 
-type PageTab = 'play' | 'leaderboard' | 'history' | 'admin';
+type PageTab = 'play' | 'trending' | 'leaderboard' | 'history' | 'admin';
 type LifecycleFilter = 'current' | 'upcoming' | 'completed';
 
 export function CaptionThis() {
@@ -56,17 +58,24 @@ export function CaptionThis() {
   const { showToast } = useToast();
 
   const initialTab: PageTab =
-    requestedTab === 'admin' || requestedTab === 'leaderboard' || requestedTab === 'history'
+    requestedTab === 'admin' ||
+    requestedTab === 'trending' ||
+    requestedTab === 'leaderboard' ||
+    requestedTab === 'history'
       ? requestedTab
       : 'play';
 
   const [tab, setTab] = useState<PageTab>(initialTab);
   const [modeFilter, setModeFilter] = useState<'all' | CaptionMode>('all');
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleFilter>('current');
+  const [pendingTrendingDraft, setPendingTrendingDraft] = useState<CaptionTrendingItem | null>(
+    null
+  );
 
   useEffect(() => {
     if (
       requestedTab === 'admin' ||
+      requestedTab === 'trending' ||
       requestedTab === 'leaderboard' ||
       requestedTab === 'history' ||
       requestedTab === 'play'
@@ -266,6 +275,7 @@ export function CaptionThis() {
             {(
               [
                 { id: 'play', label: 'Competitions' },
+                { id: 'trending', label: 'Trending' },
                 { id: 'leaderboard', label: 'Leaderboard' },
                 { id: 'history', label: 'Past Winners' },
                 ...(hasAdminAccess ? [{ id: 'admin' as const, label: 'Admin' }] : []),
@@ -319,7 +329,8 @@ export function CaptionThis() {
           {(
             [
               { id: 'play', label: 'Play' },
-              { id: 'leaderboard', label: 'Leaderboard' },
+              { id: 'trending', label: 'Trending' },
+              { id: 'leaderboard', label: 'Ranks' },
               { id: 'history', label: 'Winners' },
               ...(hasAdminAccess ? [{ id: 'admin' as const, label: 'Admin' }] : []),
             ] as const
@@ -460,15 +471,24 @@ export function CaptionThis() {
                     ? 'Launch the first Daily, Weekly, Friends, Community, or Special challenge from the Admin Studio.'
                     : 'An administrator will publish today’s funny picture challenge soon. Check back shortly!'}
                 </p>
-                {hasAdminAccess && (
+                <div className="flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
-                    onClick={() => setTab('admin')}
+                    onClick={() => setTab('trending')}
                     className="inline-flex min-h-[44px] items-center justify-center rounded-xl bg-[#F59E0B] px-5 text-sm font-bold text-[#061024] hover:bg-[#FBBF24] cursor-pointer"
                   >
-                    Create First Competition
+                    Caption Trending Photos
                   </button>
-                )}
+                  {hasAdminAccess && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('admin')}
+                      className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-[#FBBF24]/45 px-5 text-sm font-bold text-[#FBBF24] hover:bg-[#FBBF24]/15 cursor-pointer"
+                    >
+                      Create First Competition
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -609,6 +629,22 @@ export function CaptionThis() {
               </section>
             )}
           </div>
+        ) : tab === 'trending' ? (
+          <CaptionTrendingStudio
+            currentDisplayName={profile?.display_name || user?.user_metadata?.display_name}
+            hasAdminAccess={hasAdminAccess}
+            onUseForShare={(payload, challengeId) =>
+              setSharePayload({
+                payload,
+                challengeId,
+                isPrivateScope: false,
+              })
+            }
+            onUseAsCompetition={(item) => {
+              setPendingTrendingDraft(item);
+              setTab('admin');
+            }}
+          />
         ) : tab === 'leaderboard' ? (
           <CaptionLeaderboards
             data={leaderboards}
@@ -768,6 +804,8 @@ export function CaptionThis() {
             permissions={permissions}
             challenges={challenges}
             onChallengesChanged={handleRefreshAfterAction}
+            initialTrendingDraft={pendingTrendingDraft}
+            onConsumeTrendingDraft={() => setPendingTrendingDraft(null)}
           />
         )}
       </main>

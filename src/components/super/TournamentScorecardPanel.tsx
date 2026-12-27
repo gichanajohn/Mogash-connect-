@@ -85,11 +85,11 @@ export function TournamentScorecardPanel({
     return `${avg.toFixed(1)}s`;
   }, [visibleRows]);
 
-  const handleDownloadAndDelete = () => {
+  const handleDownloadAndDelete = async () => {
     if (sorted.length === 0 || downloading) return;
     setDownloading(true);
     try {
-      const savedName = exportScorecardPdf(meta, sorted);
+      const savedName = await exportScorecardPdf(meta, sorted);
       window.setTimeout(() => {
         onAutoDelete();
         setJustDeletedMsg(
@@ -102,16 +102,18 @@ export function TournamentScorecardPanel({
     }
   };
 
-  const handleDownloadTotalPdf = () => {
+  const handleDownloadTotalPdf = async () => {
     if (!totalReport || downloadingTotal) return;
     setDownloadingTotal(true);
     try {
-      const savedName = exportTournamentTotalResultsPdf({
+      const savedName = await exportTournamentTotalResultsPdf({
         ...totalReport,
         personalEntries: sorted.length > 0 ? sorted : totalReport.personalEntries,
         personalPlayerName: meta.playerName,
       });
       setJustDeletedMsg(`Downloaded Official Total Results PDF: "${savedName}".`);
+    } catch {
+      // keep UI responsive on export failure
     } finally {
       window.setTimeout(() => setDownloadingTotal(false), 450);
     }

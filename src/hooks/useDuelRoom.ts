@@ -45,10 +45,13 @@ export function useDuelRoom(
   onBroadcastRef.current = onBroadcast;
   const autoJoinedCodeRef = useRef('');
 
+  const needsDuelClock = room?.status === 'countdown' || room?.status === 'active';
   useEffect(() => {
+    if (!needsDuelClock) return;
+    setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 200);
     return () => window.clearInterval(id);
-  }, []);
+  }, [needsDuelClock]);
 
   const myProfile: DuelProfileLite = useMemo(
     () => ({

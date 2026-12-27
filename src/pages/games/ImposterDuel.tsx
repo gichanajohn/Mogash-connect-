@@ -7,7 +7,6 @@ import {
   Loader2,
   Send,
   Shield,
-  Sparkles,
   WifiOff,
   XCircle,
   Zap,
@@ -32,10 +31,8 @@ import {
   playVictorySfx,
   playWrongSfx,
 } from '../../lib/duelAudio';
-import { getAiDuelClues } from '../../lib/aiEngine';
 import {
   buildImposterDuelDeck,
-  buildLocalImposterClues,
   formatMsAsSeconds,
   IMPOSTER_PACKS,
   shuffleArr,
@@ -80,8 +77,6 @@ export function ImposterDuel() {
   const [rematchBusy, setRematchBusy] = useState(false);
   const [clueDraft, setClueDraft] = useState('');
   const [sendingClue, setSendingClue] = useState(false);
-  const [aiClues, setAiClues] = useState<string[]>([]);
-  const [aiCluesLoading, setAiCluesLoading] = useState(false);
   const [lockedPick, setLockedPick] = useState<string | null>(null);
   const [decisionOpenManual, setDecisionOpenManual] = useState(false);
 
@@ -173,7 +168,6 @@ export function ImposterDuel() {
   useEffect(() => {
     setLockedPick(null);
     setClueDraft('');
-    setAiClues([]);
     setDecisionOpenManual(false);
     decisionOpenedAtRef.current = 0;
     lastTickRef.current = -1;
@@ -279,52 +273,13 @@ export function ImposterDuel() {
       !amSpy &&
       singleWord.toLowerCase() === currentRoundData.secretWord.toLowerCase()
     ) {
-      showToast("Don't type the exact Secret Word — give a clever hint!", 'info');
+      showToast("Don't type the exact Secret Word — give a clever clue!", 'info');
       return;
     }
     setSendingClue(true);
     const ok = await duel.submitClue(duel.room.current_round, singleWord);
     if (ok) {
       setClueDraft('');
-      setAiClues([]);
-      playLockSfx();
-    }
-    setSendingClue(false);
-  };
-
-  const handleSuggestClues = async () => {
-    if (!duel.room || !currentRoundData || aiCluesLoading) return;
-    setAiCluesLoading(true);
-    const role = amSpy ? 'spy' : 'agent';
-    const word = amSpy ? currentRoundData.decoyHint : currentRoundData.secretWord;
-    const used = [...myClues, ...oppClues];
-    try {
-      const res = await getAiDuelClues({
-        role,
-        word,
-        category: currentRoundData.category,
-        existingClues: used,
-      });
-      if (Array.isArray(res.clues) && res.clues.length > 0) {
-        setAiClues(res.clues);
-      } else {
-        setAiClues(buildLocalImposterClues(role, word, currentRoundData.category, used));
-      }
-    } catch {
-      const fallback = buildLocalImposterClues(role, word, currentRoundData.category, used);
-      setAiClues(fallback);
-      showToast('Using quick smart clues while live AI reconnects.', 'info');
-    } finally {
-      setAiCluesLoading(false);
-    }
-  };
-
-  const handleQuickDropClue = async (clueText: string) => {
-    if (!duel.room || myClues.length >= 2 || sendingClue) return;
-    setSendingClue(true);
-    const ok = await duel.submitClue(duel.room.current_round, clueText);
-    if (ok) {
-      setAiClues((prev) => prev.filter((c) => c !== clueText));
       playLockSfx();
     }
     setSendingClue(false);
@@ -428,7 +383,7 @@ export function ImposterDuel() {
               howToPlay={[
                 'Roles swap every round — both play Spy and Agent equally.',
                 'Drop 1–2 quick clues without giving away your exact card.',
-                'Spy guesses the Secret Word; Agent spots the Spy’s Decoy Hint.',
+                'Spy guesses the Secret Word; Agent spots the Spy’s Decoy Word.',
                 'Accuracy + millisecond speed decide the winner.',
               ]}
             />
@@ -537,7 +492,7 @@ export function ImposterDuel() {
                     </div>
                     <div className="rounded-2xl bg-[#f6f6fa] dark:bg-[#0b0b12] p-4 space-y-1">
                       <p className="text-[11px] font-medium text-[#76768c] dark:text-[#9898b0]">
-                        Decoy Hint (Spy Saw)
+                        Decoy Word (Spy Saw)
                       </p>
                       <p className="font-display text-xl font-extrabold text-[#111118] dark:text-[#f5f5fa]">
                         {currentRoundData.decoyHint}
@@ -614,8 +569,8 @@ export function ImposterDuel() {
                       </p>
                       <p className="text-xs text-[#525266] dark:text-[#b4b4c7]">
                         {amSpy
-                          ? 'This is your Decoy Hint. Blend in and guess the true Secret Word.'
-                          : 'This is the Secret Word. Drop subtle clues and guess the Spy’s Decoy Hint.'}
+                          ? 'This is your Decoy Word. Blend in and guess the true Secret Word.'
+                          : 'This is the Secret Word. Drop subtle clues and spot the Spy’s Decoy Word.'}
                       </p>
                     </div>
 
@@ -700,33 +655,6 @@ export function ImposterDuel() {
                               )}
                             </button>
                           </form>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={aiCluesLoading}
-                              onClick={() => void handleSuggestClues()}
-                              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-3 text-xs font-bold text-violet-700 dark:text-violet-300 cursor-pointer disabled:opacity-60"
-                            >
-                              {aiCluesLoading ? (
-                                <Loader2 size={13} className="animate-spin" />
-                              ) : (
-                                <Sparkles size={13} />
-                              )}
-                              <span>{aiCluesLoading ? 'Thinking…' : 'AI Suggest Clue'}</span>
-                            </button>
-                            {aiClues.map((word) => (
-                              <button
-                                key={word}
-                                type="button"
-                                disabled={sendingClue}
-                                onClick={() => void handleQuickDropClue(word)}
-                                className="inline-flex min-h-[38px] items-center rounded-xl bg-[#f6f6fa] dark:bg-[#0b0b12] border border-black/10 dark:border-white/12 px-3 text-xs font-bold text-[#111118] dark:text-[#f5f5fa] hover:border-[#ec4899]/50 cursor-pointer"
-                              >
-                                + {word}
-                              </button>
-                            ))}
-                          </div>
                         </div>
                       )}
                     </div>
@@ -770,7 +698,7 @@ export function ImposterDuel() {
                           <h3 className="font-display text-lg font-bold text-[#111118] dark:text-[#f5f5fa]">
                             {amSpy
                               ? 'Which word is the Agent’s Secret Word?'
-                              : 'Which hint was the Spy secretly given?'}
+                              : 'Which word was the Spy secretly given?'}
                           </h3>
                         </div>
 
