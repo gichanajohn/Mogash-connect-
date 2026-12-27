@@ -942,7 +942,7 @@ export function Studio() {
   ];
 
   return (
-    <div className="fixed inset-0 flex flex-col bg-[#09090D] text-white overflow-hidden">
+    <div className="fixed inset-0 md:left-[224px] lg:left-[256px] xl:left-[272px] flex flex-col bg-[#09090D] text-white overflow-hidden">
       <input
         ref={fileInputRef}
         type="file"

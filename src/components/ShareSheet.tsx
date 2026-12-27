@@ -176,7 +176,7 @@ export function ShareSheet({ post, onClose }: ShareSheetProps) {
     const text = encodeURIComponent(
       `Check out @${post.username}'s post on Theophilux Connect:\n${postUrl}`
     );
-    window.open(`https://api.whatsapp.com/send?text=${text}`, '_blank');
+    window.open(`https://api.whatsapp.com/send?text=${text}`, '_blank', 'noopener,noreferrer');
   };
 
   const handleNativeShare = async () => {

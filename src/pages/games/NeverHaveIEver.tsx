@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Flame, RotateCcw, Send, Trophy } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Flame, Loader2, Send, Sparkles, Trophy } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -6,6 +6,8 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { useToast } from '../../hooks/useToast';
+import { getAiPartyPrompt } from '../../lib/aiEngine';
 import { NEVER_HAVE_I_EVER_LIST } from '../../lib/neverHaveIEverList';
 
 function shuffle<T>(arr: T[]): T[] {
@@ -28,6 +30,8 @@ export function NeverHaveIEver() {
   const [score, setScore] = useState(0);
   const [sendOpen, setSendOpen] = useState(false);
   const [topPlayersOpen, setTopPlayersOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const { showToast } = useToast();
 
   const currentCard = cards[index] ?? 'Never have I ever...';
 
@@ -43,6 +47,31 @@ export function NeverHaveIEver() {
       setIndex(0);
     } else {
       setIndex((i) => i + 1);
+    }
+  };
+
+  const handleAiFreshCard = async () => {
+    if (aiBusy) return;
+    setAiBusy(true);
+    try {
+      const avoid = cards.slice(Math.max(0, index - 4), index + 1);
+      const res = await getAiPartyPrompt({ partyGame: 'nhie', avoid });
+      if (res.prompt) {
+        setCards((prev) => {
+          const copy = [...prev];
+          copy.splice(index + 1, 0, res.prompt);
+          return copy;
+        });
+        setDidIt(null);
+        setIndex((i) => i + 1);
+      } else {
+        throw new Error('empty');
+      }
+    } catch {
+      showToast('Flipped to the next card in the deck.', 'info');
+      handleNext();
+    } finally {
+      setAiBusy(false);
     }
   };
 
@@ -102,7 +131,7 @@ export function NeverHaveIEver() {
             )}
           </motion.div>
 
-          <div className="space-y-3">
+          <div className="space-y-2.5">
             {didIt === null ? (
               <div className="grid grid-cols-2 gap-3">
                 <GradientButton variant="secondary" onClick={() => handleChoice(true)}>
@@ -128,6 +157,15 @@ export function NeverHaveIEver() {
                 </GradientButton>
               </div>
             )}
+            <button
+              type="button"
+              disabled={aiBusy}
+              onClick={() => void handleAiFreshCard()}
+              className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-full border border-[#7C3AED]/35 bg-[#7C3AED]/10 text-xs font-bold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer disabled:opacity-50"
+            >
+              {aiBusy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+              <span>AI Fresh Card</span>
+            </button>
           </div>
         </main>
       </div>

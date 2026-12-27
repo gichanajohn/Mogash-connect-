@@ -76,11 +76,14 @@ export function SignUpStep3Relation({ form, error, onChange }: Props) {
   return (
     <div className="space-y-5">
       <div className="space-y-1.5">
-        <h1 className="font-display text-2xl font-bold tracking-tight">
-          Who are you to Theophilux? 💜
+        <p className="text-xs font-semibold tracking-[0.12em] uppercase text-[#EC4899]">
+          Your circle
+        </p>
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
+          Who are you to Theophilux?
         </h1>
         <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
-          Pick the one badge that describes your connection best.
+          Choose the option that describes your connection best.
         </p>
       </div>
 

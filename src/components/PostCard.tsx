@@ -1,6 +1,8 @@
 import {
   Bookmark,
   Heart,
+  Languages,
+  Loader2,
   MapPin,
   MessageCircle,
   MoreHorizontal,
@@ -39,6 +41,7 @@ import {
   stripEmbeddedAudioTag,
   type ContentMusicAttachment,
 } from '../lib/music';
+import { translateTextWithAi, type TargetLang } from '../lib/aiEngine';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { formatTimeAgo } from '../lib/timeUtils';
 import type { FeedPost, PostTagUser } from '../lib/types';
@@ -47,6 +50,7 @@ import { MediaCarousel } from './MediaCarousel';
 import { MusicChip } from './music/MusicChip';
 import { SoundSheet } from './music/SoundSheet';
 import { PostMenu } from './PostMenu';
+import { PostReactionsBar } from './PostReactionsBar';
 import { RichText } from './RichText';
 import { ShareSheet } from './ShareSheet';
 import { VerifiedBadge } from './VerifiedBadge';
@@ -105,6 +109,10 @@ export function PostCard({
   const [captionExpanded, setCaptionExpanded] = useState(false);
   const [taggedUsers, setTaggedUsers] = useState<PostTagUser[]>([]);
   const [tagsModalOpen, setTagsModalOpen] = useState(false);
+  const [translateMenuOpen, setTranslateMenuOpen] = useState(false);
+  const [translating, setTranslating] = useState(false);
+  const [translatedText, setTranslatedText] = useState<string | null>(null);
+  const [translatedLang, setTranslatedLang] = useState<TargetLang | null>(null);
 
   // Legacy [audio:title|artist|url] fallback ONLY when 3rd field is an actual audio URL
   const legacyAudioMatch = post.caption?.match(/\[audio:([^|\]]*)\|([^|\]]*)\|([^|\]]+)\]/);
@@ -688,10 +696,13 @@ export function PostCard({
             : `${post.likes_count} ${post.likes_count === 1 ? 'like' : 'likes'}`}
         </p>
 
-        {/* Caption with 2-line "more" truncation + tappable #hashtags & @mentions */}
+        {/* Quick Emoji Reaction Bar */}
+        <PostReactionsBar postId={post.id} />
+
+        {/* Caption with 2-line "more" truncation + tappable #hashtags & @mentions + inline AI translate */}
         {displayCaption && (
-          <div className="text-sm leading-snug text-[#111118] dark:text-[#E8E8F2] break-words">
-            <p className={shouldTruncate ? 'line-clamp-2' : ''}>
+          <div className="space-y-1 text-sm leading-snug text-[#111118] dark:text-[#E8E8F2] break-words">
+            <p className={shouldTruncate && !translatedText ? 'line-clamp-2' : ''}>
               <button
                 type="button"
                 onClick={openProfile}
@@ -700,17 +711,98 @@ export function PostCard({
                 <span>{post.username}</span>
                 {post.is_verified && <VerifiedBadge size={12} />}
               </button>
-              <RichText text={displayCaption} />
+              <RichText text={translatedText ?? displayCaption} />
             </p>
-            {shouldTruncate && (
-              <button
-                type="button"
-                onClick={() => setCaptionExpanded(true)}
-                className="text-xs font-semibold text-[#76768C] dark:text-[#9898B0] hover:text-[#111118] dark:hover:text-white cursor-pointer"
-              >
-                more
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              {shouldTruncate && !translatedText && (
+                <button
+                  type="button"
+                  onClick={() => setCaptionExpanded(true)}
+                  className="text-xs font-semibold text-[#76768C] dark:text-[#9898B0] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+                >
+                  more
+                </button>
+              )}
+
+              {displayCaption.trim().length >= 8 && (
+                translatedText ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTranslatedText(null);
+                      setTranslatedLang(null);
+                    }}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#7C3AED] dark:text-[#C4B5FD] hover:underline cursor-pointer"
+                  >
+                    <Languages size={11} />
+                    <span>
+                      Translated to {translatedLang === 'sw' ? 'Swahili' : translatedLang === 'sheng' ? 'Sheng' : 'English'} · See original
+                    </span>
+                  </button>
+                ) : translateMenuOpen ? (
+                  <div className="inline-flex items-center gap-1.5 text-[11px]">
+                    {translating ? (
+                      <span className="inline-flex items-center gap-1 text-[#76768C]">
+                        <Loader2 size={11} className="animate-spin" /> Translating...
+                      </span>
+                    ) : (
+                      <>
+                        {(
+                          [
+                            { id: 'en', label: 'EN' },
+                            { id: 'sw', label: 'Swahili' },
+                            { id: 'sheng', label: 'Sheng' },
+                          ] as Array<{ id: TargetLang; label: string }>
+                        ).map((lang) => (
+                          <button
+                            key={lang.id}
+                            type="button"
+                            onClick={async () => {
+                              setTranslating(true);
+                              try {
+                                const res = await translateTextWithAi({
+                                  text: displayCaption,
+                                  targetLang: lang.id,
+                                });
+                                setTranslatedText(res.translated);
+                                setTranslatedLang(lang.id);
+                                setTranslateMenuOpen(false);
+                              } catch (err) {
+                                showToast(
+                                  err instanceof Error ? err.message : 'Translation unavailable right now.',
+                                  'error'
+                                );
+                              } finally {
+                                setTranslating(false);
+                              }
+                            }}
+                            className="rounded-full border border-[#7C3AED]/30 bg-[#7C3AED]/10 px-2 py-0.5 font-bold text-[#7C3AED] dark:text-[#C4B5FD] hover:bg-[#7C3AED]/20 cursor-pointer"
+                          >
+                            {lang.label}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() => setTranslateMenuOpen(false)}
+                          className="text-[#76768C] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setTranslateMenuOpen(true)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#76768C] dark:text-[#9898B0] hover:text-[#7C3AED] dark:hover:text-[#C4B5FD] cursor-pointer"
+                  >
+                    <Languages size={11} />
+                    <span>Translate</span>
+                  </button>
+                )
+              )}
+            </div>
           </div>
         )}
 

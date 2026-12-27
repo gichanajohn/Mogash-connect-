@@ -366,6 +366,8 @@ export interface TotalTournamentReportMeta {
   winnerName: string;
   winnerTotalPoints: number;
   statusLabel?: string;
+  difficultyLabel?: string;
+  runnerUpSummary?: string;
   personalEntries?: QuestionScoreEntry[];
   personalPlayerName?: string;
 }
@@ -405,7 +407,7 @@ export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMet
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.text(
-    `Code: ${pdfSafeText(report.tournamentCode)}   |   Players: ${report.standings.length}   |   ${report.statusLabel || '6-Round Total Championship'}`,
+    `Code: ${pdfSafeText(report.tournamentCode)}   |   Players: ${report.standings.length}${report.difficultyLabel ? `   |   Level: ${pdfSafeText(report.difficultyLabel)}` : ''}   |   ${report.statusLabel || '6-Round Total Championship'}`,
     marginX,
     80
   );
@@ -417,7 +419,7 @@ export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMet
   let y = 132;
   doc.setFillColor(254, 243, 199);
   doc.setDrawColor(245, 158, 11);
-  doc.roundedRect(marginX, y, contentW, 48, 8, 8, 'FD');
+  doc.roundedRect(marginX, y, contentW, report.runnerUpSummary ? 60 : 48, 8, 8, 'FD');
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
@@ -433,6 +435,14 @@ export function exportTournamentTotalResultsPdf(report: TotalTournamentReportMet
   doc.text(`${report.winnerTotalPoints.toLocaleString()} pts`, marginX + contentW - 12, y + 35, {
     align: 'right',
   });
+
+  if (report.runnerUpSummary) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.5);
+    doc.setTextColor(120, 53, 15);
+    doc.text(pdfSafeText(report.runnerUpSummary), marginX + 12, y + 51);
+    y += 12;
+  }
 
   y += 66;
 

@@ -453,7 +453,7 @@ export function Chats() {
 
       {/* Floating New Chat Button (only on Chats segment) */}
       {activeTab === 'chats' && (
-        <div className="pointer-events-none fixed bottom-20 left-1/2 z-30 flex w-full max-w-[480px] -translate-x-1/2 lg:bottom-6 lg:right-8 lg:left-auto lg:w-auto lg:max-w-none lg:translate-x-0 justify-end px-4 lg:px-0">
+        <div className="pointer-events-none fixed bottom-20 left-1/2 z-30 flex w-full max-w-[480px] -translate-x-1/2 md:bottom-6 md:right-8 md:left-auto md:w-auto md:max-w-none md:translate-x-0 justify-end px-4 md:px-0">
           <button
             type="button"
             onClick={() => setNewChatOpen(true)}
@@ -479,13 +479,13 @@ export function Chats() {
           aria-modal="true"
           aria-label="Chat options"
           onClick={() => setActionConv(null)}
-          className="fixed inset-0 z-50 flex items-end lg:items-center justify-center lg:p-6 bg-black/60 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6 bg-black/60 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[480px] lg:max-w-[400px] rounded-t-3xl lg:rounded-3xl border-t lg:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 pb-safe lg:pb-5 space-y-2 shadow-2xl"
+            className="w-full max-w-[480px] md:max-w-[420px] rounded-t-3xl md:rounded-3xl border-t md:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 pb-safe md:pb-5 space-y-2 shadow-2xl"
           >
-            <div className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-black/15 dark:bg-white/20 lg:hidden" />
+            <div className="mx-auto mb-2 h-1.5 w-10 rounded-full bg-black/15 dark:bg-white/20 md:hidden" />
             <p className="pb-1 text-center font-display text-sm font-bold truncate">
               {actionConv.is_group
                 ? actionConv.title || 'Group Chat'

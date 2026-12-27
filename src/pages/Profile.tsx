@@ -2,6 +2,7 @@ import {
   Archive,
   ArrowLeft,
   Ban,
+  BarChart3,
   Bookmark,
   Camera,
   Check,
@@ -23,6 +24,8 @@ import {
   QrCode,
   Settings as SettingsIcon,
   Share2,
+  Loader2,
+  Sparkles,
   Star,
   Tag,
   UserCheck,
@@ -40,6 +43,8 @@ import { BottomNav } from '../components/BottomNav';
 import { ProfileNoteBubble } from '../components/chat/ProfileNoteBubble';
 import { Chip } from '../components/Chip';
 import { CommentsSheet } from '../components/CommentsSheet';
+import { CreatorInsightsPanel } from '../components/profile/CreatorInsightsPanel';
+import { SavedCollectionsPanel } from '../components/profile/SavedCollectionsPanel';
 import { GradientButton } from '../components/GradientButton';
 import { LevelBadge } from '../components/LevelBadge';
 import { MobileShell } from '../components/MobileShell';
@@ -50,6 +55,7 @@ import { HighlightsRow } from '../components/stories/HighlightsRow';
 import { TextInput } from '../components/TextInput';
 import { TitleChip } from '../components/TitleChip';
 import { VerifiedBadge } from '../components/VerifiedBadge';
+import { enhanceBioWithAi, type BioVibe } from '../lib/aiEngine';
 import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
 import { notifyInboxRefresh } from '../hooks/useConversations';
@@ -94,7 +100,7 @@ import type {
   RelationshipStatus,
 } from '../lib/types';
 
-type ProfileTab = 'posts' | 'reels' | 'tagged' | 'saved';
+type ProfileTab = 'posts' | 'reels' | 'tagged' | 'saved' | 'insights';
 
 const FEED_POST_SELECT =
   'id, user_id, class_id, media_url, media, caption, location, is_reel, comments_off, hide_likes, pinned, is_verified, saved_by_me, created_at, username, display_name, avatar_url, county, likes_count, comments_count, liked_by_me';
@@ -233,6 +239,9 @@ export function Profile() {
   const [editAvatarBlob, setEditAvatarBlob] = useState<Blob | null>(null);
   const [editAvatarPreview, setEditAvatarPreview] = useState<string | null>(null);
   const [savingProfile, setSavingProfile] = useState(false);
+  const [aiBioVibe, setAiBioVibe] = useState<BioVibe>('creative');
+  const [aiBioLoading, setAiBioLoading] = useState(false);
+  const [aiBioOptions, setAiBioOptions] = useState<string[]>([]);
   const editFileRef = useRef<HTMLInputElement>(null);
 
   // Post viewer modal
@@ -1541,7 +1550,7 @@ export function Profile() {
               <div
                 role="tablist"
                 aria-label="Profile content tabs"
-                className={`grid ${isOwnProfile ? 'grid-cols-4' : 'grid-cols-3'}`}
+                className={`grid ${isOwnProfile ? 'grid-cols-5' : 'grid-cols-3'}`}
               >
                 {(
                   [
@@ -1549,7 +1558,10 @@ export function Profile() {
                     { id: 'reels', label: 'Reels', Icon: Film },
                     { id: 'tagged', label: 'Tagged', Icon: Tag },
                     ...(isOwnProfile
-                      ? [{ id: 'saved' as const, label: 'Saved', Icon: Bookmark }]
+                      ? [
+                          { id: 'saved' as const, label: 'Saved', Icon: Bookmark },
+                          { id: 'insights' as const, label: 'Insights', Icon: BarChart3 },
+                        ]
                       : []),
                   ] as const
                 ).map(({ id, label, Icon }) => {
@@ -1568,7 +1580,7 @@ export function Profile() {
                       }`}
                     >
                       <Icon size={16} />
-                      <span className="hidden xs:inline">{label}</span>
+                      <span className="hidden sm:inline">{label}</span>
                       {active && (
                         <span className="absolute bottom-0 left-3 right-3 h-[2.5px] rounded-full bg-brand-gradient" />
                       )}
@@ -1577,8 +1589,22 @@ export function Profile() {
                 })}
               </div>
 
-              {/* 3-Column Grid */}
-              {tabLoading ? (
+              {/* Creator Insights or 3-Column Grid */}
+              {activeTab === 'insights' && isOwnProfile ? (
+                <CreatorInsightsPanel
+                  posts={posts}
+                  onOpenPost={(postId) => {
+                    setActiveTab('posts');
+                    setViewerPostId(postId);
+                  }}
+                />
+              ) : activeTab === 'saved' && isOwnProfile && user && !tabLoading ? (
+                <SavedCollectionsPanel
+                  userId={user.id}
+                  posts={savedPosts}
+                  onOpenPost={(postId) => setViewerPostId(postId)}
+                />
+              ) : tabLoading ? (
                 <div className="grid grid-cols-3 gap-0.5 pt-0.5">
                   {Array.from({ length: 6 }).map((_, i) => (
                     <div
@@ -1723,9 +1749,9 @@ export function Profile() {
           role="dialog"
           aria-modal="true"
           aria-label="User posts"
-          className="fixed inset-0 z-50 flex justify-center bg-[#F6F6FA] dark:bg-[#0B0B12]"
+          className="fixed inset-0 md:left-[224px] lg:left-[256px] xl:left-[272px] z-50 flex justify-center bg-[#F6F6FA] dark:bg-[#0B0B12]"
         >
-          <div className="flex h-full w-full max-w-[480px] flex-col">
+          <div className="flex h-full w-full max-w-[480px] md:max-w-[760px] lg:max-w-[820px] flex-col">
             <header className="flex h-14 shrink-0 items-center justify-between border-b border-black/6 dark:border-white/8 px-4">
               <button
                 type="button"
@@ -1798,11 +1824,11 @@ export function Profile() {
           aria-modal="true"
           aria-label={listSheetType === 'followers' ? 'Followers' : 'Following'}
           onClick={() => setListSheetType(null)}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/65 backdrop-blur-sm md:p-6"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="flex h-[70dvh] w-full max-w-[480px] flex-col rounded-t-3xl border-t border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] shadow-2xl"
+            className="flex h-[70dvh] md:h-[72dvh] md:max-h-[680px] w-full max-w-[480px] flex-col rounded-t-3xl md:rounded-3xl border-t md:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] shadow-2xl overflow-hidden"
           >
             <div className="flex items-center justify-between border-b border-black/6 dark:border-white/8 px-4 py-3">
               <div className="w-10" aria-hidden="true" />
@@ -1955,6 +1981,81 @@ export function Profile() {
                 onChange={(e) => setEditBio(e.target.value)}
                 className="w-full rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#0B0B12] px-4 py-3 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:border-[#EC4899] focus:outline-none resize-none"
               />
+
+              {/* Inline AI Bio Writer */}
+              <div className="rounded-2xl border border-[#7C3AED]/20 dark:border-[#7C3AED]/30 bg-gradient-to-br from-[#7C3AED]/[0.05] to-[#EC4899]/[0.05] p-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                    <Sparkles size={12} /> AI Bio Writer
+                  </span>
+                  <div className="flex flex-wrap items-center gap-1">
+                    {(['creative', 'funny', 'clean', 'bold', 'sheng'] as BioVibe[]).map((vibe) => (
+                      <button
+                        key={vibe}
+                        type="button"
+                        onClick={() => setAiBioVibe(vibe)}
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold capitalize cursor-pointer ${
+                          aiBioVibe === vibe
+                            ? 'bg-[#7C3AED] text-white'
+                            : 'bg-black/[0.05] dark:bg-white/[0.08] text-[#525266] dark:text-[#B4B4C7]'
+                        }`}
+                      >
+                        {vibe}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={aiBioLoading}
+                  onClick={async () => {
+                    setAiBioLoading(true);
+                    try {
+                      const res = await enhanceBioWithAi({
+                        bio: editBio.trim(),
+                        displayName: editDisplayName.trim() || profile?.display_name || undefined,
+                        county: profile?.county || undefined,
+                        vibe: aiBioVibe,
+                      });
+                      setAiBioOptions(res.bios);
+                    } catch (err) {
+                      showToast(
+                        err instanceof Error ? err.message : 'Could not write bio right now.',
+                        'error'
+                      );
+                    } finally {
+                      setAiBioLoading(false);
+                    }
+                  }}
+                  className="flex min-h-[34px] w-full items-center justify-center gap-1.5 rounded-xl bg-[#7C3AED]/12 hover:bg-[#7C3AED]/20 dark:bg-[#7C3AED]/25 px-3 text-[11.5px] font-bold text-[#6D28D9] dark:text-[#DDD6FE] disabled:opacity-60 cursor-pointer"
+                >
+                  {aiBioLoading ? (
+                    <>
+                      <Loader2 size={13} className="animate-spin" />
+                      <span>Writing bio options...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles size={13} />
+                      <span>Generate 3 bio ideas</span>
+                    </>
+                  )}
+                </button>
+                {aiBioOptions.length > 0 && (
+                  <div className="space-y-1.5">
+                    {aiBioOptions.map((opt, idx) => (
+                      <button
+                        key={idx}
+                        type="button"
+                        onClick={() => setEditBio(opt.slice(0, 160))}
+                        className="w-full rounded-xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 py-2 text-left text-xs leading-snug hover:border-[#EC4899]/60 cursor-pointer"
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             <TextInput

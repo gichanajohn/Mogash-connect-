@@ -6,9 +6,32 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "orientation": "portrait",
+  "orientation": "any",
+  "categories": ["social", "entertainment"],
   "background_color": "#0B0B12",
   "theme_color": "#0B0B12",
+  "shortcuts": [
+    {
+      "name": "New Post",
+      "short_name": "Post",
+      "url": "/add"
+    },
+    {
+      "name": "Reels",
+      "short_name": "Reels",
+      "url": "/reels"
+    },
+    {
+      "name": "Chats",
+      "short_name": "Chats",
+      "url": "/chats"
+    },
+    {
+      "name": "Go Live",
+      "short_name": "Live",
+      "url": "/live/go"
+    }
+  ],
   "icons": [
     {
       "src": "/icons/icon-192.png",

@@ -37,7 +37,7 @@ export function ReactionBar({
       aria-modal="true"
       aria-label="Message actions"
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/55 backdrop-blur-xs md:p-6"
     >
       <motion.div
         initial={{ y: 40, opacity: 0 }}
@@ -45,7 +45,7 @@ export function ReactionBar({
         exit={{ y: 40, opacity: 0 }}
         transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[480px] rounded-t-3xl border-t border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-4 pb-safe space-y-3 shadow-2xl"
+        className="w-full max-w-[480px] md:max-w-[420px] rounded-t-3xl md:rounded-3xl border-t md:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-4 pb-safe md:pb-4 space-y-3 shadow-2xl"
       >
         <div className="mx-auto h-1.5 w-10 rounded-full bg-black/15 dark:bg-white/20" />
 

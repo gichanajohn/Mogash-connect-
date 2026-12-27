@@ -1,12 +1,7 @@
 import { ArrowLeft, FileText } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { MobileShell } from '../../components/MobileShell';
-import {
-  BUSINESS_NAME_PLACEHOLDER,
-  LEGAL_DATE_PLACEHOLDER,
-  LEGAL_EMAIL_PLACEHOLDER,
-  SUPPORT_EMAIL,
-} from '../../lib/config';
+import { SUPPORT_EMAIL } from '../../lib/config';
 
 export function TermsPage() {
   const navigate = useNavigate();
@@ -31,7 +26,7 @@ export function TermsPage() {
 
         <main className="mt-5 space-y-5 text-sm leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
           <p className="text-xs font-semibold text-[#76768C] dark:text-[#9898B0]">
-            Operated by {BUSINESS_NAME_PLACEHOLDER} · Last updated: {LEGAL_DATE_PLACEHOLDER}
+            Operated by Theophilux Connect · Last updated: December 2026
           </p>
 
           <section className="space-y-1.5">
@@ -85,11 +80,7 @@ export function TermsPage() {
             </h2>
             <p>
               These terms are governed by the laws of the Republic of Kenya. Questions? Contact{' '}
-              <span className="font-semibold text-[#111118] dark:text-white">
-                {LEGAL_EMAIL_PLACEHOLDER}
-              </span>{' '}
-              or{' '}
-              <a href={`mailto:${SUPPORT_EMAIL}`} className="text-[#EC4899] underline">
+              <a href={`mailto:${SUPPORT_EMAIL}`} className="font-semibold text-[#EC4899] underline">
                 {SUPPORT_EMAIL}
               </a>
               .

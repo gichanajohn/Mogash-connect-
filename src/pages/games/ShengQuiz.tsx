@@ -4,9 +4,11 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  Loader2,
   RotateCcw,
   Search,
   Send,
+  Sparkles,
   Timer,
   Trophy,
   X,
@@ -27,6 +29,11 @@ import {
   loadCsvShengEntries,
   type ShengEntry,
 } from '../../lib/csvSheng';
+import {
+  generateAiGameQuiz,
+  getAiUsedQuestions,
+  recordAiUsedQuestions,
+} from '../../lib/aiEngine';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { GameLeaderboardEntry, GamePromptItem } from '../../lib/types';
 
@@ -111,6 +118,8 @@ export function ShengQuiz() {
   const [dictionaryOpen, setDictionaryOpen] = useState(false);
   const [dictQuery, setDictQuery] = useState('');
   const [dictLimit, setDictLimit] = useState(80);
+  const [aiFreshLoading, setAiFreshLoading] = useState(false);
+  const [aiRoundActive, setAiRoundActive] = useState(false);
 
   const loadGame = useCallback(async () => {
     setLoading(true);
@@ -296,6 +305,7 @@ export function ShengQuiz() {
   };
 
   const handlePlayAgain = () => {
+    setAiRoundActive(false);
     setRounds(buildRounds(allPrompts, csvEntries));
     setRoundIdx(0);
     setScore(0);
@@ -304,6 +314,52 @@ export function ShengQuiz() {
     setTimeLeft(SECONDS_PER_QUESTION);
     setFinished(false);
     setIsNewBest(false);
+  };
+
+  const handleAiFreshRound = async () => {
+    if (!user || !isSupabaseConfigured || aiFreshLoading) return;
+    setAiFreshLoading(true);
+    try {
+      const res = await generateAiGameQuiz({
+        level: 'pro',
+        category: 'sheng',
+        count: QUESTION_COUNT,
+        excludeQuestions: [...getAiUsedQuestions(), ...Array.from(sessionUsedShengKeys)],
+      });
+      if (res.questions.length > 0) {
+        const freshRounds: ShengRound[] = res.questions.map((q) => {
+          const word = (q.emoji || q.question).trim();
+          sessionUsedShengKeys.add(word.toLowerCase());
+          return {
+            prompt: {
+              id: q.id,
+              game_id: gameId,
+              kind: 'sheng',
+              prompt: word,
+              options: q.options,
+              answer: q.answer,
+            },
+            shuffledOptions: shuffle(q.options),
+          };
+        });
+        recordAiUsedQuestions(freshRounds.map((r) => `sheng:${r.prompt.prompt}`));
+        setAiRoundActive(true);
+        setRounds(freshRounds);
+        setRoundIdx(0);
+        setScore(0);
+        setSelectedOption(null);
+        setTimedOut(false);
+        setTimeLeft(SECONDS_PER_QUESTION);
+        setFinished(false);
+        setIsNewBest(false);
+      } else {
+        handlePlayAgain();
+      }
+    } catch {
+      handlePlayAgain();
+    } finally {
+      setAiFreshLoading(false);
+    }
   };
 
   const timePercent = Math.max(0, Math.min(100, (timeLeft / SECONDS_PER_QUESTION) * 100));
@@ -334,26 +390,39 @@ export function ShengQuiz() {
 
         <main className="flex flex-1 flex-col px-5 py-5 space-y-4">
           {!loading && !error && csvEntries.length > 0 && (
-            <div className="flex items-center justify-between rounded-2xl border border-black/8 dark:border-white/10 bg-white/80 dark:bg-[#15151F]/80 px-3.5 py-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-black/8 dark:border-white/10 bg-white/80 dark:bg-[#15151F]/80 px-3.5 py-2">
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-[#11111A] dark:text-white truncate">
-                  {allPrompts.length.toLocaleString()} Sheng words pool
+                  {aiRoundActive ? 'AI Fresh Zero-Repeat Set' : `${allPrompts.length.toLocaleString()} Sheng words pool`}
                 </p>
                 <p className="text-[11px] text-[#76768C] dark:text-[#9898B0]">
                   Fresh words every round
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setDictLimit(80);
-                  setDictionaryOpen(true);
-                }}
-                className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-[#7C3AED]/10 dark:bg-[#7C3AED]/20 px-3 text-xs font-bold text-[#7C3AED] dark:text-[#C4B5FD] hover:bg-[#7C3AED]/15 cursor-pointer"
-              >
-                <BookOpen size={14} />
-                <span>Dictionary</span>
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {user && isSupabaseConfigured && (
+                  <button
+                    type="button"
+                    disabled={aiFreshLoading}
+                    onClick={() => void handleAiFreshRound()}
+                    className="flex min-h-[44px] items-center gap-1.5 rounded-xl bg-violet-500/12 px-3 text-xs font-bold text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 cursor-pointer disabled:opacity-60"
+                  >
+                    {aiFreshLoading ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                    <span>AI Fresh</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDictLimit(80);
+                    setDictionaryOpen(true);
+                  }}
+                  className="flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-xl bg-[#7C3AED]/10 dark:bg-[#7C3AED]/20 px-3 text-xs font-bold text-[#7C3AED] dark:text-[#C4B5FD] hover:bg-[#7C3AED]/15 cursor-pointer"
+                >
+                  <BookOpen size={14} />
+                  <span>Dictionary</span>
+                </button>
+              </div>
             </div>
           )}
 

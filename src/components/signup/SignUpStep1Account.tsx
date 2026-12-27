@@ -12,11 +12,14 @@ export function SignUpStep1Account({ form, errors, onChange }: Props) {
   return (
     <div className="space-y-5">
       <div className="space-y-1.5">
-        <h1 className="font-display text-2xl font-bold tracking-tight">
-          Let&apos;s get you started ✨
+        <p className="text-xs font-semibold tracking-[0.12em] uppercase text-[#EC4899]">
+          Account
+        </p>
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
+          Let&apos;s get you started
         </h1>
         <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
-          Create your login details. Keep your password strong and memorable.
+          Create your login details with a strong, memorable password.
         </p>
       </div>
 

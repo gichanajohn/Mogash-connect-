@@ -222,7 +222,7 @@ export function DesktopSidebar() {
     <>
       <aside
         aria-label="Desktop navigation"
-        className="hidden lg:flex fixed inset-y-0 left-0 z-40 w-[256px] xl:w-[272px] flex-col border-r border-black/8 dark:border-white/8 bg-white/95 dark:bg-[#111119]/95 backdrop-blur-xl select-none"
+        className="hidden md:flex fixed inset-y-0 left-0 z-40 md:w-[224px] lg:w-[256px] xl:w-[272px] flex-col border-r border-black/8 dark:border-white/8 bg-white/95 dark:bg-[#111119]/95 backdrop-blur-xl select-none"
       >
         {/* Brand Header */}
         <div className="flex h-16 shrink-0 items-center px-5 border-b border-black/6 dark:border-white/8">
@@ -235,8 +235,25 @@ export function DesktopSidebar() {
           </button>
         </div>
 
+        {/* Quick Command Search */}
+        <div className="px-3 pt-3">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('tc:open-command'))}
+            className="flex min-h-[40px] w-full items-center justify-between gap-2 rounded-2xl border border-black/8 dark:border-white/10 bg-black/3 dark:bg-white/5 px-3 text-xs font-semibold text-[#76768C] dark:text-[#9898B0] hover:border-[#EC4899]/40 hover:text-[#111118] dark:hover:text-white transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Search size={14} className="shrink-0" />
+              <span className="truncate">Quick jump...</span>
+            </span>
+            <kbd className="hidden lg:inline shrink-0 rounded-md border border-black/10 dark:border-white/15 px-1.5 py-0.5 font-mono text-[10px]">
+              Ctrl K
+            </kbd>
+          </button>
+        </div>
+
         {/* Navigation Links */}
-        <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1 no-scrollbar">
+        <nav className="flex-1 overflow-y-auto px-3 py-3 space-y-1 no-scrollbar">
           {navItems.map((item) => {
             const isLive = item.highlight === 'live';
             const isAdminItem = item.highlight === 'admin';
@@ -298,27 +315,29 @@ export function DesktopSidebar() {
         {/* Bottom Profile Card + Theme Toggle */}
         <div className="shrink-0 border-t border-black/6 dark:border-white/8 p-3 space-y-2.5">
           {profile && (
-            <button
-              type="button"
-              onClick={() => navigate('/profile')}
-              className="flex w-full items-center gap-2.5 rounded-2xl p-2 text-left hover:bg-black/5 dark:hover:bg-white/6 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
-            >
-              <AvatarRing
-                src={profile.avatar_url}
-                name={profile.display_name || profile.username}
-                size="sm"
-                ringStyle={myStyle.ring_style}
-              />
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-xs font-bold text-[#111118] dark:text-white">
-                  {profile.display_name || profile.username}
-                </p>
-                <p className="truncate text-[11px] text-[#76768C] dark:text-[#9898B0]">
-                  @{profile.username}
-                </p>
-              </div>
+            <div className="flex w-full items-center gap-2 rounded-2xl p-1.5 hover:bg-black/5 dark:hover:bg-white/6 transition-colors">
+              <button
+                type="button"
+                onClick={() => navigate('/profile')}
+                className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-0.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
+              >
+                <AvatarRing
+                  src={profile.avatar_url}
+                  name={profile.display_name || profile.username}
+                  size="sm"
+                  ringStyle={myStyle.ring_style}
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-bold text-[#111118] dark:text-white">
+                    {profile.display_name || profile.username}
+                  </p>
+                  <p className="truncate text-[11px] text-[#76768C] dark:text-[#9898B0]">
+                    @{profile.username}
+                  </p>
+                </div>
+              </button>
               <GemsChip />
-            </button>
+            </div>
           )}
 
           <button

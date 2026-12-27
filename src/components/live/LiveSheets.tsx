@@ -50,11 +50,11 @@ export function LiveSupportersSheet({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/60 backdrop-blur-sm md:p-6"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[480px] max-h-[65dvh] rounded-t-3xl border-t border-white/15 bg-[#15151F] p-5 space-y-3.5 overflow-y-auto pb-safe text-white"
+        className="w-full max-w-[480px] max-h-[65dvh] md:max-h-[75dvh] rounded-t-3xl md:rounded-3xl border-t md:border border-white/15 bg-[#15151F] p-5 space-y-3.5 overflow-y-auto pb-safe md:pb-5 text-white shadow-2xl"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -152,12 +152,12 @@ export function LiveGoalSheet({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/60 backdrop-blur-sm md:p-6"
     >
       <form
         onSubmit={submit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[480px] rounded-t-3xl border-t border-white/15 bg-[#15151F] p-5 space-y-4 pb-safe text-white"
+        className="w-full max-w-[480px] rounded-t-3xl md:rounded-3xl border-t md:border border-white/15 bg-[#15151F] p-5 space-y-4 pb-safe md:pb-5 text-white shadow-2xl"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -256,12 +256,12 @@ export function LivePollSheet({ open, onClose, onLaunchPoll }: PollSheetProps) {
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/60 backdrop-blur-sm md:p-6"
     >
       <form
         onSubmit={submit}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[480px] rounded-t-3xl border-t border-white/15 bg-[#15151F] p-5 space-y-3 pb-safe text-white"
+        className="w-full max-w-[480px] rounded-t-3xl md:rounded-3xl border-t md:border border-white/15 bg-[#15151F] p-5 space-y-3 pb-safe md:pb-5 text-white shadow-2xl"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -342,11 +342,11 @@ export function LiveBattleLaunchSheet({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/60 backdrop-blur-sm md:p-6"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[480px] rounded-t-3xl border-t border-white/15 bg-[#15151F] p-5 space-y-4 pb-safe text-white"
+        className="w-full max-w-[480px] rounded-t-3xl md:rounded-3xl border-t md:border border-white/15 bg-[#15151F] p-5 space-y-4 pb-safe md:pb-5 text-white shadow-2xl"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -434,11 +434,11 @@ export function LiveToolsSheet({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/60 backdrop-blur-sm md:p-6"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[480px] max-h-[78dvh] overflow-y-auto rounded-t-3xl border-t border-white/15 bg-[#15151F] p-5 space-y-5 pb-safe text-white"
+        className="w-full max-w-[480px] max-h-[78dvh] overflow-y-auto rounded-t-3xl md:rounded-3xl border-t md:border border-white/15 bg-[#15151F] p-5 space-y-5 pb-safe md:pb-5 text-white shadow-2xl"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -640,7 +640,7 @@ export function LiveAskQuestionSheet({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/60 backdrop-blur-sm md:p-6"
     >
       <form
         onSubmit={(e) => {
@@ -651,7 +651,7 @@ export function LiveAskQuestionSheet({
           onClose();
         }}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[480px] rounded-t-3xl border-t border-white/15 bg-[#15151F] p-5 space-y-3.5 pb-safe text-white"
+        className="w-full max-w-[480px] rounded-t-3xl md:rounded-3xl border-t md:border border-white/15 bg-[#15151F] p-5 space-y-3.5 pb-safe md:pb-5 text-white shadow-2xl"
       >
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -722,11 +722,11 @@ export function LiveGuestsSheet({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/60 backdrop-blur-sm md:p-6"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-[480px] max-h-[75dvh] rounded-t-3xl border-t border-white/15 bg-[#15151F] p-5 space-y-4 overflow-y-auto pb-safe text-white"
+        className="w-full max-w-[480px] max-h-[75dvh] rounded-t-3xl md:rounded-3xl border-t md:border border-white/15 bg-[#15151F] p-5 space-y-4 overflow-y-auto pb-safe md:pb-5 text-white shadow-2xl"
       >
         <div className="flex items-center justify-between">
           <div>

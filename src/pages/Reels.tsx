@@ -3,6 +3,8 @@ import {
   ArrowLeft,
   Bookmark,
   Camera,
+  ChevronDown,
+  ChevronUp,
   ExternalLink,
   Heart,
   Loader2,
@@ -913,6 +915,38 @@ export function Reels() {
     fetchReelsPage(0, false);
   }, [fetchReelsPage]);
 
+  const scrollToReelIndex = useCallback(
+    (targetIdx: number) => {
+      const el = containerRef.current;
+      if (!el || visibleReels.length === 0) return;
+      const clamped = Math.max(0, Math.min(visibleReels.length - 1, targetIdx));
+      el.scrollTo({ top: clamped * el.clientHeight, behavior: 'smooth' });
+      setActiveIndex(clamped);
+    },
+    [visibleReels.length]
+  );
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (activeSound || menuPost || activeCommentsPost || sharePost) return;
+
+      if (e.key === 'ArrowDown' || e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        scrollToReelIndex(activeIndex + 1);
+      } else if (e.key === 'ArrowUp' || e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        scrollToReelIndex(activeIndex - 1);
+      } else if (e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        setGlobalMediaMuted(!muted);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeCommentsPost, activeIndex, activeSound, menuPost, muted, scrollToReelIndex, sharePost]);
+
   const handleScroll = () => {
     const el = containerRef.current;
     if (!el || el.clientHeight === 0) return;
@@ -1011,7 +1045,7 @@ export function Reels() {
 
   return (
     <MobileShell desktopWidth="full">
-      <div className="relative h-dvh sm:h-[calc(100dvh-2rem)] lg:h-[calc(100dvh-2rem)] lg:my-4 lg:mx-auto lg:max-w-[460px] lg:rounded-3xl lg:border lg:border-white/10 lg:shadow-2xl w-full overflow-hidden bg-black text-white pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] lg:pb-0">
+      <div className="relative h-dvh sm:h-[calc(100dvh-2rem)] md:my-4 md:mx-auto md:max-w-[460px] md:rounded-3xl md:border md:border-white/10 md:shadow-2xl w-full overflow-hidden bg-black text-white pb-[calc(3.5rem+env(safe-area-inset-bottom,0px))] md:pb-0">
         {/* Top Bar Overlay */}
         <header className="pointer-events-none absolute top-0 left-0 right-0 z-30 flex h-14 items-center justify-between px-4 bg-gradient-to-b from-black/75 via-black/30 to-transparent">
           <div className="pointer-events-auto flex items-center gap-2">
@@ -1119,6 +1153,32 @@ export function Reels() {
           </div>
         )}
       </div>
+
+      {/* Desktop Theater Up/Down Navigation Controls */}
+      {visibleReels.length > 1 && (
+        <div className="hidden md:flex fixed right-6 top-1/2 -translate-y-1/2 z-30 flex-col gap-2.5">
+          <button
+            type="button"
+            disabled={activeIndex <= 0}
+            onClick={() => scrollToReelIndex(activeIndex - 1)}
+            aria-label="Previous reel"
+            title="Previous reel (↑ or K)"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/65 text-white backdrop-blur-md hover:bg-black/85 disabled:opacity-30 transition-all cursor-pointer"
+          >
+            <ChevronUp size={22} />
+          </button>
+          <button
+            type="button"
+            disabled={activeIndex >= visibleReels.length - 1}
+            onClick={() => scrollToReelIndex(activeIndex + 1)}
+            aria-label="Next reel"
+            title="Next reel (↓ or J)"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-black/65 text-white backdrop-blur-md hover:bg-black/85 disabled:opacity-30 transition-all cursor-pointer"
+          >
+            <ChevronDown size={22} />
+          </button>
+        </div>
+      )}
 
       <AnimatePresence>
         {activeCommentsPost && (

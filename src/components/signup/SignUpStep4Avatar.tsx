@@ -82,11 +82,14 @@ export function SignUpStep4Avatar({ form, onChange }: Props) {
   return (
     <div className="space-y-5">
       <div className="space-y-1.5">
-        <h1 className="font-display text-2xl font-bold tracking-tight">
-          Show your face (or vibe) 📸
+        <p className="text-xs font-semibold tracking-[0.12em] uppercase text-[#EC4899]">
+          Photo
+        </p>
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
+          Add a profile photo
         </h1>
         <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
-          Add a profile pic so friends spot you fast, or skip and rock your gradient initials.
+          Help friends recognize you right away, or skip and use your initials.
         </p>
       </div>
 

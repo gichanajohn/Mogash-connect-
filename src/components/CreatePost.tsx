@@ -13,6 +13,7 @@ import {
   Play,
   Plus,
   Search,
+  ShieldAlert,
   Sparkles,
   Tag,
   Video,
@@ -57,6 +58,13 @@ import {
   warmTrackCache,
   type MusicSelectionDraft,
 } from '../lib/music';
+import {
+  enhanceCaptionWithAi,
+  generateCaptionFromPhotoWithAi,
+  moderateTextWithAi,
+  type CaptionTone,
+  type ModerationResult,
+} from '../lib/aiEngine';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { PersonSummary } from '../lib/types';
 import { Avatar } from './Avatar';
@@ -128,9 +136,43 @@ export function CreatePost() {
   const [comparingOriginal, setComparingOriginal] = useState(false);
 
   // Extra IG fields
-  const [caption, setCaption] = useState('');
+  const DRAFT_KEY = user ? `tc_post_draft_v1_${user.id}` : 'tc_post_draft_v1_guest';
+  const promptParam = searchParams.get('prompt');
+  const [caption, setCaption] = useState(() => (promptParam ? promptParam.slice(0, MAX_CAPTION) : ''));
   const [location, setLocation] = useState('');
+  const [savedDraftOffer, setSavedDraftOffer] = useState<{ caption: string; location: string } | null>(null);
   const [taggedPeople, setTaggedPeople] = useState<PersonSummary[]>([]);
+
+  // Check for saved draft on mount (only when no ?prompt= prefill is active)
+  useEffect(() => {
+    if (promptParam) return;
+    try {
+      const raw = localStorage.getItem(DRAFT_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { caption?: string; location?: string };
+      if ((parsed.caption && parsed.caption.trim()) || (parsed.location && parsed.location.trim())) {
+        setSavedDraftOffer({
+          caption: String(parsed.caption ?? ''),
+          location: String(parsed.location ?? ''),
+        });
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [DRAFT_KEY, promptParam]);
+
+  // Auto-save caption/location draft so flaky mobile data never loses work
+  useEffect(() => {
+    if (!caption.trim() && !location.trim()) return;
+    try {
+      localStorage.setItem(
+        DRAFT_KEY,
+        JSON.stringify({ caption, location, updatedAt: Date.now() })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [DRAFT_KEY, caption, location]);
   const [tagModalOpen, setTagModalOpen] = useState(false);
   const [tagQuery, setTagQuery] = useState('');
   const [tagResults, setTagResults] = useState<PersonSummary[]>([]);
@@ -156,6 +198,19 @@ export function CreatePost() {
   const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [failedIndices, setFailedIndices] = useState<number[]>([]);
   const draftPostIdRef = useRef<string | null>(null);
+
+  // Inline non-chatbot AI Caption Booster & Safety Check
+  const [aiTone, setAiTone] = useState<CaptionTone>('punchy');
+  const [aiPolishing, setAiPolishing] = useState(false);
+  const [aiVisionLoading, setAiVisionLoading] = useState(false);
+  const [aiSuggestions, setAiSuggestions] = useState<{
+    captions: string[];
+    hashtags: string[];
+    altText?: string;
+  } | null>(null);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiCheckingSafety, setAiCheckingSafety] = useState(false);
+  const [safetyWarning, setSafetyWarning] = useState<ModerationResult | null>(null);
 
   const preselectSongId = searchParams.get('songId');
 
@@ -739,6 +794,9 @@ export function CreatePost() {
           localStorage.setItem('theophilux_user_reels', JSON.stringify([localReel, ...existing]));
         } catch {}
 
+        try {
+          localStorage.removeItem(DRAFT_KEY);
+        } catch {}
         removeCachedByPrefix('feed_');
         window.dispatchEvent(new CustomEvent('tc:feed-refresh'));
         setFailedIndices([]);
@@ -993,6 +1051,9 @@ export function CreatePost() {
         localStorage.setItem('theophilux_user_posts', JSON.stringify([localPost, ...existing]));
       }
 
+      try {
+        localStorage.removeItem(DRAFT_KEY);
+      } catch {}
       removeCachedByPrefix('feed_');
       window.dispatchEvent(new CustomEvent('tc:feed-refresh'));
       draftPostIdRef.current = null;
@@ -1030,7 +1091,82 @@ export function CreatePost() {
     }
   };
 
-  const handlePublish = () => {
+  const handleAiPolishCaption = async (overrideTone?: CaptionTone) => {
+    const toneToUse = overrideTone ?? aiTone;
+    if (overrideTone) setAiTone(overrideTone);
+    const trimmed = caption.trim();
+    if (!trimmed) {
+      setAiError('Type a few words first so AI can rewrite your caption.');
+      return;
+    }
+    setAiPolishing(true);
+    setAiError(null);
+    try {
+      const result = await enhanceCaptionWithAi({
+        caption: trimmed,
+        tone: toneToUse,
+        location: location.trim() || undefined,
+        mediaKind: postMode,
+      });
+      setAiSuggestions(result);
+    } catch (err) {
+      setAiSuggestions(null);
+      setAiError(err instanceof Error ? err.message : 'Could not polish caption right now.');
+    } finally {
+      setAiPolishing(false);
+    }
+  };
+
+  const handleAiCaptionFromPhoto = async (overrideTone?: CaptionTone) => {
+    const toneToUse = overrideTone ?? aiTone;
+    if (overrideTone) setAiTone(overrideTone);
+    const activeItem = postMode === 'reel' ? reelItem : mediaItems[activePreviewIdx] ?? mediaItems[0];
+    const imageSrc =
+      activeItem?.kind === 'video' ? activeItem.thumbnailPreviewUrl : activeItem?.previewUrl;
+    if (!imageSrc) {
+      setAiError('Select a photo or video frame first so AI can see it.');
+      return;
+    }
+    setAiVisionLoading(true);
+    setAiError(null);
+    try {
+      const result = await generateCaptionFromPhotoWithAi({
+        imageSrc,
+        tone: toneToUse,
+        hint: caption.trim() || undefined,
+        location: location.trim() || undefined,
+      });
+      setAiSuggestions(result);
+    } catch (err) {
+      setAiSuggestions(null);
+      setAiError(err instanceof Error ? err.message : 'Could not analyze photo right now.');
+    } finally {
+      setAiVisionLoading(false);
+    }
+  };
+
+  const handlePublish = async () => {
+    const trimmed = caption.trim();
+    if (trimmed && !uploading && !aiCheckingSafety) {
+      setAiCheckingSafety(true);
+      setSafetyWarning(null);
+      try {
+        const verdict = await moderateTextWithAi({ text: trimmed, context: 'post' });
+        if (!verdict.safe) {
+          setSafetyWarning(verdict);
+          setAiCheckingSafety(false);
+          return;
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : '';
+        if (msg.includes('THEOPHILUX_GEMINI_API_KEY') || msg.includes('GEMINI_API_KEY')) {
+          // Key not attached yet — let user post normally without faking an AI verdict
+          showToast('AI safety check unavailable right now.', 'info');
+        }
+      } finally {
+        setAiCheckingSafety(false);
+      }
+    }
     void executePublish(false);
   };
 
@@ -1609,6 +1745,42 @@ export function CreatePost() {
                 </div>
               )}
 
+              {/* Restore Saved Draft Banner */}
+              {savedDraftOffer && !caption && !location && (
+                <div className="flex items-center justify-between gap-2 rounded-2xl border border-[#EC4899]/30 bg-[#EC4899]/8 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-[#111118] dark:text-white truncate">
+                    Restore saved draft?
+                  </span>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCaption(savedDraftOffer.caption.slice(0, MAX_CAPTION));
+                        setLocation(savedDraftOffer.location.slice(0, 60));
+                        setSavedDraftOffer(null);
+                      }}
+                      className="rounded-full bg-[#EC4899] px-3 py-1 font-bold text-white cursor-pointer"
+                    >
+                      Restore
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSavedDraftOffer(null);
+                        try {
+                          localStorage.removeItem(DRAFT_KEY);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="rounded-full border border-black/10 dark:border-white/15 px-2.5 py-1 font-semibold text-[#525266] dark:text-[#B4B4C7] cursor-pointer"
+                    >
+                      Discard
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Caption with @mention autocomplete */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs">
@@ -1629,6 +1801,197 @@ export function CreatePost() {
                   onChange={setCaption}
                   className="w-full rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-4 py-3 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:border-[#EC4899] focus:outline-none resize-none"
                 />
+
+                {/* 1-tap Smart Hashtag Chips */}
+                <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pt-1">
+                  {['#254', '#Nairobi', '#CampusLife', '#KenyaVibes', '#Gengetone', '#FoodieKE', '#Mombasa', '#Kisumu', '#TechKE', '#OOTD254'].map(
+                    (tag) => (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => {
+                          if (caption.toLowerCase().includes(tag.toLowerCase())) return;
+                          const sep = caption.trim().length > 0 && !caption.endsWith(' ') ? ' ' : '';
+                          setCaption((prev) => `${prev}${sep}${tag}`.slice(0, MAX_CAPTION));
+                        }}
+                        className="shrink-0 rounded-full border border-black/8 dark:border-white/10 bg-black/[0.03] dark:bg-white/[0.05] px-2.5 py-1 text-[11px] font-bold text-[#525266] dark:text-[#B4B4C7] hover:border-[#EC4899]/50 hover:text-[#EC4899] transition-colors cursor-pointer"
+                      >
+                        {tag}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                {/* Inline AI Caption & Hashtag Booster (no chatbot) */}
+                <div className="mt-2 rounded-2xl border border-[#7C3AED]/20 dark:border-[#7C3AED]/30 bg-gradient-to-br from-[#7C3AED]/[0.05] to-[#EC4899]/[0.05] p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                      <Sparkles size={14} />
+                      <span>AI Caption Polish</span>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {(['punchy', 'funny', 'clean', 'sheng'] as CaptionTone[]).map((tone) => (
+                        <button
+                          key={tone}
+                          type="button"
+                          onClick={() => {
+                            setAiTone(tone);
+                            if (caption.trim() && aiSuggestions) {
+                              void handleAiPolishCaption(tone);
+                            }
+                          }}
+                          className={`rounded-full px-2.5 py-1 text-[10.5px] font-bold capitalize transition-colors cursor-pointer ${
+                            aiTone === tone
+                              ? 'bg-[#7C3AED] text-white'
+                              : 'bg-black/[0.05] dark:bg-white/[0.08] text-[#525266] dark:text-[#B4B4C7] hover:text-[#7C3AED]'
+                          }`}
+                        >
+                          {tone}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={aiVisionLoading || aiPolishing}
+                      onClick={() => void handleAiCaptionFromPhoto()}
+                      className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-brand-gradient px-3 text-xs font-bold text-white shadow-sm disabled:opacity-60 cursor-pointer"
+                    >
+                      {aiVisionLoading ? (
+                        <>
+                          <Loader2 size={14} className="animate-spin" />
+                          <span>Reading photo...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Camera size={14} />
+                          <span>Write from photo</span>
+                        </>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={aiPolishing || aiVisionLoading}
+                      onClick={() => void handleAiPolishCaption()}
+                      className="flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-[#7C3AED]/12 hover:bg-[#7C3AED]/20 dark:bg-[#7C3AED]/25 dark:hover:bg-[#7C3AED]/35 px-3 text-xs font-bold text-[#6D28D9] dark:text-[#DDD6FE] disabled:opacity-60 cursor-pointer"
+                    >
+                      {aiPolishing ? (
+                        <>
+                          <Loader2 size={14} className="animate-spin" />
+                          <span>Polishing draft...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Sparkles size={14} />
+                          <span>Rewrite draft &amp; tags</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {aiError && (
+                    <p className="text-[11.5px] font-medium text-rose-600 dark:text-rose-400">
+                      {aiError}
+                    </p>
+                  )}
+
+                  {aiSuggestions && (
+                    <div className="space-y-2">
+                      {aiSuggestions.altText && (
+                        <p className="rounded-lg bg-black/[0.04] dark:bg-white/[0.06] px-2.5 py-1.5 text-[11px] text-[#525266] dark:text-[#B4B4C7]">
+                          <span className="font-bold text-[#7C3AED] dark:text-[#C4B5FD]">AI saw:</span>{' '}
+                          {aiSuggestions.altText}
+                        </p>
+                      )}
+                      <div className="space-y-1.5">
+                        {aiSuggestions.captions.map((opt, i) => (
+                          <button
+                            key={i}
+                            type="button"
+                            onClick={() => {
+                              setCaption(opt.slice(0, MAX_CAPTION));
+                              setSafetyWarning(null);
+                              showToast('Caption applied!', 'success');
+                            }}
+                            className="w-full rounded-xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 py-2 text-left text-xs leading-snug text-[#111118] dark:text-[#F5F5FA] hover:border-[#EC4899]/60 cursor-pointer transition-colors"
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                      {aiSuggestions.hashtags.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                          {aiSuggestions.hashtags.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => {
+                                if (caption.toLowerCase().includes(tag.toLowerCase())) return;
+                                const sep = caption.trim().length > 0 && !caption.endsWith(' ') ? ' ' : '';
+                                setCaption((prev) => `${prev}${sep}${tag}`.slice(0, MAX_CAPTION));
+                              }}
+                              className="rounded-full border border-[#7C3AED]/30 bg-white dark:bg-[#15151F] px-2.5 py-1 text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] hover:border-[#EC4899] hover:text-[#EC4899] cursor-pointer"
+                            >
+                              + {tag}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Inline AI Safety Check Warning */}
+                {safetyWarning && (
+                  <div
+                    role="alert"
+                    className="mt-2 rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start gap-2 text-amber-700 dark:text-amber-300">
+                      <ShieldAlert size={16} className="shrink-0 mt-0.5" />
+                      <div className="space-y-1 min-w-0">
+                        <p className="font-bold">AI Safety Check flagged this caption</p>
+                        <p className="leading-snug opacity-90">{safetyWarning.reason}</p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {safetyWarning.suggestion && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCaption(safetyWarning.suggestion.slice(0, MAX_CAPTION));
+                            setSafetyWarning(null);
+                          }}
+                          className="min-h-[34px] rounded-full bg-amber-600 px-3 text-[11px] font-bold text-white cursor-pointer"
+                        >
+                          Use safer rewrite
+                        </button>
+                      )}
+                      {safetyWarning.severity !== 'high' && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSafetyWarning(null);
+                            void executePublish(false);
+                          }}
+                          className="min-h-[34px] rounded-full border border-amber-500/40 px-3 text-[11px] font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+                        >
+                          Post anyway
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setSafetyWarning(null)}
+                        className="min-h-[34px] rounded-full px-2.5 text-[11px] font-semibold text-[#525266] dark:text-[#B4B4C7] cursor-pointer"
+                      >
+                        Edit
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Location */}
@@ -1646,6 +2009,31 @@ export function CreatePost() {
                   onChange={(e) => setLocation(e.target.value)}
                   className="w-full min-h-[46px] rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-4 text-sm placeholder:text-[#76768C] focus:border-[#EC4899] focus:outline-none"
                 />
+                <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pt-0.5">
+                  {Array.from(
+                    new Set([
+                      ...(profile?.county ? [profile.county] : []),
+                      'Nairobi',
+                      'Mombasa',
+                      'Kisumu',
+                      'Nakuru',
+                      'Eldoret',
+                    ])
+                  ).map((place) => (
+                    <button
+                      key={place}
+                      type="button"
+                      onClick={() => setLocation(place)}
+                      className={`shrink-0 rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                        location === place
+                          ? 'border-[#EC4899] bg-[#EC4899]/12 text-[#EC4899]'
+                          : 'border-black/8 dark:border-white/10 text-[#76768C] dark:text-[#9898B0] hover:border-[#EC4899]/50'
+                      }`}
+                    >
+                      {place}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {/* Tag People */}
@@ -1785,8 +2173,15 @@ export function CreatePost() {
                 >
                   Back
                 </GradientButton>
-                <GradientButton onClick={handlePublish} loading={uploading}>
-                  {postMode === 'reel' ? 'Publish Reel 🚀' : 'Share Post 📸'}
+                <GradientButton
+                  onClick={() => void handlePublish()}
+                  loading={uploading || aiCheckingSafety}
+                >
+                  {aiCheckingSafety
+                    ? 'Checking safety...'
+                    : postMode === 'reel'
+                    ? 'Publish Reel 🚀'
+                    : 'Share Post 📸'}
                 </GradientButton>
               </div>
             </div>

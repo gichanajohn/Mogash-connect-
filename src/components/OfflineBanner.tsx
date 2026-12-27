@@ -31,7 +31,7 @@ export function OfflineBanner() {
       aria-live="polite"
       className={`fixed top-0 z-50 flex items-center justify-center gap-2 bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-lg left-1/2 w-full max-w-[480px] -translate-x-1/2 ${
         showDesktopNav
-          ? 'lg:left-[256px] xl:left-[272px] lg:right-0 lg:w-auto lg:max-w-none lg:translate-x-0'
+          ? 'md:left-[224px] lg:left-[256px] xl:left-[272px] md:right-0 md:w-auto md:max-w-none md:translate-x-0'
           : ''
       }`}
     >

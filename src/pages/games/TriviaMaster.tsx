@@ -1,13 +1,57 @@
 import confetti from 'canvas-confetti';
-import { ArrowLeft, ArrowRight, CheckCircle2, RotateCcw, Send, Trophy, XCircle } from 'lucide-react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  CheckCircle2,
+  Loader2,
+  RotateCcw,
+  Send,
+  Sparkles,
+  Trophy,
+  XCircle,
+} from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
-import { useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
-import { TRIVIA_LIST, type TriviaDifficulty, type TriviaQuestion } from '../../lib/triviaList';
+import {
+  generateAiGameQuiz,
+  getAiUsedQuestions,
+  predictGameOutcomeWithAi,
+  recordAiUsedQuestions,
+  type AiGamePredictResult,
+} from '../../lib/aiEngine';
+import {
+  getTieredTriviaForDifficulty,
+  getTournamentDifficultyMeta,
+  TOURNAMENT_DIFFICULTIES,
+  type TournamentDifficulty,
+} from '../../lib/tournamentDifficulty';
+import { isSupabaseConfigured } from '../../lib/supabase';
+import { TRIVIA_LIST } from '../../lib/triviaList';
+
+const TOPIC_OPTIONS = [
+  'Mixed',
+  'Kenya & East Africa',
+  'Science & Tech',
+  'Sport & Football',
+  'Geography & World',
+  'Movies & Music',
+] as const;
+
+type TopicOption = (typeof TOPIC_OPTIONS)[number];
+
+interface ActiveTriviaQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  answer: string;
+  tag?: string;
+  isAi?: boolean;
+}
 
 function shuffle<T>(arr: T[]): T[] {
   const copy = [...arr];
@@ -18,39 +62,182 @@ function shuffle<T>(arr: T[]): T[] {
   return copy;
 }
 
+function buildFallbackQuestions(
+  diff: TournamentDifficulty,
+  excludeSet: Set<string>,
+  targetCount: number
+): ActiveTriviaQuestion[] {
+  const tiered = getTieredTriviaForDifficulty(diff).map((q) => ({
+    id: q.id,
+    question: q.question,
+    options: shuffle(q.options),
+    answer: q.answer,
+    tag: q.tag,
+    isAi: false,
+  }));
+
+  const legacyDiff =
+    diff === 'amateur' ? 'easy' : diff === 'pro' || diff === 'legend' ? 'medium' : 'hard';
+  const legacy = TRIVIA_LIST.filter((q) => q.difficulty === legacyDiff).map((q) => ({
+    id: `legacy-${q.id}`,
+    question: q.question,
+    options: shuffle(q.options),
+    answer: q.answer,
+    tag: 'Trivia',
+    isAi: false,
+  }));
+
+  const all = [...tiered, ...legacy];
+  const fresh = shuffle(
+    all.filter((q) => !excludeSet.has(q.question.toLowerCase().replace(/\s+/g, ' ').trim()))
+  );
+  const picked = fresh.slice(0, targetCount);
+  if (picked.length < targetCount) {
+    const usedIds = new Set(picked.map((p) => p.id));
+    const extras = shuffle(all.filter((q) => !usedIds.has(q.id))).slice(0, targetCount - picked.length);
+    return [...picked, ...extras];
+  }
+  return picked;
+}
+
 export function TriviaMaster() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const paramGameId = searchParams.get('gameId') ?? '';
 
-  const [selectedDifficulty, setSelectedDifficulty] = useState<TriviaDifficulty | null>(null);
-  const [questions, setQuestions] = useState<TriviaQuestion[]>([]);
+  const [selectedDifficulty, setSelectedDifficulty] = useState<TournamentDifficulty | null>(null);
+  const [selectedTopic, setSelectedTopic] = useState<TopicOption>('Mixed');
+  const [useAiFresh, setUseAiFresh] = useState<boolean>(isSupabaseConfigured);
+  const [loadingQuiz, setLoadingQuiz] = useState(false);
+  const [quizNotice, setQuizNotice] = useState<string>('');
+  const [questions, setQuestions] = useState<ActiveTriviaQuestion[]>([]);
   const [index, setIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [score, setScore] = useState(0);
+  const [correctCount, setCorrectCount] = useState(0);
+  const [totalTimeSec, setTotalTimeSec] = useState(0);
+  const questionStartRef = useRef<number>(Date.now());
   const [finished, setFinished] = useState(false);
   const [sendOpen, setSendOpen] = useState(false);
   const [topPlayersOpen, setTopPlayersOpen] = useState(false);
+  const [aiPrediction, setAiPrediction] = useState<AiGamePredictResult | null>(null);
+  const [aiPredictLoading, setAiPredictLoading] = useState(false);
 
-  const handleStartLevel = (diff: TriviaDifficulty) => {
+  const selectedMeta = useMemo(
+    () => (selectedDifficulty ? getTournamentDifficultyMeta(selectedDifficulty) : null),
+    [selectedDifficulty]
+  );
+
+  const aiGeneratedCount = useMemo(
+    () => questions.filter((q) => q.isAi).length,
+    [questions]
+  );
+
+  const handleStartLevel = async (diff: TournamentDifficulty) => {
+    const targetCount = 10;
     setSelectedDifficulty(diff);
-    const filtered = TRIVIA_LIST.filter((q) => q.difficulty === diff);
-    setQuestions(shuffle(filtered));
+    setLoadingQuiz(true);
+    setQuizNotice('');
+    setAiPrediction(null);
     setIndex(0);
     setSelectedOption(null);
     setScore(0);
+    setCorrectCount(0);
+    setTotalTimeSec(0);
     setFinished(false);
+
+    const usedList = getAiUsedQuestions();
+    const excludeSet = new Set(usedList.map((s) => s.toLowerCase().replace(/\s+/g, ' ').trim()));
+
+    let nextDeck: ActiveTriviaQuestion[] = [];
+
+    if (useAiFresh && isSupabaseConfigured) {
+      try {
+        const res = await generateAiGameQuiz({
+          level: diff,
+          category: 'trivia',
+          topic: selectedTopic,
+          count: targetCount,
+          excludeQuestions: usedList,
+        });
+        nextDeck = res.questions.map((q) => ({
+          id: q.id,
+          question: q.question,
+          options: shuffle(q.options),
+          answer: q.answer,
+          tag: q.tag ?? selectedTopic,
+          isAi: true,
+        }));
+      } catch {
+        setQuizNotice('Using curated level bank right now (AI temporarily unavailable).');
+      }
+    }
+
+    if (nextDeck.length < targetCount) {
+      const seenNorms = new Set(
+        nextDeck.map((q) => q.question.toLowerCase().replace(/\s+/g, ' ').trim())
+      );
+      const fallback = buildFallbackQuestions(
+        diff,
+        new Set([...excludeSet, ...seenNorms]),
+        targetCount - nextDeck.length
+      );
+      nextDeck = [...nextDeck, ...fallback].slice(0, targetCount);
+    }
+
+    setQuestions(nextDeck);
+    questionStartRef.current = Date.now();
+    setLoadingQuiz(false);
   };
 
   const current = questions[index] ?? null;
 
   const handleSelectOption = (opt: string) => {
-    if (selectedOption !== null || !current) return;
+    if (selectedOption !== null || !current || !selectedDifficulty) return;
     setSelectedOption(opt);
+    const elapsedSec = Math.max(0.4, (Date.now() - questionStartRef.current) / 1000);
+    setTotalTimeSec((t) => t + elapsedSec);
+    recordAiUsedQuestions([current.question]);
+
     const isCorrect = opt === current.answer;
     if (isCorrect) {
-      const points = selectedDifficulty === 'hard' ? 30 : selectedDifficulty === 'medium' ? 20 : 10;
+      const meta = getTournamentDifficultyMeta(selectedDifficulty);
+      const points = Math.round(10 * meta.pointsMultiplier);
       setScore((s) => s + points);
+      setCorrectCount((c) => c + 1);
+    }
+  };
+
+  const fetchFinishPrediction = async (
+    finalScore: number,
+    finalCorrect: number,
+    finalTimeSec: number
+  ) => {
+    if (!selectedDifficulty || !isSupabaseConfigured || questions.length === 0) return;
+    setAiPredictLoading(true);
+    try {
+      const res = await predictGameOutcomeWithAi({
+        mode: 'solo',
+        level: selectedDifficulty,
+        currentRound: 1,
+        totalRounds: 1,
+        topicSummary: selectedTopic,
+        players: [
+          {
+            name: 'You',
+            totalPoints: finalScore,
+            roundScores: [finalScore],
+            correct: finalCorrect,
+            totalQuestions: questions.length,
+            avgResponseSec: Number((finalTimeSec / Math.max(1, questions.length)).toFixed(1)),
+          },
+        ],
+      });
+      setAiPrediction(res);
+    } catch {
+      // silent fallback on prediction
+    } finally {
+      setAiPredictLoading(false);
     }
   };
 
@@ -58,20 +245,30 @@ export function TriviaMaster() {
     if (index + 1 >= questions.length) {
       setFinished(true);
       confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
+      void fetchFinishPrediction(score, correctCount, totalTimeSec);
     } else {
       setSelectedOption(null);
       setIndex((i) => i + 1);
+      questionStartRef.current = Date.now();
     }
   };
 
   const handleResetLevel = () => {
     setSelectedDifficulty(null);
     setQuestions([]);
+    setQuizNotice('');
+    setAiPrediction(null);
     setIndex(0);
     setSelectedOption(null);
     setScore(0);
+    setCorrectCount(0);
+    setTotalTimeSec(0);
     setFinished(false);
   };
+
+  const recommendedMeta = aiPrediction?.levelRecommendation
+    ? getTournamentDifficultyMeta(aiPrediction.levelRecommendation)
+    : null;
 
   return (
     <MobileShell>
@@ -98,77 +295,175 @@ export function TriviaMaster() {
           </button>
         </header>
 
-        <main className="flex flex-1 flex-col justify-between px-5 py-6 space-y-5">
+        <main className="flex flex-1 flex-col justify-between px-4 sm:px-5 py-5 space-y-4">
           {selectedDifficulty === null ? (
-            <div className="my-auto space-y-5">
-              <div className="text-center space-y-2">
-                <h2 className="font-display text-xl font-extrabold">Select Difficulty Level</h2>
+            <div className="my-auto space-y-4">
+              <div className="text-center space-y-1.5">
+                <h2 className="font-display text-xl font-extrabold">Choose Your Level</h2>
                 <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
-                  Choose your challenge level from Easy to Hard and capture the top rank!
+                  5 tiers matched to your skill — from Amateur to Elite Championship.
                 </p>
               </div>
 
-              <div className="space-y-3">
-                <button
-                  type="button"
-                  onClick={() => handleStartLevel('easy')}
-                  className="flex min-h-[64px] w-full items-center justify-between rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-5 text-left transition-transform active:scale-[0.99] cursor-pointer"
-                >
-                  <div>
-                    <p className="font-display text-base font-bold text-emerald-600 dark:text-emerald-400">
-                      Easy Level 🟢
+              {/* AI Zero-Repeat Fresh Quiz Toggle */}
+              <button
+                type="button"
+                onClick={() => setUseAiFresh((v) => !v)}
+                className={`flex min-h-[52px] w-full items-center justify-between rounded-2xl border px-4 py-2.5 text-left transition-all cursor-pointer ${
+                  useAiFresh
+                    ? 'border-violet-500/45 bg-violet-500/12'
+                    : 'border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F]'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Sparkles
+                    size={17}
+                    className={useAiFresh ? 'text-violet-500 shrink-0' : 'text-[#76768C] shrink-0'}
+                  />
+                  <div className="min-w-0">
+                    <p className="text-xs font-extrabold text-[#111118] dark:text-white">
+                      AI Fresh Quiz (Zero Repeat)
                     </p>
-                    <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
-                      General facts &amp; foundational Kenyan trivia (10 pts/correct)
+                    <p className="text-[11px] text-[#76768C] dark:text-[#9898B0] truncate">
+                      Generates brand-new level-matched questions every game
                     </p>
                   </div>
-                  <ArrowRight size={18} className="text-emerald-500 shrink-0" />
-                </button>
+                </div>
+                <span
+                  className={`ml-2 shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase ${
+                    useAiFresh
+                      ? 'bg-violet-500 text-white'
+                      : 'bg-black/8 dark:bg-white/10 text-[#76768C]'
+                  }`}
+                >
+                  {useAiFresh ? 'ON' : 'OFF'}
+                </span>
+              </button>
 
-                <button
-                  type="button"
-                  onClick={() => handleStartLevel('medium')}
-                  className="flex min-h-[64px] w-full items-center justify-between rounded-2xl border border-amber-500/30 bg-amber-500/10 px-5 text-left transition-transform active:scale-[0.99] cursor-pointer"
-                >
-                  <div>
-                    <p className="font-display text-base font-bold text-amber-600 dark:text-amber-400">
-                      Medium Level 🟡
-                    </p>
-                    <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
-                      History, culture, and milestones (20 pts/correct)
-                    </p>
-                  </div>
-                  <ArrowRight size={18} className="text-amber-500 shrink-0" />
-                </button>
+              {/* Topic Selector */}
+              <div className="space-y-1.5">
+                <p className="text-[10.5px] font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+                  Topic Focus
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {TOPIC_OPTIONS.map((topic) => (
+                    <button
+                      key={topic}
+                      type="button"
+                      onClick={() => setSelectedTopic(topic)}
+                      className={`min-h-[34px] rounded-xl border px-3 text-[11px] font-bold transition-colors cursor-pointer ${
+                        selectedTopic === topic
+                          ? 'border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-200'
+                          : 'border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] text-[#525266] dark:text-[#B4B4C7]'
+                      }`}
+                    >
+                      {topic}
+                    </button>
+                  ))}
+                </div>
+              </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleStartLevel('hard')}
-                  className="flex min-h-[64px] w-full items-center justify-between rounded-2xl border border-rose-500/30 bg-rose-500/10 px-5 text-left transition-transform active:scale-[0.99] cursor-pointer"
-                >
-                  <div>
-                    <p className="font-display text-base font-bold text-rose-600 dark:text-rose-400">
-                      Hard Level 🔥
-                    </p>
-                    <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
-                      Expert archeology, treaties &amp; deep history (30 pts/correct)
-                    </p>
-                  </div>
-                  <ArrowRight size={18} className="text-rose-500 shrink-0" />
-                </button>
+              {/* 5 Difficulty Levels */}
+              <div className="space-y-2.5">
+                {TOURNAMENT_DIFFICULTIES.map((tier) => (
+                  <button
+                    key={tier.id}
+                    type="button"
+                    onClick={() => void handleStartLevel(tier.id)}
+                    className={`flex min-h-[60px] w-full items-center justify-between rounded-2xl border px-4 py-2.5 text-left transition-transform active:scale-[0.99] cursor-pointer bg-white dark:bg-[#15151F] border-black/10 dark:border-white/10 hover:border-violet-500/35`}
+                  >
+                    <div className="min-w-0 pr-3">
+                      <p className={`font-display text-sm font-extrabold ${tier.accentClass}`}>
+                        {tier.emoji} {tier.label}{' '}
+                        <span className="ml-1 text-[10.5px] font-bold opacity-80">
+                          · {Math.round(10 * tier.pointsMultiplier)} pts/Q
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-[#76768C] dark:text-[#9898B0] truncate">
+                        {tier.tagline}
+                      </p>
+                    </div>
+                    <ArrowRight size={17} className={`${tier.accentClass} shrink-0`} />
+                  </button>
+                ))}
               </div>
             </div>
+          ) : loadingQuiz ? (
+            <div className="my-auto rounded-3xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#15151F] p-8 text-center shadow-lg space-y-3">
+              <Loader2 size={28} className="mx-auto animate-spin text-violet-500" />
+              <p className="font-display text-base font-extrabold">
+                Preparing {selectedMeta?.label} {selectedTopic !== 'Mixed' ? selectedTopic : ''}{' '}
+                Quiz…
+              </p>
+              <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
+                {useAiFresh
+                  ? 'Filtering out past questions so every prompt is brand new.'
+                  : 'Shuffling fresh level-matched questions for your session.'}
+              </p>
+            </div>
           ) : finished ? (
-            <div className="my-auto rounded-3xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#15151F] p-8 text-center shadow-xl space-y-4">
+            <div className="my-auto rounded-3xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#15151F] p-6 text-center shadow-xl space-y-4">
               <p className="text-xs font-bold uppercase tracking-widest text-[#EC4899]">
-                {selectedDifficulty.toUpperCase()} Level Complete 🎉
+                {selectedMeta?.emoji} {selectedMeta?.label} Complete 🎉
               </p>
               <p className="font-display text-5xl font-extrabold tabular-nums">{score} pts</p>
-              <p className="text-sm text-[#76768C] dark:text-[#9898B0]">
-                You completed all questions in the {selectedDifficulty} tier!
+              <p className="text-xs font-semibold text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                {correctCount} / {questions.length} correct (
+                {Math.round((correctCount / Math.max(1, questions.length)) * 100)}% accuracy) ·{' '}
+                {selectedTopic}
               </p>
 
-              <div className="grid grid-cols-2 gap-2.5 pt-3">
+              {/* AI Prediction & Next-Level Coaching Card */}
+              {(aiPredictLoading || aiPrediction) && (
+                <div className="rounded-2xl border border-violet-500/25 bg-violet-500/8 p-3.5 text-left space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-extrabold text-violet-700 dark:text-violet-300">
+                    <Sparkles size={14} />
+                    <span>AI Next-Level Insight</span>
+                  </div>
+                  {aiPredictLoading ? (
+                    <p className="text-[11px] text-[#76768C] dark:text-[#B4B4C7] flex items-center gap-1.5">
+                      <Loader2 size={12} className="animate-spin" />
+                      <span>Analyzing your speed &amp; accuracy…</span>
+                    </p>
+                  ) : aiPrediction ? (
+                    <>
+                      {aiPrediction.predictedScoreRange && (
+                        <p className="text-[11px] font-bold text-[#111118] dark:text-white">
+                          Projected Next Score:{' '}
+                          <span className="text-violet-600 dark:text-violet-300">
+                            {aiPrediction.predictedScoreRange}
+                          </span>
+                        </p>
+                      )}
+                      {aiPrediction.momentumNote && (
+                        <p className="text-[11px] text-[#525266] dark:text-[#C8C8DA] leading-snug">
+                          {aiPrediction.momentumNote}
+                        </p>
+                      )}
+                      {aiPrediction.tacticalTip && (
+                        <p className="text-[11px] text-[#525266] dark:text-[#C8C8DA] leading-snug">
+                          <span className="font-bold text-[#111118] dark:text-white">Tip: </span>
+                          {aiPrediction.tacticalTip}
+                        </p>
+                      )}
+                      {recommendedMeta && recommendedMeta.id !== selectedDifficulty && (
+                        <button
+                          type="button"
+                          onClick={() => void handleStartLevel(recommendedMeta.id)}
+                          className="mt-1 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-violet-600 px-3.5 text-[11px] font-extrabold text-white cursor-pointer hover:brightness-110"
+                        >
+                          <span>
+                            Jump to {recommendedMeta.emoji} {recommendedMeta.label}
+                          </span>
+                          <ArrowRight size={13} />
+                        </button>
+                      )}
+                    </>
+                  ) : null}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2.5 pt-2">
                 <GradientButton variant="secondary" onClick={handleResetLevel}>
                   <span className="inline-flex items-center gap-1.5">
                     <RotateCcw size={15} />
@@ -185,32 +480,54 @@ export function TriviaMaster() {
             </div>
           ) : current ? (
             <>
-              <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
-                <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-brand-gradient px-2.5 py-0.5 text-[10px] font-bold uppercase text-white">
-                    {selectedDifficulty}
-                  </span>
-                  <span className="text-[#76768C] dark:text-[#9898B0]">
-                    {index + 1} / {questions.length}
-                  </span>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="rounded-full bg-brand-gradient px-2.5 py-0.5 text-[10px] font-bold uppercase text-white shrink-0">
+                      {selectedMeta?.label}
+                    </span>
+                    <span className="text-[#76768C] dark:text-[#9898B0]">
+                      {index + 1} / {questions.length}
+                    </span>
+                    {aiGeneratedCount > 0 && current.isAi && (
+                      <span className="inline-flex items-center gap-0.5 rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-bold text-violet-600 dark:text-violet-300">
+                        <Sparkles size={10} /> Fresh
+                      </span>
+                    )}
+                  </div>
+                  <span className="text-[#F59E0B] font-bold shrink-0">Score: {score} pts</span>
                 </div>
-                <span className="text-[#F59E0B] font-bold">Score: {score} pts</span>
+                {quizNotice && (
+                  <p className="rounded-xl bg-amber-500/10 px-3 py-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                    {quizNotice}
+                  </p>
+                )}
               </div>
 
-              <div className="my-auto rounded-3xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#15151F] p-6 text-center shadow-lg space-y-5">
-                <h2 className="font-display text-lg font-bold leading-relaxed">{current.question}</h2>
+              <div className="my-auto rounded-3xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 sm:p-6 text-center shadow-lg space-y-4">
+                {current.tag && (
+                  <span className="inline-block rounded-full bg-black/5 dark:bg-white/8 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+                    {current.tag}
+                  </span>
+                )}
+                <h2 className="font-display text-lg font-bold leading-relaxed">
+                  {current.question}
+                </h2>
 
                 <div className="space-y-2.5">
                   {current.options.map((opt) => {
                     const isSelected = selectedOption === opt;
                     const isCorrect = opt === current.answer;
-                    let btnStyle = 'border-black/10 dark:border-white/12 bg-white dark:bg-[#0B0B12]';
+                    let btnStyle =
+                      'border-black/10 dark:border-white/12 bg-white dark:bg-[#0B0B12]';
 
                     if (selectedOption !== null) {
                       if (isCorrect) {
-                        btnStyle = 'border-emerald-500 bg-emerald-500/15 text-emerald-500 font-bold';
+                        btnStyle =
+                          'border-emerald-500 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-bold';
                       } else if (isSelected) {
-                        btnStyle = 'border-rose-500 bg-rose-500/15 text-rose-500 font-bold';
+                        btnStyle =
+                          'border-rose-500 bg-rose-500/15 text-rose-600 dark:text-rose-400 font-bold';
                       }
                     }
 
@@ -220,9 +537,9 @@ export function TriviaMaster() {
                         type="button"
                         disabled={selectedOption !== null}
                         onClick={() => handleSelectOption(opt)}
-                        className={`flex min-h-[50px] w-full items-center justify-between rounded-2xl border px-4 text-sm font-semibold transition-all cursor-pointer ${btnStyle}`}
+                        className={`flex min-h-[50px] w-full items-center justify-between rounded-2xl border px-4 py-2 text-left text-sm font-semibold transition-all cursor-pointer ${btnStyle}`}
                       >
-                        <span className="truncate">{opt}</span>
+                        <span className="leading-snug">{opt}</span>
                         {selectedOption !== null && isCorrect && (
                           <CheckCircle2 size={18} className="text-emerald-500 shrink-0 ml-2" />
                         )}
@@ -252,7 +569,7 @@ export function TriviaMaster() {
         {sendOpen && (
           <SendToFriendSheet
             title="Share your score"
-            messageText={`I scored ${score} pts on Trivia Master (${selectedDifficulty} level)! Can you beat my score? 🧠🔥`}
+            messageText={`I scored ${score} pts (${correctCount}/${questions.length}) on Trivia Master — ${selectedMeta?.label ?? ''} (${selectedTopic})! Can you beat my score? 🧠🔥`}
             onClose={() => setSendOpen(false)}
           />
         )}
@@ -270,3 +587,4 @@ export function TriviaMaster() {
     </MobileShell>
   );
 }
+

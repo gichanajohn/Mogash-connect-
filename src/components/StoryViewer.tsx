@@ -561,7 +561,7 @@ export function StoryViewer({
           setDragY(0);
         }}
         style={{ transform: `translateY(${dragY}px)` }}
-        className="relative flex h-full w-full max-w-[480px] flex-col justify-between overflow-hidden bg-[#0B0B12] transition-transform duration-150"
+        className="relative flex h-full md:h-[calc(100dvh-2rem)] md:my-auto w-full max-w-[480px] md:max-w-[500px] md:rounded-3xl md:border md:border-white/12 md:shadow-2xl flex-col justify-between overflow-hidden bg-[#0B0B12] transition-transform duration-150"
       >
         {/* Story Image */}
         <img

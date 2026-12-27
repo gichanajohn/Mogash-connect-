@@ -191,7 +191,9 @@ export function Challenges() {
         {activeTab === 'leaderboard' ? (
           <Leaderboard />
         ) : activeTab === 'games' ? (
-          <Games />
+          <main className="flex-1 px-4 pt-4 pb-6">
+            <Games />
+          </main>
         ) : (
           <main className="flex flex-1 flex-col px-4 pt-4 pb-6 space-y-4">
             {/* XP & Streak Header Card */}

@@ -24,6 +24,23 @@
       href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500;1,600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Poppins:wght@600;700;800&display=swap"
       rel="stylesheet"
     />
+    <script>
+      (function () {
+        try {
+          var t = localStorage.getItem('theophilux_theme') || 'dark';
+          var isDark =
+            t === 'dark' ||
+            (t === 'system' &&
+              window.matchMedia &&
+              window.matchMedia('(prefers-color-scheme: dark)').matches);
+          var root = document.documentElement;
+          if (isDark) root.classList.add('dark');
+          else root.classList.remove('dark');
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', isDark ? '#0B0B12' : '#F6F6FA');
+        } catch (e) {}
+      })();
+    </script>
   </head>
   <body class="bg-[#F6F6FA] dark:bg-[#0B0B12] text-[#111118] dark:text-[#F5F5FA] antialiased selection:bg-[#EC4899]/30 selection:text-white">
     <div id="root"></div>

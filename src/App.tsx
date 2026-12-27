@@ -5,12 +5,13 @@ import { BrowserRouter, Navigate, Route, Routes, useNavigate, useSearchParams } 
 import { ApprovalCelebration } from './components/ApprovalCelebration';
 import { InstagramCallOverlay } from './components/chat/InstagramCallOverlay';
 import { LiveAlertWatcher } from './components/live/LiveAlertWatcher';
+import { CommandPalette } from './components/CommandPalette';
 import { CreatePost } from './components/CreatePost';
 import { DailyRewardHost } from './components/DailyRewardModal';
 import { DesktopSidebar } from './components/DesktopSidebar';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { InstallPrompt } from './components/InstallPrompt';
-import { MobileShell } from './components/MobileShell';
+import { Logo } from './components/Logo';
 import { NotificationGateModal } from './components/NotificationGateModal';
 import { OfflineBanner } from './components/OfflineBanner';
 import { WelcomeTour } from './components/WelcomeTour';
@@ -31,26 +32,59 @@ import { usePushNotifications } from './hooks/usePushNotifications';
 import { ThemeProvider } from './hooks/useTheme';
 import { ToastProvider, useToast } from './hooks/useToast';
 import { SUPPORT_EMAIL } from './lib/config';
-import { Challenges } from './pages/Challenges';
-import { ChatRoom } from './pages/ChatRoom';
-import { Chats } from './pages/Chats';
-import { ClassesPage } from './pages/Classes';
-import { ClassPage } from './pages/ClassPage';
-import { Explore } from './pages/Explore';
-import { FollowRequests } from './pages/FollowRequests';
-import { GemHistory } from './pages/GemHistory';
-import { Hashtag } from './pages/Hashtag';
 import { Home } from './pages/Home';
 import { LoginPage } from './pages/LoginPage';
-import { Notifications } from './pages/Notifications';
-import { People } from './pages/People';
-import { PostDetail } from './pages/PostDetail';
-import { Profile } from './pages/Profile';
-import { Reels } from './pages/Reels';
-import { Settings } from './pages/Settings';
-import { Shop } from './pages/Shop';
 import { SignUpPage } from './pages/SignUpPage';
 import { WelcomePage } from './pages/WelcomePage';
+
+const Challenges = lazy(() =>
+  import('./pages/Challenges').then((m) => ({ default: m.Challenges }))
+);
+const ChatRoom = lazy(() =>
+  import('./pages/ChatRoom').then((m) => ({ default: m.ChatRoom }))
+);
+const Chats = lazy(() =>
+  import('./pages/Chats').then((m) => ({ default: m.Chats }))
+);
+const ClassesPage = lazy(() =>
+  import('./pages/Classes').then((m) => ({ default: m.ClassesPage }))
+);
+const ClassPage = lazy(() =>
+  import('./pages/ClassPage').then((m) => ({ default: m.ClassPage }))
+);
+const Explore = lazy(() =>
+  import('./pages/Explore').then((m) => ({ default: m.Explore }))
+);
+const FollowRequests = lazy(() =>
+  import('./pages/FollowRequests').then((m) => ({ default: m.FollowRequests }))
+);
+const GemHistory = lazy(() =>
+  import('./pages/GemHistory').then((m) => ({ default: m.GemHistory }))
+);
+const Hashtag = lazy(() =>
+  import('./pages/Hashtag').then((m) => ({ default: m.Hashtag }))
+);
+const Notifications = lazy(() =>
+  import('./pages/Notifications').then((m) => ({ default: m.Notifications }))
+);
+const People = lazy(() =>
+  import('./pages/People').then((m) => ({ default: m.People }))
+);
+const PostDetail = lazy(() =>
+  import('./pages/PostDetail').then((m) => ({ default: m.PostDetail }))
+);
+const Profile = lazy(() =>
+  import('./pages/Profile').then((m) => ({ default: m.Profile }))
+);
+const Reels = lazy(() =>
+  import('./pages/Reels').then((m) => ({ default: m.Reels }))
+);
+const Settings = lazy(() =>
+  import('./pages/Settings').then((m) => ({ default: m.Settings }))
+);
+const Shop = lazy(() =>
+  import('./pages/Shop').then((m) => ({ default: m.Shop }))
+);
 
 const AdminPanel = lazy(() =>
   import('./pages/admin/AdminPanel').then((m) => ({ default: m.AdminPanel }))
@@ -119,39 +153,45 @@ const SuperTournament = lazy(() =>
 const WouldYouRather = lazy(() =>
   import('./pages/games/WouldYouRather').then((m) => ({ default: m.WouldYouRather }))
 );
+const ImposterDuel = lazy(() =>
+  import('./pages/games/ImposterDuel').then((m) => ({ default: m.ImposterDuel }))
+);
+const SongClipDuel = lazy(() =>
+  import('./pages/games/SongClipDuel').then((m) => ({ default: m.SongClipDuel }))
+);
 
 function FullScreenLoader() {
   return (
-    <MobileShell>
-      <div className="flex flex-1 items-center justify-center">
-        <Loader2 className="h-7 w-7 animate-spin text-[#EC4899]" aria-label="Loading session" />
-      </div>
-    </MobileShell>
+    <div className="flex min-h-dvh w-full flex-col items-center justify-center bg-[#FAFAFC] dark:bg-[#0B0B12] px-6 text-center gap-4">
+      <Logo size="md" showText={false} />
+      <Loader2 className="h-5 w-5 animate-spin text-[#EC4899]" aria-label="Loading session" />
+    </div>
   );
 }
 
 function BannedAccountScreen({ onBack }: { onBack: () => void }) {
   return (
-    <MobileShell>
-      <main className="flex flex-1 flex-col items-center justify-center px-6 text-center space-y-5">
-        <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-rose-500/15 text-rose-500">
-          <Ban size={32} />
+    <div className="flex min-h-dvh w-full flex-col items-center justify-center bg-[#FAFAFC] dark:bg-[#0B0B12] px-6 text-center">
+      <main className="w-full max-w-sm space-y-6">
+        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-rose-500/12 text-rose-500">
+          <Ban size={30} />
         </div>
-        <div className="space-y-2 max-w-xs">
-          <h1 className="font-display text-xl font-extrabold text-[#111118] dark:text-white">
-            Your account has been suspended 🚫
+        <div className="space-y-2">
+          <h1 className="font-display text-2xl font-extrabold tracking-tight text-balance text-[#111118] dark:text-white">
+            Your account has been suspended
           </h1>
           <p className="text-sm leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
-            If you think this is a mistake, contact support:{' '}
+            If you think this is a mistake, reach our support team at{' '}
             <a
               href={`mailto:${SUPPORT_EMAIL}`}
               className="font-semibold text-[#EC4899] underline"
             >
               {SUPPORT_EMAIL}
             </a>
+            .
           </p>
         </div>
-        <div className="w-full max-w-xs space-y-2.5 pt-2">
+        <div className="space-y-2.5 pt-2">
           <a
             href={`mailto:${SUPPORT_EMAIL}?subject=${encodeURIComponent('Suspended Account Appeal')}`}
             className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-brand-gradient px-5 text-sm font-bold text-white shadow-brand-glow"
@@ -162,13 +202,13 @@ function BannedAccountScreen({ onBack }: { onBack: () => void }) {
           <button
             type="button"
             onClick={onBack}
-            className="flex min-h-[44px] w-full items-center justify-center rounded-full border border-black/10 dark:border-white/15 px-5 text-xs font-semibold text-[#525266] dark:text-[#B4B4C7] cursor-pointer"
+            className="flex min-h-[44px] w-full items-center justify-center rounded-full border border-black/10 dark:border-white/15 px-5 text-xs font-semibold text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/6 transition-colors cursor-pointer"
           >
             Back to welcome
           </button>
         </div>
       </main>
-    </MobileShell>
+    </div>
   );
 }
 
@@ -265,6 +305,7 @@ function AppRoutes() {
       <OfflineBanner />
       <InstallPrompt />
       {user && <DesktopSidebar />}
+      {user && <CommandPalette />}
       {user && <BadgeSync />}
       {user && <InstagramCallOverlay />}
       {user && <LiveAlertWatcher />}
@@ -569,6 +610,22 @@ function AppRoutes() {
             element={
               <RequireAuth>
                 <TriviaMaster />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/games/imposter-duel"
+            element={
+              <RequireAuth>
+                <ImposterDuel />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/games/song-clip-duel"
+            element={
+              <RequireAuth>
+                <SongClipDuel />
               </RequireAuth>
             }
           />

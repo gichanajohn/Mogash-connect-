@@ -128,11 +128,14 @@ export function SignUpStep2About({
   return (
     <div className="space-y-5">
       <div className="space-y-1.5">
-        <h1 className="font-display text-2xl font-bold tracking-tight">
-          Tell us about you 🙌
+        <p className="text-xs font-semibold tracking-[0.12em] uppercase text-[#EC4899]">
+          Profile
+        </p>
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
+          Tell us about you
         </h1>
         <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
-          Pick your vibe name, handle, and where you rep in Kenya.
+          Pick your display name, handle, and county in Kenya.
         </p>
       </div>
 

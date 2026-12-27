@@ -116,7 +116,7 @@ export function LiveSpectatorBar({
   return (
     <div className="relative space-y-2">
       {/* Floating Emoji Reaction Bursts */}
-      <div className="pointer-events-none fixed inset-x-0 bottom-20 z-40 mx-auto max-w-[480px] h-40 overflow-hidden">
+      <div className="pointer-events-none fixed inset-x-0 md:left-[224px] lg:left-[256px] xl:left-[272px] bottom-20 z-40 mx-auto max-w-[480px] md:max-w-[680px] h-40 overflow-hidden">
         <AnimatePresence>
           {bursts.map((b) => (
             <motion.div

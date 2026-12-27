@@ -414,7 +414,7 @@ export function InAppCameraModal({
     <div className="fixed inset-0 z-50 flex justify-center bg-black text-white">
       <div
         ref={stageRef}
-        className="relative flex h-[100dvh] w-full max-w-[480px] flex-col overflow-hidden bg-[#0B0B12]"
+        className="relative flex h-[100dvh] md:h-[calc(100dvh-2rem)] md:my-auto w-full max-w-[480px] md:max-w-[520px] md:rounded-3xl md:border md:border-white/12 md:shadow-2xl flex-col overflow-hidden bg-[#0B0B12]"
       >
         {/* Blurred ambient backdrop for wide / middle uncropped sensor framing */}
         <video

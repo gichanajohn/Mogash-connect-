@@ -3,7 +3,7 @@ export const BUSINESS_NAME_PLACEHOLDER = '[YOUR NAME OR BUSINESS]';
 export const LEGAL_EMAIL_PLACEHOLDER = '[YOUR EMAIL]';
 export const LEGAL_DATE_PLACEHOLDER = '[DATE]';
 
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.1.0';
 
 export interface ChangelogRelease {
   version: string;
@@ -13,6 +13,18 @@ export interface ChangelogRelease {
 }
 
 export const CHANGELOG: ChangelogRelease[] = [
+  {
+    version: '2.1.0',
+    date: 'Major Update',
+    title: 'Theophilux Connect 2.1 — Smarter, Faster, Everywhere',
+    highlights: [
+      'Smart 4-Mode Feed — switch between For You (engagement + freshness + local county ranking), Following, Trending, and your own county feed.',
+      'Desktop Discovery Rail — live streams, trending hashtags, who to follow, and XP progress right beside your feed on wide screens.',
+      'Quick Jump Command Palette (Ctrl+K / ⌘K) — jump instantly to any feature, create a post, go live, toggle Dark Mode, or turn on Data Saver.',
+      'Creator Insights on your Profile — see real total likes, comments, average engagement per post, top post, content mix, and top hashtags.',
+      'Faster Mobile Load & PWA Shortcuts — lazy-loaded screens for smaller bundles on Safaricom/Airtel data, plus quick-launch app shortcuts.',
+    ],
+  },
   {
     version: '2.0.0',
     date: 'Major Release',

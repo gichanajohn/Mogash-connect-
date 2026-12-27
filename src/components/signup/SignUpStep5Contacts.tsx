@@ -80,11 +80,14 @@ export function SignUpStep5Contacts({ form, errors, onChange }: Props) {
   return (
     <div className="space-y-5">
       <div className="space-y-1.5">
-        <h1 className="font-display text-2xl font-bold tracking-tight">
-          Stay connected 📱
+        <p className="text-xs font-semibold tracking-[0.12em] uppercase text-[#EC4899]">
+          Privacy &amp; contact
+        </p>
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
+          Stay connected safely
         </h1>
         <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
-          Add your Kenyan number & choose who can ever see your WhatsApp.
+          Add your phone number and choose who can ever see your WhatsApp.
         </p>
       </div>
 

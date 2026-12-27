@@ -167,7 +167,7 @@ export function ProfileNoteBubble({
               if (activeAudioKey === audioKey) stopAllMusic();
               setSheetOpen(false);
             }}
-            className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/65 backdrop-blur-sm md:p-6"
           >
             <motion.div
               initial={{ y: '100%' }}
@@ -175,7 +175,7 @@ export function ProfileNoteBubble({
               exit={{ y: '100%' }}
               transition={{ type: 'spring', stiffness: 360, damping: 32 }}
               onClick={(e) => e.stopPropagation()}
-              className="w-full max-w-[480px] rounded-t-3xl border-t border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 space-y-4 pb-safe shadow-2xl"
+              className="w-full max-w-[480px] md:max-w-[440px] rounded-t-3xl md:rounded-3xl border-t md:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 space-y-4 pb-safe md:pb-5 shadow-2xl"
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 min-w-0">

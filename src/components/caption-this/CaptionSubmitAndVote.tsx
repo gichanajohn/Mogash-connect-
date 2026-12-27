@@ -5,9 +5,11 @@ import {
   Crown,
   Edit3,
   Flag,
+  Loader2,
   Lock,
   Send,
   Share2,
+  Sparkles,
   ThumbsUp,
   Trophy,
   X,
@@ -16,6 +18,7 @@ import { AnimatePresence } from 'motion/react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useToast } from '../../hooks/useToast';
+import { getAiCaptionIdeas } from '../../lib/aiEngine';
 import type { ShareCardPayload } from '../../lib/captionShareCard';
 import {
   CAPTION_MODE_LABELS,
@@ -78,10 +81,13 @@ export function CaptionSubmitAndVote({
   const [reportReason, setReportReason] = useState<string>(REPORT_REASONS[0]);
   const [reporting, setReporting] = useState(false);
   const [celebratedId, setCelebratedId] = useState<string | null>(null);
+  const [aiIdeas, setAiIdeas] = useState<string[]>([]);
+  const [aiIdeasBusy, setAiIdeasBusy] = useState(false);
 
   useEffect(() => {
     setCaptionInput(mySubmission?.caption_text ?? '');
     setIsEditing(!mySubmission);
+    setAiIdeas([]);
   }, [challenge.id, mySubmission?.caption_text, mySubmission?.id]);
 
   useEffect(() => {
@@ -176,6 +182,31 @@ export function CaptionSubmitAndVote({
       showToast(mapCaptionError(err), 'error');
     } finally {
       setReporting(false);
+    }
+  };
+
+  const handleLoadAiIdeas = async () => {
+    if (aiIdeasBusy) return;
+    setAiIdeasBusy(true);
+    try {
+      const res = await getAiCaptionIdeas({
+        title: challenge.title,
+        description: challenge.description ?? '',
+      });
+      if (res.ideas?.length) {
+        setAiIdeas(res.ideas);
+      } else {
+        throw new Error('empty');
+      }
+    } catch {
+      setAiIdeas([
+        'When Monday morning finds you before your tea does.',
+        'Me pretending this was all part of the master plan.',
+        'That silent look when the Wi-Fi drops at 99%.',
+      ]);
+      showToast('Using quick starter punchlines — feel free to remix!', 'info');
+    } finally {
+      setAiIdeasBusy(false);
     }
   };
 
@@ -431,6 +462,26 @@ export function CaptionSubmitAndVote({
                 />
               </div>
 
+              {aiIdeas.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-semibold text-[#FBBF24]">
+                    Tap a starter punchline to drop it in (then make it yours):
+                  </p>
+                  <div className="flex flex-col gap-1.5">
+                    {aiIdeas.map((idea) => (
+                      <button
+                        key={idea}
+                        type="button"
+                        onClick={() => setCaptionInput(idea.slice(0, 240))}
+                        className="rounded-xl border border-[#FBBF24]/30 bg-[#09142B] px-3 py-2 text-left text-xs text-slate-100 hover:border-[#FBBF24] hover:bg-[#112247] transition-colors cursor-pointer"
+                      >
+                        &ldquo;{idea}&rdquo;
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="submit"
@@ -445,6 +496,19 @@ export function CaptionSubmitAndVote({
                         ? 'Save Updated Caption'
                         : 'Submit Caption (+5 pts)'}
                   </span>
+                </button>
+                <button
+                  type="button"
+                  disabled={aiIdeasBusy}
+                  onClick={() => void handleLoadAiIdeas()}
+                  className="flex min-h-[46px] items-center justify-center gap-1.5 rounded-xl border border-[#FBBF24]/40 bg-[#FBBF24]/10 px-4 text-xs font-bold text-[#FBBF24] hover:bg-[#FBBF24]/20 disabled:opacity-50 cursor-pointer"
+                >
+                  {aiIdeasBusy ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Sparkles size={14} />
+                  )}
+                  <span>{aiIdeas.length > 0 ? 'More AI Ideas' : 'AI Ideas'}</span>
                 </button>
                 {mySubmission && (
                   <button

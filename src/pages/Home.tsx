@@ -1,16 +1,19 @@
-import { ArrowUp, Heart, Loader2, RefreshCw, Send } from 'lucide-react';
+import { ArrowUp, Flame, Gamepad2, Heart, Loader2, MapPin, RefreshCw, Search, Send } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BottomNav } from '../components/BottomNav';
 import { CommentsSheet } from '../components/CommentsSheet';
 import { GradientButton } from '../components/GradientButton';
+import { HomePulseCard } from '../components/HomePulseCard';
+import { HomeRightRail } from '../components/HomeRightRail';
 import { LiveTournamentBanner } from '../components/LiveTournamentBanner';
 import { Logo } from '../components/Logo';
 import { MobileShell } from '../components/MobileShell';
 import { PostCard } from '../components/PostCard';
 import { StoriesRow } from '../components/StoriesRow';
 import { StoryViewer } from '../components/StoryViewer';
+import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
 import { useConversations } from '../hooks/useConversations';
 import { useFeed, type FeedTab } from '../hooks/useFeed';
@@ -19,7 +22,9 @@ import type { FeedPost, StoryGroup } from '../lib/types';
 
 export function Home() {
   const navigate = useNavigate();
+  const { profile } = useAuth();
   const { unreadCount } = useNotifications();
+  const userCounty = profile?.county?.trim() || null;
 
   const [tab, setTab] = useState<FeedTab>('for_you');
   const {
@@ -110,17 +115,18 @@ export function Home() {
   };
 
   return (
-    <MobileShell withBottomNavPadding>
-      <div
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        className="flex flex-1 flex-col"
-      >
+    <MobileShell withBottomNavPadding desktopWidth="wide">
+      <div className="flex flex-1 justify-center xl:gap-6">
+        <div
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+          className="flex flex-1 flex-col min-w-0 max-w-full md:max-w-[720px] lg:max-w-[740px] xl:max-w-[680px]"
+        >
         {/* Sticky Top Bar (Instagram Style) */}
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 backdrop-blur-md">
           <div
-            className="flex items-center gap-1 cursor-pointer lg:hidden"
+            className="flex items-center gap-1 cursor-pointer md:hidden"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           >
             <Logo size="sm" />
@@ -128,12 +134,34 @@ export function Home() {
           <button
             type="button"
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-            className="hidden lg:flex items-center font-display text-lg font-extrabold tracking-tight text-[#111118] dark:text-white cursor-pointer"
+            className="hidden md:flex items-center font-display text-lg font-extrabold tracking-tight text-[#111118] dark:text-white cursor-pointer"
           >
             Home
           </button>
 
-          <div className="flex items-center gap-0.5 lg:hidden">
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('tc:open-command'))}
+            className="hidden md:flex xl:hidden items-center gap-2 rounded-full border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 py-1.5 text-xs font-semibold text-[#76768C] dark:text-[#9898B0] hover:border-[#EC4899]/50 cursor-pointer"
+          >
+            <Search size={13} />
+            <span>Quick jump</span>
+            <kbd className="rounded bg-black/5 dark:bg-white/10 px-1 py-0.5 font-mono text-[10px]">
+              Ctrl K
+            </kbd>
+          </button>
+
+          <div className="flex items-center gap-0.5 md:hidden">
+            {/* Quick Jump to Games & 1v1 Duels */}
+            <button
+              type="button"
+              onClick={() => navigate('/challenges?tab=games')}
+              aria-label="Games and duels"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-[#111118] dark:text-[#F5F5FA] hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <Gamepad2 size={21} />
+            </button>
+
             {/* Notifications Heart with Realtime Unread Badge */}
             <button
               type="button"
@@ -175,7 +203,7 @@ export function Home() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -16 }}
               onClick={handleTapNewPosts}
-              className="fixed top-16 left-1/2 lg:left-[calc(50%+128px)] xl:left-[calc(50%+136px)] z-30 flex min-h-[38px] -translate-x-1/2 items-center gap-1.5 rounded-full bg-brand-gradient px-4 py-1.5 text-xs font-bold text-white shadow-brand-glow cursor-pointer"
+              className="fixed top-16 left-1/2 md:left-[calc(50%+112px)] lg:left-[calc(50%+128px)] xl:left-[calc(50%+136px)] z-30 flex min-h-[38px] -translate-x-1/2 items-center gap-1.5 rounded-full bg-brand-gradient px-4 py-1.5 text-xs font-bold text-white shadow-brand-glow cursor-pointer"
             >
               <ArrowUp size={14} strokeWidth={2.6} />
               <span>New posts</span>
@@ -202,22 +230,28 @@ export function Home() {
           }
         />
 
+        {/* Real-time Live Now Strip & Daily Community Prompt */}
+        <HomePulseCard />
+
         {/* Live Super Tournament Banner */}
         <LiveTournamentBanner />
 
-        {/* Feed Tabs: For You | Following */}
+        {/* Feed Tabs: For You | Following | Trending | My County */}
         <div
           role="tablist"
           aria-label="Feed filter"
-          className="grid grid-cols-2 border-b border-black/6 dark:border-white/8 bg-[#F6F6FA] dark:bg-[#0B0B12]"
+          className="sticky top-14 z-20 grid grid-cols-4 border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 backdrop-blur-md"
         >
           {(
             [
-              { id: 'for_you', label: 'For You' },
-              { id: 'following', label: 'Following' },
+              { id: 'for_you', label: 'For You', icon: null },
+              { id: 'following', label: 'Following', icon: null },
+              { id: 'trending', label: 'Trending', icon: Flame },
+              { id: 'county', label: userCounty ? userCounty.split(' ')[0] : 'Local', icon: MapPin },
             ] as const
           ).map((item) => {
             const active = tab === item.id;
+            const Icon = item.icon;
             return (
               <button
                 key={item.id}
@@ -225,15 +259,16 @@ export function Home() {
                 role="tab"
                 aria-selected={active}
                 onClick={() => setTab(item.id)}
-                className={`relative flex min-h-[46px] items-center justify-center text-sm font-semibold transition-colors cursor-pointer ${
+                className={`relative flex min-h-[46px] items-center justify-center gap-1 px-1 text-xs sm:text-sm font-semibold transition-colors cursor-pointer truncate ${
                   active
                     ? 'text-[#111118] dark:text-white'
                     : 'text-[#76768C] dark:text-[#8E8EA8] hover:text-[#111118] dark:hover:text-white'
                 }`}
               >
-                <span>{item.label}</span>
+                {Icon && <Icon size={13} className={active ? 'text-[#EC4899] shrink-0' : 'shrink-0 opacity-75'} />}
+                <span className="truncate">{item.label}</span>
                 {active && (
-                  <span className="absolute bottom-0 left-6 right-6 h-[2.5px] rounded-full bg-brand-gradient" />
+                  <span className="absolute bottom-0 left-3 right-3 h-[2.5px] rounded-full bg-brand-gradient" />
                 )}
               </button>
             );
@@ -273,19 +308,41 @@ export function Home() {
               <p className="font-display text-lg font-bold">
                 {tab === 'following'
                   ? 'Follow some Theophilux friends to fill your feed 🔥'
-                  : 'No posts yet — drop the first vibe ✨'}
+                  : tab === 'county'
+                    ? userCounty
+                      ? `Be the first to post from ${userCounty} 📍`
+                      : 'Set your county to unlock your local feed 📍'
+                    : tab === 'trending'
+                      ? 'Trending moments will show up here soon 🔥'
+                      : 'No posts yet — drop the first vibe ✨'}
               </p>
               <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
                 {tab === 'following'
                   ? 'Explore friends across all 47 counties and follow them to see their posts here.'
-                  : 'Snap a photo or share a moment with the squad.'}
+                  : tab === 'county'
+                    ? userCounty
+                      ? 'Share a moment around your area and put your county on the map.'
+                      : 'Add your county in Settings so you see nearby posts and creators.'
+                    : 'Snap a photo or share a moment with the squad.'}
               </p>
               <div className="pt-1 flex justify-center">
                 <GradientButton
                   fullWidth={false}
-                  onClick={() => navigate(tab === 'following' ? '/explore' : '/add')}
+                  onClick={() =>
+                    navigate(
+                      tab === 'following'
+                        ? '/explore'
+                        : tab === 'county' && !userCounty
+                          ? '/settings'
+                          : '/add'
+                    )
+                  }
                 >
-                  {tab === 'following' ? 'Explore friends' : 'Create post'}
+                  {tab === 'following'
+                    ? 'Explore friends'
+                    : tab === 'county' && !userCounty
+                      ? 'Set my county'
+                      : 'Create post'}
                 </GradientButton>
               </div>
             </div>
@@ -320,6 +377,9 @@ export function Home() {
             </div>
           )}
         </main>
+        </div>
+
+        <HomeRightRail />
       </div>
 
       {!storyViewerState && <BottomNav />}

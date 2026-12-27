@@ -89,7 +89,7 @@ export function LiveGiftDrawer({
           exit={{ opacity: 0 }}
           transition={{ duration: 0.16 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/55 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/55 backdrop-blur-[2px] md:p-6"
         >
           <motion.div
             initial={{ y: '100%' }}
@@ -97,7 +97,7 @@ export function LiveGiftDrawer({
             exit={{ y: '100%' }}
             transition={{ type: 'spring', stiffness: 380, damping: 34 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[480px] rounded-t-3xl border-t border-white/15 bg-[#12121B]/98 px-4 pt-3 pb-5 pb-safe text-white shadow-2xl"
+            className="w-full max-w-[480px] rounded-t-3xl md:rounded-3xl border-t md:border border-white/15 bg-[#12121B]/98 px-4 pt-3 pb-5 pb-safe md:pb-5 text-white shadow-2xl"
           >
             {/* Header: Title + Real Gems Balance */}
             <div className="flex items-center justify-between gap-2 pb-3">

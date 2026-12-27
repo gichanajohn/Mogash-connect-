@@ -14,16 +14,16 @@ interface MobileShellProps {
 }
 
 const DESKTOP_WIDTH_MAP: Record<DesktopShellWidth, string> = {
-  feed: 'lg:max-w-[780px] xl:max-w-[840px]',
-  wide: 'lg:max-w-[1060px] xl:max-w-[1200px]',
-  full: 'lg:max-w-none',
-  compact: 'lg:max-w-[480px]',
+  feed: 'md:max-w-[760px] lg:max-w-[820px] xl:max-w-[880px] md:mx-auto',
+  wide: 'md:max-w-none',
+  full: 'md:max-w-none',
+  compact: 'md:max-w-[520px] md:mx-auto',
 };
 
 export function MobileShell({
   children,
   withBottomNavPadding = false,
-  desktopWidth = 'feed',
+  desktopWidth = 'wide',
 }: MobileShellProps) {
   const { user } = useAuth();
   const location = useLocation();
@@ -33,15 +33,15 @@ export function MobileShell({
     <div
       className={`relative min-h-dvh w-full bg-[#F6F6FA] dark:bg-[#0B0B12] text-[#111118] dark:text-[#F5F5FA] flex justify-center ${
         showDesktopNav
-          ? `sm:py-4 sm:px-4 lg:py-0 lg:px-0 ${DESKTOP_SIDEBAR_OFFSET_CLASS}`
-          : 'sm:py-4 sm:px-4'
+          ? `sm:py-4 sm:px-4 md:py-0 md:px-0 md:block ${DESKTOP_SIDEBAR_OFFSET_CLASS}`
+          : 'sm:py-6 sm:px-6'
       }`}
     >
-      {/* Subtle ambient glow on tablet/unauthenticated desktop frames */}
+      {/* Subtle ambient glow on public/legal desktop frames */}
       <div
         aria-hidden="true"
         className={`pointer-events-none fixed inset-0 hidden overflow-hidden sm:block ${
-          showDesktopNav ? 'lg:hidden' : ''
+          showDesktopNav ? 'md:hidden' : ''
         }`}
       >
         <div className="absolute -top-32 left-1/2 h-96 w-96 -translate-x-1/2 rounded-full bg-[#7C3AED]/12 blur-[120px]" />
@@ -49,13 +49,13 @@ export function MobileShell({
       </div>
 
       <div
-        className={`relative z-10 flex min-h-dvh sm:min-h-[calc(100dvh-2rem)] w-full max-w-[480px] flex-col bg-[#F6F6FA] dark:bg-[#0B0B12] sm:rounded-[28px] sm:border sm:border-black/8 dark:sm:border-white/10 sm:shadow-2xl overflow-x-hidden ${
+        className={`relative z-10 flex min-h-dvh sm:min-h-[calc(100dvh-2rem)] w-full max-w-[480px] flex-col bg-[#F6F6FA] dark:bg-[#0B0B12] sm:rounded-[28px] sm:border sm:border-black/8 dark:sm:border-white/10 sm:shadow-2xl overflow-x-clip ${
           showDesktopNav
-            ? `${DESKTOP_WIDTH_MAP[desktopWidth]} lg:min-h-dvh lg:rounded-none lg:border-0 lg:shadow-none lg:mx-auto`
-            : ''
+            ? `${DESKTOP_WIDTH_MAP[desktopWidth]} md:min-h-dvh md:rounded-none md:border-0 md:shadow-none`
+            : 'md:max-w-[780px] lg:max-w-[860px] md:min-h-[calc(100dvh-3rem)]'
         } ${
           withBottomNavPadding
-            ? 'pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] lg:pb-8'
+            ? 'pb-[calc(5.25rem+env(safe-area-inset-bottom,0px))] md:pb-8'
             : ''
         }`}
       >

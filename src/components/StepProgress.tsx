@@ -5,16 +5,14 @@ interface StepProgressProps {
 }
 
 export function StepProgress({ currentStep, totalSteps, stepTitle }: StepProgressProps) {
-  const percentage = Math.min(100, Math.max(0, Math.round((currentStep / totalSteps) * 100)));
-
   return (
-    <div className="w-full space-y-2">
+    <div className="w-full space-y-2.5">
       <div className="flex items-center justify-between text-xs font-medium">
-        <span className="text-[#525266] dark:text-[#B4B4C7] tabular-nums">
+        <span className="text-[#76768C] dark:text-[#9898B0] tabular-nums">
           Step {currentStep} of {totalSteps}
         </span>
         {stepTitle && (
-          <span className="font-semibold text-[#111118] dark:text-[#F5F5FA] truncate max-w-[60%]">
+          <span className="font-semibold text-[#111118] dark:text-[#F5F5FA] truncate max-w-[65%]">
             {stepTitle}
           </span>
         )}
@@ -26,12 +24,25 @@ export function StepProgress({ currentStep, totalSteps, stepTitle }: StepProgres
         aria-valuemin={1}
         aria-valuemax={totalSteps}
         aria-label={`Sign-up progress: step ${currentStep} of ${totalSteps}`}
-        className="h-2 w-full overflow-hidden rounded-full bg-black/8 dark:bg-white/10"
+        className="grid gap-1.5"
+        style={{ gridTemplateColumns: `repeat(${totalSteps}, minmax(0, 1fr))` }}
       >
-        <div
-          className="h-full rounded-full bg-brand-gradient transition-all duration-300 ease-out"
-          style={{ width: `${percentage}%` }}
-        />
+        {Array.from({ length: totalSteps }).map((_, idx) => {
+          const stepNumber = idx + 1;
+          const active = stepNumber <= currentStep;
+          return (
+            <div
+              key={stepNumber}
+              className="h-1.5 overflow-hidden rounded-full bg-black/8 dark:bg-white/12"
+            >
+              <div
+                className={`h-full w-full rounded-full transition-opacity duration-200 ${
+                  active ? 'bg-brand-gradient opacity-100' : 'opacity-0'
+                }`}
+              />
+            </div>
+          );
+        })}
       </div>
     </div>
   );

@@ -1,12 +1,7 @@
 import { ArrowLeft, ShieldCheck } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { MobileShell } from '../../components/MobileShell';
-import {
-  BUSINESS_NAME_PLACEHOLDER,
-  LEGAL_DATE_PLACEHOLDER,
-  LEGAL_EMAIL_PLACEHOLDER,
-  SUPPORT_EMAIL,
-} from '../../lib/config';
+import { SUPPORT_EMAIL } from '../../lib/config';
 
 export function PrivacyPage() {
   const navigate = useNavigate();
@@ -31,7 +26,7 @@ export function PrivacyPage() {
 
         <main className="mt-5 space-y-5 text-sm leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
           <p className="text-xs font-semibold text-[#76768C] dark:text-[#9898B0]">
-            Data Controller: {BUSINESS_NAME_PLACEHOLDER} · Last updated: {LEGAL_DATE_PLACEHOLDER}
+            Data Controller: Theophilux Connect · Last updated: December 2026
           </p>
 
           <section className="space-y-1.5">
@@ -87,12 +82,8 @@ export function PrivacyPage() {
               5. Contact our Data Protection contact
             </h2>
             <p>
-              Reach {BUSINESS_NAME_PLACEHOLDER} at{' '}
-              <span className="font-semibold text-[#111118] dark:text-white">
-                {LEGAL_EMAIL_PLACEHOLDER}
-              </span>{' '}
-              or{' '}
-              <a href={`mailto:${SUPPORT_EMAIL}`} className="text-[#EC4899] underline">
+              Reach Theophilux Connect at{' '}
+              <a href={`mailto:${SUPPORT_EMAIL}`} className="font-semibold text-[#EC4899] underline">
                 {SUPPORT_EMAIL}
               </a>
               .

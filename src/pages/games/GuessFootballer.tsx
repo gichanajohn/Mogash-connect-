@@ -5,6 +5,7 @@ import {
   Clock,
   Flame,
   Lightbulb,
+  Loader2,
   RotateCcw,
   Send,
   Shield,
@@ -23,6 +24,7 @@ import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { useAuth } from '../../hooks/useAuth';
+import { getAiFootballerHint } from '../../lib/aiEngine';
 import {
   ALL_POSITION_CODES,
   loadCsvFootballers,
@@ -244,6 +246,8 @@ export function GuessFootballer() {
 
   const [timeLeft, setTimeLeft] = useState(SECONDS_PER_PLAYER);
   const [hintLevel, setHintLevel] = useState<0 | 1 | 2>(0);
+  const [aiScoutHint, setAiScoutHint] = useState<string | null>(null);
+  const [aiScoutBusy, setAiScoutBusy] = useState(false);
   const [typedGuess, setTypedGuess] = useState('');
   const [feedback, setFeedback] = useState<RoundFeedback | null>(null);
 
@@ -412,6 +416,7 @@ export function GuessFootballer() {
         setRoundIdx((prev) => prev + 1);
         setTimeLeft(SECONDS_PER_PLAYER);
         setHintLevel(0);
+        setAiScoutHint(null);
         setTypedGuess('');
         setFeedback(null);
       }
@@ -434,6 +439,7 @@ export function GuessFootballer() {
     setBestStreak(0);
     setTimeLeft(SECONDS_PER_PLAYER);
     setHintLevel(0);
+    setAiScoutHint(null);
     setTypedGuess('');
     setFeedback(null);
     setIsNewBest(false);
@@ -560,6 +566,33 @@ export function GuessFootballer() {
       scoreRef.current = updated;
       return updated;
     });
+  };
+
+  const handleUseAiScout = async () => {
+    if (!currentPlayer || feedback !== null || aiScoutBusy || aiScoutHint) return;
+    setAiScoutBusy(true);
+    try {
+      const res = await getAiFootballerHint({
+        guessType,
+        playerName: currentPlayer.name,
+        club: currentPlayer.club,
+        league: currentPlayer.league,
+        nationality: currentPlayer.nationality,
+        position: currentPlayer.position,
+        playingStyle: currentPlayer.playingStyle,
+      });
+      setAiScoutHint(res.hint);
+    } catch {
+      const fallback =
+        guessType === 'club'
+          ? `Plays in ${currentPlayer.league} with a ${currentPlayer.playingStyle} style.`
+          : guessType === 'position'
+            ? `Known for a ${currentPlayer.playingStyle} role at ${currentPlayer.club}.`
+            : `${currentPlayer.nationality} ${currentPlayer.position} · ${currentPlayer.overallRating} OVR standout.`;
+      setAiScoutHint(fallback);
+    } finally {
+      setAiScoutBusy(false);
+    }
   };
 
   const handleEasyChoice = (choice: string) => {
@@ -1217,32 +1250,53 @@ export function GuessFootballer() {
                 </form>
               )}
 
-              {/* Hint (-5 pts) + Skip (0 pts) Row */}
-              <div className="grid grid-cols-2 gap-2.5">
+              {aiScoutHint && (
+                <div className="flex items-start gap-2 rounded-2xl border border-[#7C3AED]/30 bg-[#7C3AED]/10 px-3.5 py-2.5 text-xs font-medium text-[#4C1D95] dark:text-[#DDD6FE]">
+                  <Sparkles size={14} className="mt-0.5 shrink-0 text-[#7C3AED] dark:text-[#C4B5FD]" />
+                  <span>{aiScoutHint}</span>
+                </div>
+              )}
+
+              {/* Hint (-5 pts) + AI Scout + Skip (0 pts) Row */}
+              <div className="grid grid-cols-3 gap-2">
                 <button
                   type="button"
                   disabled={feedback !== null || hintLevel >= 2}
                   onClick={handleUseHint}
-                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-4 text-xs font-semibold hover:border-[#F59E0B] disabled:opacity-45 cursor-pointer"
+                  className="flex min-h-[44px] items-center justify-center gap-1 rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-2.5 text-xs font-semibold hover:border-[#F59E0B] disabled:opacity-45 cursor-pointer"
                 >
-                  <Lightbulb size={15} className="text-[#F59E0B]" />
-                  <span>
+                  <Lightbulb size={14} className="text-[#F59E0B] shrink-0" />
+                  <span className="truncate">
                     {hintLevel === 0
-                      ? 'Hint 1 (-5)'
+                      ? 'Hint (-5)'
                       : hintLevel === 1
                         ? 'Hint 2 (-5)'
-                        : 'Hints used'}
+                        : 'Used'}
                   </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={feedback !== null || aiScoutBusy || Boolean(aiScoutHint)}
+                  onClick={() => void handleUseAiScout()}
+                  className="flex min-h-[44px] items-center justify-center gap-1 rounded-full border border-[#7C3AED]/35 bg-[#7C3AED]/10 px-2.5 text-xs font-bold text-[#7C3AED] dark:text-[#C4B5FD] hover:bg-[#7C3AED]/18 disabled:opacity-45 cursor-pointer"
+                >
+                  {aiScoutBusy ? (
+                    <Loader2 size={14} className="animate-spin shrink-0" />
+                  ) : (
+                    <Sparkles size={14} className="shrink-0" />
+                  )}
+                  <span className="truncate">{aiScoutHint ? 'Scouted' : 'AI Scout'}</span>
                 </button>
 
                 <button
                   type="button"
                   disabled={feedback !== null}
                   onClick={() => resolveAnswer('skipped')}
-                  className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-4 text-xs font-semibold text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45 cursor-pointer"
+                  className="flex min-h-[44px] items-center justify-center gap-1 rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-2.5 text-xs font-semibold text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-45 cursor-pointer"
                 >
-                  <SkipForward size={15} />
-                  <span>Skip (0 pts)</span>
+                  <SkipForward size={14} className="shrink-0" />
+                  <span className="truncate">Skip</span>
                 </button>
               </div>
             </div>

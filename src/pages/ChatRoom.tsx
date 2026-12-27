@@ -16,6 +16,7 @@ import {
   ShieldCheck,
   Smile,
   Sparkles,
+  Swords,
   User as UserIcon,
   Users,
   Video,
@@ -57,6 +58,11 @@ import { isFounderIdentity, useSuperProgress } from '../hooks/useSuperPerks';
 import { getSuperPerkById } from '../lib/superPerks';
 import { useToast } from '../hooks/useToast';
 import { useTyping } from '../hooks/useTyping';
+import {
+  getChatSmartRepliesWithAi,
+  rewriteChatDraftWithAi,
+  type ChatRewriteStyle,
+} from '../lib/aiEngine';
 import { buildAppShareUrl } from '../lib/cache';
 import { DATING_REPORT_REASONS, getIntentLabel } from '../lib/datingConstants';
 import { compressChatImage, isImageFile, readFileAsObjectOrDataUrl } from '../lib/imageUtils';
@@ -148,6 +154,11 @@ export function ChatRoom() {
   const [reportBusy, setReportBusy] = useState(false);
   const [chatShareOpen, setChatShareOpen] = useState(false);
 
+  // Inline non-chatbot AI chat helpers (quick replies & draft polish)
+  const [aiChatReplies, setAiChatReplies] = useState<string[]>([]);
+  const [aiRewriteOpen, setAiRewriteOpen] = useState(false);
+  const [aiChatBusy, setAiChatBusy] = useState(false);
+
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const msgRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -174,6 +185,15 @@ export function ChatRoom() {
     showToast(`Shared @${live.hostUsername}'s live in chat!`, 'success');
   };
 
+  const handleSendGameChallenge = async (slug: string, gameTitle: string) => {
+    const url = buildAppShareUrl(`/games/${slug}`);
+    setChatShareOpen(false);
+    await sendMessage({
+      body: `⚔️ Challenge! Play ${gameTitle} with me right now!\n${url}`,
+    });
+    showToast(`Sent ${gameTitle} challenge!`, 'success');
+  };
+
   const handleCopyChatLink = async () => {
     const url = buildAppShareUrl(`/chats/${encodeURIComponent(conversationId)}`);
     try {
@@ -183,6 +203,55 @@ export function ChatRoom() {
       showToast('Could not copy link right now.', 'error');
     }
     setChatShareOpen(false);
+  };
+
+  const handleChatAiAssist = async () => {
+    if (aiChatBusy) return;
+    if (draft.trim()) {
+      setAiRewriteOpen((prev) => !prev);
+      return;
+    }
+    const recent = messages
+      .slice(-6)
+      .map((m) => {
+        const who = m.sender_id === user?.id ? 'Me' : 'Them';
+        const txt = String(m.body ?? '').trim();
+        return txt ? `${who}: ${txt}` : '';
+      })
+      .filter(Boolean);
+    if (recent.length === 0) {
+      showToast('Send or receive a message first for quick replies.', 'info');
+      return;
+    }
+    setAiChatBusy(true);
+    try {
+      const res = await getChatSmartRepliesWithAi(recent);
+      setAiChatReplies(res.replies);
+      setAiRewriteOpen(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not fetch reply ideas.', 'error');
+    } finally {
+      setAiChatBusy(false);
+    }
+  };
+
+  const handleChatRewrite = async (style: ChatRewriteStyle) => {
+    const trimmed = draft.trim();
+    if (!trimmed || aiChatBusy) return;
+    setAiChatBusy(true);
+    try {
+      const res = await rewriteChatDraftWithAi(trimmed, style);
+      setDraft(res.rewritten);
+      setAiRewriteOpen(false);
+      if (textareaRef.current) {
+        textareaRef.current.focus();
+      }
+      showToast(`Rewritten (${style})!`, 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not rewrite message.', 'error');
+    } finally {
+      setAiChatBusy(false);
+    }
   };
 
   const fetchReadState = useCallback(async () => {
@@ -789,7 +858,7 @@ export function ChatRoom() {
 
   return (
     <MobileShell desktopWidth="wide">
-      <div className="flex h-dvh sm:h-[calc(100dvh-2rem)] lg:h-dvh flex-col overflow-hidden">
+      <div className="flex h-dvh sm:h-[calc(100dvh-2rem)] md:h-dvh flex-col overflow-hidden">
         {/* Header */}
         <header className="flex h-14 shrink-0 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-3 backdrop-blur-md">
           <div className="flex min-w-0 items-center gap-2">
@@ -1257,6 +1326,54 @@ export function ChatRoom() {
             className="hidden"
           />
 
+          {/* Inline AI Quick Reply Chips */}
+          {aiChatReplies.length > 0 && !draft.trim() && (
+            <div className="no-scrollbar mb-2 flex items-center gap-1.5 overflow-x-auto px-1">
+              {aiChatReplies.map((chip, idx) => (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => {
+                    setDraft(chip);
+                    setAiChatReplies([]);
+                    textareaRef.current?.focus();
+                  }}
+                  className="shrink-0 rounded-full border border-[#7C3AED]/30 bg-[#7C3AED]/10 px-3 py-1.5 text-xs font-semibold text-[#6D28D9] dark:text-[#DDD6FE] hover:bg-[#7C3AED]/20 cursor-pointer"
+                >
+                  {chip}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => setAiChatReplies([])}
+                aria-label="Hide reply ideas"
+                className="shrink-0 rounded-full px-2 py-1 text-[11px] font-semibold text-[#76768C] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          {/* Inline AI Draft Tone Rewriter */}
+          {aiRewriteOpen && draft.trim() && (
+            <div className="mb-2 flex items-center gap-1.5 overflow-x-auto px-1 no-scrollbar">
+              <span className="shrink-0 text-[11px] font-bold text-[#7C3AED] dark:text-[#C4B5FD]">
+                Rewrite:
+              </span>
+              {(['friendly', 'formal', 'short', 'sheng'] as ChatRewriteStyle[]).map((style) => (
+                <button
+                  key={style}
+                  type="button"
+                  disabled={aiChatBusy}
+                  onClick={() => void handleChatRewrite(style)}
+                  className="shrink-0 rounded-full border border-[#7C3AED]/30 bg-[#7C3AED]/10 px-2.5 py-1 text-[11px] font-bold capitalize text-[#6D28D9] dark:text-[#DDD6FE] hover:bg-[#7C3AED]/20 disabled:opacity-50 cursor-pointer"
+                >
+                  {style}
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="flex items-end gap-1.5">
             {!voiceRecordingLockedOrActive && (
               <>
@@ -1290,6 +1407,24 @@ export function ChatRoom() {
                       className="flex h-11 w-10 shrink-0 items-center justify-center rounded-full text-[#76768C] dark:text-[#9898B0] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                     >
                       <Share2 size={19} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={aiChatBusy}
+                      onClick={() => void handleChatAiAssist()}
+                      aria-label={draft.trim() ? 'Rewrite draft with AI' : 'AI quick reply ideas'}
+                      title={draft.trim() ? 'Polish message tone' : 'AI quick reply ideas'}
+                      className={`flex h-11 w-10 shrink-0 items-center justify-center rounded-full transition-colors disabled:opacity-50 cursor-pointer ${
+                        aiRewriteOpen || aiChatReplies.length > 0
+                          ? 'bg-[#7C3AED]/15 text-[#7C3AED] dark:text-[#C4B5FD]'
+                          : 'text-[#7C3AED] dark:text-[#C4B5FD] hover:bg-[#7C3AED]/10'
+                      }`}
+                    >
+                      {aiChatBusy ? (
+                        <Loader2 size={17} className="animate-spin" />
+                      ) : (
+                        <Sparkles size={18} />
+                      )}
                     </button>
                   </>
                 )}
@@ -1704,11 +1839,11 @@ export function ChatRoom() {
           aria-modal="true"
           aria-label="Share in chat"
           onClick={() => setChatShareOpen(false)}
-          className="fixed inset-0 z-50 flex items-end lg:items-center justify-center lg:p-6 bg-black/65 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6 bg-black/65 backdrop-blur-sm"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[440px] max-h-[75dvh] overflow-y-auto rounded-t-[28px] lg:rounded-3xl border-t lg:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 pb-safe lg:pb-5 space-y-4 text-[#111118] dark:text-white shadow-2xl"
+            className="w-full max-w-[440px] md:max-w-[480px] max-h-[75dvh] overflow-y-auto rounded-t-[28px] md:rounded-3xl border-t md:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 pb-safe md:pb-5 space-y-4 text-[#111118] dark:text-white shadow-2xl"
           >
             <div className="flex items-center justify-between">
               <div>
@@ -1743,6 +1878,35 @@ export function ChatRoom() {
                 <p className="text-[11px] text-white/85">Automatically drops a Join LIVE card here</p>
               </div>
             </button>
+
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-[#76768C] dark:text-[#9898B0]">
+                <Swords size={13} className="text-[#EC4899]" />
+                <span>Challenge to a Game</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {[
+                  { slug: 'imposter-duel', label: 'Imposter Duel', sub: '1v1 Live Spy' },
+                  { slug: 'song-clip-duel', label: 'Song Clip Duel', sub: '1v1 Audio' },
+                  { slug: 'super-tournament', label: 'Tournament', sub: 'Live Cup' },
+                  { slug: 'trivia-master', label: 'Trivia Master', sub: 'Quick Quiz' },
+                ].map((g) => (
+                  <button
+                    key={g.slug}
+                    type="button"
+                    onClick={() => void handleSendGameChallenge(g.slug, g.label)}
+                    className="min-h-[54px] rounded-2xl border border-black/8 dark:border-white/10 bg-[#F6F6FA] dark:bg-[#0B0B12] px-3 py-2 text-left hover:border-[#EC4899]/50 active:scale-[0.98] transition-all cursor-pointer"
+                  >
+                    <p className="truncate text-xs font-bold text-[#111118] dark:text-white">
+                      {g.label}
+                    </p>
+                    <p className="truncate text-[10.5px] text-[#76768C] dark:text-[#9898B0]">
+                      {g.sub}
+                    </p>
+                  </button>
+                ))}
+              </div>
+            </div>
 
             {activeLives.length > 0 && (
               <div className="space-y-2">

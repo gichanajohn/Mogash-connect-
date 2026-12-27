@@ -1,5 +1,5 @@
 import confetti from 'canvas-confetti';
-import { ArrowLeft, ArrowRight, CheckCircle2, Lightbulb, RotateCcw, Send, Trophy, XCircle } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, Lightbulb, Loader2, RotateCcw, Send, Sparkles, Trophy, XCircle } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -9,6 +9,12 @@ import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { useAuth } from '../../hooks/useAuth';
+import {
+  generateAiGameQuiz,
+  getAiEmojiHint,
+  getAiUsedQuestions,
+  recordAiUsedQuestions,
+} from '../../lib/aiEngine';
 import { EMOJI_200_LIST, type EmojiPrompt } from '../../lib/emoji200';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { GameLeaderboardEntry } from '../../lib/types';
@@ -38,6 +44,9 @@ export function EmojiGuess() {
 
   const [guess, setGuess] = useState('');
   const [hintUsed, setHintUsed] = useState(false);
+  const [aiHintText, setAiHintText] = useState('');
+  const [aiHintLoading, setAiHintLoading] = useState(false);
+  const [aiFreshLoading, setAiFreshLoading] = useState(false);
   const [roundResult, setRoundResult] = useState<'correct' | 'wrong' | null>(null);
   const [rawScore, setRawScore] = useState(0);
   const [finished, setFinished] = useState(false);
@@ -86,10 +95,10 @@ export function EmojiGuess() {
           answer: String(r.answer),
         })) as EmojiPrompt[];
 
+        let pool: EmojiPrompt[] = EMOJI_200_LIST;
         if (dbList.length >= 10) {
-          // Combine or use EMOJI_200_LIST + dbList without duplicates
-          const combined = [...EMOJI_200_LIST, ...dbList];
-          setAllPrompts(combined);
+          pool = [...EMOJI_200_LIST, ...dbList];
+          setAllPrompts(pool);
         }
 
         if (resolvedId) {
@@ -105,15 +114,21 @@ export function EmojiGuess() {
           );
           setPersonalBest(maxPrev);
         }
+
+        setGameId(resolvedId);
+        setGameName(resolvedName);
+        setRounds(pickRandomRounds(pool, ROUND_COUNT));
+      } else {
+        setGameId(resolvedId);
+        setGameName(resolvedName);
+        setRounds(pickRandomRounds(EMOJI_200_LIST, ROUND_COUNT));
       }
 
-      setGameId(resolvedId);
-      setGameName(resolvedName);
-      setRounds(pickRandomRounds(allPrompts.length > 0 ? allPrompts : EMOJI_200_LIST, ROUND_COUNT));
       setRoundIdx(0);
       setRawScore(0);
       setGuess('');
       setHintUsed(false);
+      setAiHintText('');
       setRoundResult(null);
       setFinished(false);
     } catch {
@@ -121,7 +136,7 @@ export function EmojiGuess() {
     } finally {
       setLoading(false);
     }
-  }, [paramGameId, user, allPrompts]);
+  }, [paramGameId, user]);
 
   useEffect(() => {
     loadGame();
@@ -130,10 +145,26 @@ export function EmojiGuess() {
   const current = rounds[roundIdx] ?? null;
   const displayScore = Math.max(0, rawScore);
 
-  const handleUseHint = () => {
-    if (hintUsed || roundResult !== null || !current?.answer) return;
+  const handleUseHint = async () => {
+    if (hintUsed || roundResult !== null || !current?.answer || aiHintLoading) return;
     setHintUsed(true);
     setRawScore((prev) => prev - 10);
+    if (user && isSupabaseConfigured) {
+      setAiHintLoading(true);
+      try {
+        const res = await getAiEmojiHint({
+          emojis: current.prompt,
+          answer: current.answer,
+        });
+        setAiHintText(res.hint);
+      } catch {
+        setAiHintText(`Starts with "${current.answer.trim().charAt(0).toUpperCase()}"`);
+      } finally {
+        setAiHintLoading(false);
+      }
+    } else {
+      setAiHintText(`Starts with "${current.answer.trim().charAt(0).toUpperCase()}"`);
+    }
   };
 
   const handleSubmitGuess = (e: FormEvent) => {
@@ -187,6 +218,7 @@ export function EmojiGuess() {
       setRoundIdx((prev) => prev + 1);
       setGuess('');
       setHintUsed(false);
+      setAiHintText('');
       setRoundResult(null);
     }
   };
@@ -197,9 +229,46 @@ export function EmojiGuess() {
     setRawScore(0);
     setGuess('');
     setHintUsed(false);
+    setAiHintText('');
     setRoundResult(null);
     setFinished(false);
     setIsNewBest(false);
+  };
+
+  const handleAiFreshEmoji = async () => {
+    if (!user || !isSupabaseConfigured || aiFreshLoading) return;
+    setAiFreshLoading(true);
+    try {
+      const res = await generateAiGameQuiz({
+        level: 'pro',
+        category: 'emoji',
+        count: ROUND_COUNT,
+        excludeQuestions: getAiUsedQuestions(),
+      });
+      if (res.questions.length > 0) {
+        const mapped: EmojiPrompt[] = res.questions.map((q) => ({
+          id: q.id,
+          prompt: q.emoji || q.question,
+          answer: q.answer,
+        }));
+        recordAiUsedQuestions(mapped.map((m) => `emoji:${m.answer}`));
+        setRounds(mapped);
+        setRoundIdx(0);
+        setRawScore(0);
+        setGuess('');
+        setHintUsed(false);
+        setAiHintText('');
+        setRoundResult(null);
+        setFinished(false);
+        setIsNewBest(false);
+      } else {
+        handlePlayAgain();
+      }
+    } catch {
+      handlePlayAgain();
+    } finally {
+      setAiFreshLoading(false);
+    }
   };
 
   return (
@@ -302,11 +371,24 @@ export function EmojiGuess() {
             </div>
           ) : current ? (
             <div className="flex flex-1 flex-col justify-between space-y-5">
-              <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold tabular-nums">
                 <span className="text-[#76768C] dark:text-[#9898B0]">
-                  Round {roundIdx + 1} / {rounds.length} (200+ Unique Puzzles)
+                  Round {roundIdx + 1} / {rounds.length}
                 </span>
-                <span className="text-[#F59E0B] font-bold">Score: {displayScore}</span>
+                <div className="flex items-center gap-2">
+                  {user && isSupabaseConfigured && (
+                    <button
+                      type="button"
+                      disabled={aiFreshLoading}
+                      onClick={() => void handleAiFreshEmoji()}
+                      className="inline-flex min-h-[34px] items-center gap-1 rounded-xl bg-violet-500/12 px-2.5 text-[11px] font-bold text-violet-700 dark:text-violet-300 cursor-pointer disabled:opacity-60"
+                    >
+                      {aiFreshLoading ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
+                      <span>AI Fresh</span>
+                    </button>
+                  )}
+                  <span className="text-[#F59E0B] font-bold">Score: {displayScore}</span>
+                </div>
               </div>
 
               <div className="rounded-3xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#15151F] p-8 text-center space-y-4">
@@ -314,9 +396,11 @@ export function EmojiGuess() {
                   {current.prompt}
                 </p>
 
-                {hintUsed && current.answer && (
+                {hintUsed && (
                   <p className="text-xs font-semibold text-[#F59E0B]">
-                    Hint: Starts with &ldquo;{current.answer.trim().charAt(0).toUpperCase()}&rdquo;
+                    {aiHintLoading
+                      ? 'Generating smart hint…'
+                      : `AI Hint: ${aiHintText || `Starts with "${current.answer.trim().charAt(0).toUpperCase()}"`}`}
                   </p>
                 )}
               </div>
@@ -335,12 +419,16 @@ export function EmojiGuess() {
                   <div className="flex gap-2.5">
                     <GradientButton
                       variant="secondary"
-                      disabled={hintUsed}
-                      onClick={handleUseHint}
+                      disabled={hintUsed || aiHintLoading}
+                      onClick={() => void handleUseHint()}
                     >
                       <span className="inline-flex items-center gap-1.5">
-                        <Lightbulb size={15} className="text-[#F59E0B]" />
-                        <span>{hintUsed ? 'Hint used' : 'Hint (-10)'}</span>
+                        {aiHintLoading ? (
+                          <Loader2 size={15} className="animate-spin text-[#F59E0B]" />
+                        ) : (
+                          <Lightbulb size={15} className="text-[#F59E0B]" />
+                        )}
+                        <span>{hintUsed ? 'Hint used' : 'AI Hint (-10)'}</span>
                       </span>
                     </GradientButton>
                     <GradientButton type="submit" disabled={!guess.trim()}>

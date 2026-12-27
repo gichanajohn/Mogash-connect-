@@ -50,6 +50,12 @@ export function BottomNav() {
       .catch(() => setInviteQrUrl(null));
   }, [inviteModalOpen, inviteShareUrl]);
 
+  const handleCloseCreate = useCallback(() => setCreateOpen(false), []);
+  const handleCloseMore = useCallback(() => setMoreOpen(false), []);
+  const handleOpenStoryCreator = useCallback(() => setStoryCreatorOpen(true), []);
+  const handleOpenCloseFriends = useCallback(() => setCloseFriendsOpen(true), []);
+  const handleOpenInviteFriends = useCallback(() => setInviteModalOpen(true), []);
+
   // Hide automatically inside full-screen ChatRoom threads
   const isReelsRoute = location.pathname.startsWith('/reels');
   const isFullScreenRoute = /^\/chats\/[^/]+/.test(location.pathname);
@@ -86,7 +92,7 @@ export function BottomNav() {
     <>
       <nav
         aria-label="Primary navigation"
-        className={`lg:hidden fixed bottom-0 left-1/2 z-40 w-full max-w-[480px] -translate-x-1/2 border-t backdrop-blur-lg pb-safe sm:rounded-b-[28px] ${
+        className={`md:hidden fixed bottom-0 left-1/2 z-40 w-full max-w-[480px] -translate-x-1/2 border-t backdrop-blur-lg pb-safe sm:rounded-b-[28px] ${
           isReelsRoute
             ? 'border-white/10 bg-black/92 text-white'
             : 'border-black/8 dark:border-white/8 bg-white/95 dark:bg-[#15151F]/95'
@@ -240,16 +246,16 @@ export function BottomNav() {
       {/* Create (+) Sheet */}
       <CreateSheet
         open={createOpen}
-        onClose={useCallback(() => setCreateOpen(false), [])}
-        onOpenStoryCreator={useCallback(() => setStoryCreatorOpen(true), [])}
+        onClose={handleCloseCreate}
+        onOpenStoryCreator={handleOpenStoryCreator}
       />
 
       {/* More Full-Height Menu Sheet */}
       <MoreSheet
         open={moreOpen}
-        onClose={useCallback(() => setMoreOpen(false), [])}
-        onOpenCloseFriends={useCallback(() => setCloseFriendsOpen(true), [])}
-        onOpenInviteFriends={useCallback(() => setInviteModalOpen(true), [])}
+        onClose={handleCloseMore}
+        onOpenCloseFriends={handleOpenCloseFriends}
+        onOpenInviteFriends={handleOpenInviteFriends}
       />
 
       {/* Story Creator triggered from Create (+) */}

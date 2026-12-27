@@ -99,7 +99,7 @@ export function LiveBeautySheet({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           onClick={onClose}
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/35"
+          className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/35 md:p-6"
         >
           <motion.div
             initial={{ y: '100%' }}
@@ -107,7 +107,7 @@ export function LiveBeautySheet({
             exit={{ y: '100%' }}
             transition={{ type: 'spring', stiffness: 380, damping: 34 }}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-[480px] rounded-t-3xl border-t border-white/15 bg-[#12121B]/92 backdrop-blur-xl px-4 pt-3 pb-5 pb-safe text-white shadow-2xl"
+            className="w-full max-w-[480px] rounded-t-3xl md:rounded-3xl border-t md:border border-white/15 bg-[#12121B]/92 backdrop-blur-xl px-4 pt-3 pb-5 pb-safe md:pb-5 text-white shadow-2xl"
           >
             {/* Header */}
             <div className="flex items-center justify-between gap-2 pb-2.5">

@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowRight, Check, Send, Trophy } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Check, Loader2, Send, Sparkles, Trophy } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -6,6 +6,8 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { useToast } from '../../hooks/useToast';
+import { getAiPartyPrompt } from '../../lib/aiEngine';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { WYR_200_LIST, type WyrItem } from '../../lib/wyr200';
 
@@ -42,6 +44,8 @@ export function WouldYouRather() {
   const [error, setError] = useState<string | null>(null);
   const [sendOpen, setSendOpen] = useState(false);
   const [topPlayersOpen, setTopPlayersOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const { showToast } = useToast();
 
   const loadPrompts = useCallback(async () => {
     setLoading(true);
@@ -115,6 +119,37 @@ export function WouldYouRather() {
     setSelectedSide(null);
     setReactionText('');
     setIndex((prev) => (prev + 1 >= prompts.length ? 0 : prev + 1));
+  };
+
+  const handleAiFreshDilemma = async () => {
+    if (aiBusy) return;
+    setAiBusy(true);
+    try {
+      const avoid = prompts.slice(Math.max(0, index - 4), index + 1).map((p) => p.options.join(' vs '));
+      const res = await getAiPartyPrompt({ partyGame: 'wyr', avoid });
+      if (res.options && res.options.length >= 2) {
+        const nextCard: WyrItem = {
+          id: `ai-wyr-${Date.now()}`,
+          prompt: res.prompt || 'Would you rather...',
+          options: [res.options[0], res.options[1]],
+        };
+        setPrompts((prev) => {
+          const copy = [...prev];
+          copy.splice(index + 1, 0, nextCard);
+          return copy;
+        });
+        setSelectedSide(null);
+        setReactionText('');
+        setIndex((prev) => prev + 1);
+      } else {
+        throw new Error('empty');
+      }
+    } catch {
+      showToast('Flipped to the next card in the deck.', 'info');
+      handleNext();
+    } finally {
+      setAiBusy(false);
+    }
   };
 
   return (
@@ -224,19 +259,30 @@ export function WouldYouRather() {
                 </motion.p>
               )}
 
-              <div className="flex gap-2.5">
-                <GradientButton variant="secondary" onClick={() => setSendOpen(true)}>
-                  <span className="inline-flex items-center gap-1.5">
-                    <Send size={15} />
-                    <span>Send to a friend</span>
-                  </span>
-                </GradientButton>
-                <GradientButton onClick={handleNext}>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span>Next</span>
-                    <ArrowRight size={15} />
-                  </span>
-                </GradientButton>
+              <div className="space-y-2">
+                <div className="flex gap-2.5">
+                  <GradientButton variant="secondary" onClick={() => setSendOpen(true)}>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Send size={15} />
+                      <span>Send to a friend</span>
+                    </span>
+                  </GradientButton>
+                  <GradientButton onClick={handleNext}>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span>Next</span>
+                      <ArrowRight size={15} />
+                    </span>
+                  </GradientButton>
+                </div>
+                <button
+                  type="button"
+                  disabled={aiBusy}
+                  onClick={() => void handleAiFreshDilemma()}
+                  className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-full border border-[#7C3AED]/35 bg-[#7C3AED]/10 text-xs font-bold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer disabled:opacity-50"
+                >
+                  {aiBusy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                  <span>AI Fresh Dilemma</span>
+                </button>
               </div>
             </>
           )}

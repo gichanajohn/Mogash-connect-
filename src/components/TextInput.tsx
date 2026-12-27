@@ -23,10 +23,10 @@ export const TextInput = forwardRef<HTMLInputElement, TextInputProps>(
         </label>
 
         <div
-          className={`flex min-h-[48px] items-center rounded-2xl border bg-white dark:bg-[#15151F] transition-colors focus-within:ring-2 focus-within:ring-[#EC4899]/40 ${
+          className={`flex min-h-[50px] items-center rounded-2xl border bg-white dark:bg-[#14141E] transition-colors focus-within:ring-2 focus-within:ring-[#EC4899]/30 ${
             error
               ? 'border-rose-500/80 focus-within:border-rose-500'
-              : 'border-black/10 dark:border-white/10 focus-within:border-[#EC4899]'
+              : 'border-black/12 dark:border-white/10 hover:border-black/22 dark:hover:border-white/20 focus-within:border-[#EC4899]'
           }`}
         >
           {leftElement && (

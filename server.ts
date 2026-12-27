@@ -1,7 +1,12 @@
+import dns from 'dns';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI } from '@google/genai';
+
+// Prevent Node.js fetch from stalling on unreachable IPv6 routes behind HTTP proxies
+dns.setDefaultResultOrder('ipv4first');
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -581,9 +586,1565 @@ async function handleMusicLookupRequest(req: express.Request, res: express.Respo
   }
 }
 
+// ---------------------------------------------------------------------------
+// Server-side non-chatbot AI Engine (Gemini via @google/genai Interactions)
+// ---------------------------------------------------------------------------
+const AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'];
+const AI_ATTEMPT_TIMEOUT_MS = 12_000;
+const AI_RATE_WINDOW_MS = 60_000;
+const AI_RATE_MAX_REQUESTS = 40;
+const aiRateBuckets = new Map<string, number[]>();
+const aiTranslateCache = new Map<string, { data: { translated: string; detectedLanguage: string }; expiresAt: number }>();
+
+const ALLOWED_TONES = new Set(['punchy', 'funny', 'clean', 'sheng']);
+const ALLOWED_BIO_VIBES = new Set(['creative', 'funny', 'clean', 'bold', 'sheng']);
+const ALLOWED_CHAT_STYLES = new Set(['friendly', 'formal', 'short', 'sheng']);
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const ALLOWED_LANGS: Record<string, string> = {
+  en: 'English',
+  sw: 'Swahili',
+  sheng: 'natural Kenyan Sheng (light Nairobi street slang)',
+};
+
+function getGeminiClient(): GoogleGenAI | null {
+  const apiKey = (
+    process.env.THEOPHILUX_GEMINI_API_KEY ||
+    process.env.GEMINI_API_KEY ||
+    ''
+  ).trim();
+  if (!apiKey) return null;
+  return new GoogleGenAI({
+    apiKey,
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+function checkAiRateLimit(userId: string): boolean {
+  const now = Date.now();
+  const prev = aiRateBuckets.get(userId) ?? [];
+  const active = prev.filter((ts) => now - ts < AI_RATE_WINDOW_MS);
+  if (active.length >= AI_RATE_MAX_REQUESTS) {
+    aiRateBuckets.set(userId, active);
+    return false;
+  }
+  active.push(now);
+  aiRateBuckets.set(userId, active);
+  if (aiRateBuckets.size > 500) {
+    for (const [k, stamps] of aiRateBuckets.entries()) {
+      const kept = stamps.filter((ts) => now - ts < AI_RATE_WINDOW_MS);
+      if (kept.length === 0) aiRateBuckets.delete(k);
+      else aiRateBuckets.set(k, kept);
+    }
+  }
+  return true;
+}
+
+async function authorizeAiRequest(
+  req: express.Request,
+  res: express.Response
+): Promise<{ id: string } | null> {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Vary', 'Origin');
+
+  const reqOrigin = req.headers.origin;
+  const forwardedHost = String(req.headers['x-forwarded-host'] || '')
+    .split(',')[0]
+    .trim();
+  const reqHost = forwardedHost || req.headers.host;
+  if (typeof reqOrigin === 'string' && reqHost) {
+    try {
+      const parsedOrigin = new URL(reqOrigin);
+      const allowedHosts = new Set(
+        [forwardedHost, String(req.headers.host || '')].filter(Boolean)
+      );
+      if (!allowedHosts.has(parsedOrigin.host)) {
+        res.status(403).json({ error: 'forbidden_origin', message: 'Origin not allowed.' });
+        return null;
+      }
+      res.setHeader('Access-Control-Allow-Origin', parsedOrigin.origin);
+    } catch {
+      res.status(403).json({ error: 'forbidden_origin', message: 'Invalid origin.' });
+      return null;
+    }
+  }
+
+  const user = await verifySupabaseUser(String(req.headers.authorization || ''));
+  if (!user) {
+    res.status(401).json({ error: 'unauthorized', message: 'Please sign in to use AI tools.' });
+    return null;
+  }
+
+  if (!checkAiRateLimit(user.id)) {
+    res.status(429).json({
+      error: 'rate_limited',
+      message: 'Too many AI requests. Please wait a minute and try again.',
+    });
+    return null;
+  }
+
+  return user;
+}
+
+function sendAiUpstreamError(res: express.Response, err: unknown): void {
+  const status =
+    err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+      ? (err as { status: number }).status
+      : 0;
+  const rawMsg = err instanceof Error ? err.message : String(err ?? '');
+
+  if (status === 429 || rawMsg.includes('RESOURCE_EXHAUSTED') || rawMsg.includes('429')) {
+    res.status(429).json({
+      error: 'ai_rate_limited',
+      message: 'AI quota reached for now. Please try again in a moment.',
+    });
+    return;
+  }
+  if (status === 401 || status === 403 || rawMsg.includes('API_KEY_INVALID') || rawMsg.includes('PERMISSION_DENIED')) {
+    res.status(403).json({
+      error: 'ai_key_rejected',
+      message: 'API key was rejected. Check THEOPHILUX_GEMINI_API_KEY in Settings > Secrets.',
+    });
+    return;
+  }
+  console.error('AI_ENDPOINT_ERROR', rawMsg.slice(0, 300));
+  res.status(502).json({
+    error: 'ai_unavailable',
+    message: 'AI service is temporarily unavailable. Please try again.',
+  });
+}
+
+function parseJsonResponse<T>(outputText: string | undefined): T {
+  const cleaned = String(outputText ?? '')
+    .trim()
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+  if (!cleaned) {
+    throw new Error('Empty AI response');
+  }
+  return JSON.parse(cleaned) as T;
+}
+
+function extractInteractionText(interaction: unknown): string {
+  if (!interaction || typeof interaction !== 'object') return '';
+  const rec = interaction as Record<string, unknown>;
+  if (typeof rec.output_text === 'string' && rec.output_text.trim()) {
+    return rec.output_text;
+  }
+  if (Array.isArray(rec.steps)) {
+    for (let i = rec.steps.length - 1; i >= 0; i--) {
+      const step = rec.steps[i] as Record<string, unknown> | undefined;
+      if (step?.type === 'model_output' && Array.isArray(step.content)) {
+        const joined = step.content
+          .map((part) => {
+            const p = part as Record<string, unknown> | undefined;
+            return p?.type === 'text' && typeof p.text === 'string' ? p.text : '';
+          })
+          .join('');
+        if (joined.trim()) return joined;
+      }
+    }
+  }
+  return '';
+}
+
+async function runAiJson<T>(
+  ai: GoogleGenAI,
+  params: {
+    system_instruction: string;
+    input: Parameters<GoogleGenAI['interactions']['create']>[0]['input'];
+    schema: Record<string, unknown>;
+  }
+): Promise<T> {
+  let lastErr: unknown;
+  for (const model of AI_MODELS) {
+    try {
+      const interaction = await Promise.race([
+        ai.interactions.create({
+          model,
+          store: false,
+          system_instruction: params.system_instruction,
+          input: params.input,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: params.schema,
+          },
+        }),
+        new Promise<never>((_, reject) => {
+          setTimeout(() => reject(new Error(`AI_TIMEOUT:${model}`)), AI_ATTEMPT_TIMEOUT_MS);
+        }),
+      ]);
+      const text = extractInteractionText(interaction);
+      return parseJsonResponse<T>(text);
+    } catch (err) {
+      lastErr = err;
+      const status =
+        err && typeof err === 'object' && 'status' in err && typeof (err as { status?: unknown }).status === 'number'
+          ? (err as { status: number }).status
+          : 0;
+      const msg = err instanceof Error ? err.message : String(err ?? '');
+      // Auth/key errors won't recover on another model
+      if (status === 401 || status === 403 || msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+        throw err;
+      }
+      console.warn('AI_MODEL_FALLBACK', model, status || msg.slice(0, 120));
+    }
+  }
+  throw lastErr ?? new Error('All AI models unavailable');
+}
+
+async function handleAiEnhanceCaption(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ai_not_configured',
+      message: 'Set THEOPHILUX_GEMINI_API_KEY in Settings > Secrets to enable AI caption polishing.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const draft = String(body.caption ?? '').trim().slice(0, 400);
+  const rawTone = String(body.tone ?? 'punchy').trim().toLowerCase();
+  const tone = ALLOWED_TONES.has(rawTone) ? rawTone : 'punchy';
+  const location = String(body.location ?? '').trim().slice(0, 60);
+  const mediaKind = body.mediaKind === 'reel' ? 'short video reel' : 'photo/carousel post';
+
+  if (!draft) {
+    res.status(400).json({ error: 'invalid_input', message: 'Write a few words first so AI can polish it.' });
+    return;
+  }
+
+  const toneGuide: Record<string, string> = {
+    punchy: 'short, bold, scroll-stopping social copy with minimal emojis',
+    funny: 'witty, lighthearted, relatable Kenyan humor with 1-2 fitting emojis',
+    clean: 'warm, polished, clear everyday English suitable for everyone',
+    sheng: 'natural, respectful Nairobi Sheng mixed with English (avoid extreme slang or profanity)',
+  };
+
+  try {
+    const parsed = await runAiJson<{ captions?: unknown; hashtags?: unknown }>(ai, {
+      system_instruction:
+        'You are an inline caption editor for Theophilux Connect, a Kenyan social app. Return ONLY valid JSON matching the requested schema. Do not include commentary, markdown, or quotation marks wrapping captions. Keep each caption under 220 characters and never invent facts not implied by the draft.',
+      input: `Draft caption: "${draft}"\nPost type: ${mediaKind}\nLocation: ${location || 'Kenya'}\nRequested style: ${toneGuide[tone]}\n\nRewrite 3 distinct caption options and suggest 5 relevant hashtags (each starting with #, no spaces).`,
+      schema: {
+        type: 'object',
+        properties: {
+          captions: { type: 'array', items: { type: 'string' } },
+          hashtags: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['captions', 'hashtags'],
+      },
+    });
+    const captions = Array.isArray(parsed.captions)
+      ? parsed.captions
+          .map((c) => String(c ?? '').trim().slice(0, 260))
+          .filter(Boolean)
+          .slice(0, 3)
+      : [];
+    const hashtags = Array.isArray(parsed.hashtags)
+      ? parsed.hashtags
+          .map((h) => String(h ?? '').trim().replace(/\s+/g, ''))
+          .filter(Boolean)
+          .map((h) => (h.startsWith('#') ? h : `#${h}`))
+          .filter((h) => /^#[a-zA-Z0-9_]{2,32}$/.test(h))
+          .slice(0, 5)
+      : [];
+
+    if (captions.length === 0) {
+      res.status(502).json({ error: 'ai_empty', message: 'AI returned no suggestions. Try again.' });
+      return;
+    }
+
+    res.json({ captions, hashtags });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+async function handleAiModerate(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ai_not_configured',
+      message: 'Set THEOPHILUX_GEMINI_API_KEY in Settings > Secrets to enable AI safety checks.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const text = String(body.text ?? '').trim().slice(0, 600);
+  const context = body.context === 'comment' ? 'comment' : 'post caption';
+
+  if (!text) {
+    res.json({ safe: true, severity: 'low', reason: '', suggestion: '' });
+    return;
+  }
+
+  try {
+    const parsed = await runAiJson<{
+      safe?: unknown;
+      severity?: unknown;
+      reason?: unknown;
+      suggestion?: unknown;
+    }>(ai, {
+      system_instruction:
+        'You are the silent safety moderator for Theophilux Connect, a Kenyan social app. Evaluate text in English, Swahili, or Sheng for severe harassment/bullying, hate speech, sexual exploitation, self-harm encouragement, scams/phishing (including fake M-Pesa/money doubling scams), credible threats, or spam. Allow normal humor, friendly banter, opinions, slang, and everyday Kenyan expressions. Return ONLY valid JSON.',
+      input: `Context: ${context}\nUser text:\n"""\n${text}\n"""\n\nFlag safe=false only for genuinely harmful, abusive, scam, or illegal content. Provide a brief friendly reason and a constructive rewrite suggestion if flagged.`,
+      schema: {
+        type: 'object',
+        properties: {
+          safe: { type: 'boolean' },
+          severity: { type: 'string', enum: ['low', 'medium', 'high'] },
+          reason: { type: 'string' },
+          suggestion: { type: 'string' },
+        },
+        required: ['safe', 'severity', 'reason', 'suggestion'],
+      },
+    });
+
+    const severityRaw = String(parsed.severity ?? 'low').toLowerCase();
+    const severity =
+      severityRaw === 'high' || severityRaw === 'medium' || severityRaw === 'low' ? severityRaw : 'low';
+
+    res.json({
+      safe: Boolean(parsed.safe),
+      severity,
+      reason: String(parsed.reason ?? '').trim().slice(0, 220),
+      suggestion: String(parsed.suggestion ?? '').trim().slice(0, 260),
+    });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+async function handleAiTranslate(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ai_not_configured',
+      message: 'Set THEOPHILUX_GEMINI_API_KEY in Settings > Secrets to enable AI translation.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const text = String(body.text ?? '').trim().slice(0, 600);
+  const targetLangRaw = String(body.targetLang ?? 'en').trim().toLowerCase();
+  const targetLang = ALLOWED_LANGS[targetLangRaw] ? targetLangRaw : 'en';
+
+  if (!text) {
+    res.status(400).json({ error: 'invalid_input', message: 'No text provided to translate.' });
+    return;
+  }
+
+  const cacheKey = `${targetLang}::${text}`;
+  const cached = aiTranslateCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    res.json(cached.data);
+    return;
+  }
+
+  try {
+    const parsed = await runAiJson<{ translated?: unknown; detectedLanguage?: unknown }>(ai, {
+      system_instruction:
+        'You are an inline translator for Theophilux Connect. Translate naturally while keeping emojis, @mentions, and #hashtags intact. Return ONLY valid JSON.',
+      input: `Translate the following social post text into ${ALLOWED_LANGS[targetLang]}:\n"""\n${text}\n"""`,
+      schema: {
+        type: 'object',
+        properties: {
+          translated: { type: 'string' },
+          detectedLanguage: { type: 'string' },
+        },
+        required: ['translated', 'detectedLanguage'],
+      },
+    });
+    const translated = String(parsed.translated ?? '').trim().slice(0, 700);
+    if (!translated) {
+      res.status(502).json({ error: 'ai_empty', message: 'Could not translate this text.' });
+      return;
+    }
+
+    const payload = {
+      translated,
+      detectedLanguage: String(parsed.detectedLanguage ?? '').trim().slice(0, 40),
+    };
+    if (aiTranslateCache.size > 250) {
+      const firstKey = aiTranslateCache.keys().next().value;
+      if (firstKey) aiTranslateCache.delete(firstKey);
+    }
+    aiTranslateCache.set(cacheKey, { data: payload, expiresAt: Date.now() + 30 * 60_000 });
+    res.json(payload);
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+async function handleAiSmartReplies(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ai_not_configured',
+      message: 'Set THEOPHILUX_GEMINI_API_KEY in Settings > Secrets to enable AI quick replies.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const postCaption = String(body.postCaption ?? '').trim().slice(0, 400);
+  const replyTo = String(body.replyTo ?? '').trim().slice(0, 260);
+  const recentComments = Array.isArray(body.recentComments)
+    ? body.recentComments
+        .map((c) => String(c ?? '').trim().slice(0, 140))
+        .filter(Boolean)
+        .slice(0, 4)
+    : [];
+
+  if (!postCaption && !replyTo && recentComments.length === 0) {
+    res.status(400).json({ error: 'invalid_input', message: 'Not enough post context for reply ideas.' });
+    return;
+  }
+
+  try {
+    const parsed = await runAiJson<{ replies?: unknown }>(ai, {
+      system_instruction:
+        'You generate 3 short, natural, friendly comment suggestions for a Kenyan social app. Match the language vibe (English/Swahili/light Sheng) of the post. Max 10 words per reply. No hashtags, no robotic phrasing. Return ONLY valid JSON.',
+      input: `Post caption: "${postCaption || '(photo/video post)'}"${
+        replyTo ? `\nReplying to comment: "${replyTo}"` : ''
+      }${
+        recentComments.length > 0 ? `\nRecent comments:\n- ${recentComments.join('\n- ')}` : ''
+      }\n\nSuggest 3 distinct short reply chips.`,
+      schema: {
+        type: 'object',
+        properties: {
+          replies: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['replies'],
+      },
+    });
+    const replies = Array.isArray(parsed.replies)
+      ? parsed.replies
+          .map((r) => String(r ?? '').trim().slice(0, 100))
+          .filter(Boolean)
+          .slice(0, 3)
+      : [];
+
+    if (replies.length === 0) {
+      res.status(502).json({ error: 'ai_empty', message: 'Could not generate replies right now.' });
+      return;
+    }
+
+    res.json({ replies });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+async function handleAiVisionCaption(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ai_not_configured',
+      message: 'Set THEOPHILUX_GEMINI_API_KEY in Settings > Secrets to enable AI photo captioning.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const rawImage = String(body.imageBase64 ?? '').trim();
+  const rawMime = String(body.mimeType ?? 'image/jpeg').trim().toLowerCase();
+  const mimeType = ALLOWED_IMAGE_MIMES.has(rawMime) ? rawMime : 'image/jpeg';
+  const rawTone = String(body.tone ?? 'punchy').trim().toLowerCase();
+  const tone = ALLOWED_TONES.has(rawTone) ? rawTone : 'punchy';
+  const hint = String(body.hint ?? '').trim().slice(0, 220);
+  const location = String(body.location ?? '').trim().slice(0, 60);
+
+  if (!rawImage || rawImage.length > 900_000 || !/^[A-Za-z0-9+/=]+$/.test(rawImage)) {
+    res.status(400).json({
+      error: 'invalid_image',
+      message: 'Could not read that photo for AI analysis. Try a smaller image.',
+    });
+    return;
+  }
+
+  const toneGuide: Record<string, string> = {
+    punchy: 'short, bold, scroll-stopping social captions with minimal emojis',
+    funny: 'witty, lighthearted, relatable Kenyan humor with 1-2 fitting emojis',
+    clean: 'warm, polished, clear everyday English suitable for everyone',
+    sheng: 'natural, respectful Nairobi Sheng mixed with English (no profanity)',
+  };
+
+  try {
+    const parsed = await runAiJson<{ captions?: unknown; hashtags?: unknown; altText?: unknown }>(ai, {
+      system_instruction:
+        'You are the inline photo caption engine for Theophilux Connect, a Kenyan social app. Look carefully at the image and write 3 distinct captions matching what is ACTUALLY visible (never invent fake locations, people names, or brands). Suggest 5 relevant hashtags starting with # and one concise accessibility altText under 120 characters. Return ONLY valid JSON.',
+      input: [
+        {
+          type: 'text',
+          text: `Style: ${toneGuide[tone]}\nLocation tag: ${location || 'Kenya'}${
+            hint ? `\nUser hint/draft: "${hint}"` : ''
+          }\n\nGenerate 3 captions, 5 hashtags, and 1 concise altText describing the photo.`,
+        },
+        {
+          type: 'image',
+          data: rawImage,
+          mime_type: mimeType,
+        },
+      ],
+      schema: {
+        type: 'object',
+        properties: {
+          captions: { type: 'array', items: { type: 'string' } },
+          hashtags: { type: 'array', items: { type: 'string' } },
+          altText: { type: 'string' },
+        },
+        required: ['captions', 'hashtags', 'altText'],
+      },
+    });
+    const captions = Array.isArray(parsed.captions)
+      ? parsed.captions.map((c) => String(c ?? '').trim().slice(0, 260)).filter(Boolean).slice(0, 3)
+      : [];
+    const hashtags = Array.isArray(parsed.hashtags)
+      ? parsed.hashtags
+          .map((h) => String(h ?? '').trim().replace(/\s+/g, ''))
+          .filter(Boolean)
+          .map((h) => (h.startsWith('#') ? h : `#${h}`))
+          .filter((h) => /^#[a-zA-Z0-9_]{2,32}$/.test(h))
+          .slice(0, 5)
+      : [];
+    const altText = String(parsed.altText ?? '').trim().slice(0, 140);
+
+    if (captions.length === 0) {
+      res.status(502).json({ error: 'ai_empty', message: 'AI returned no photo captions. Try again.' });
+      return;
+    }
+
+    res.json({ captions, hashtags, altText });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+async function handleAiEnhanceBio(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ai_not_configured',
+      message: 'Set THEOPHILUX_GEMINI_API_KEY in Settings > Secrets to enable AI bio writing.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const currentBio = String(body.bio ?? '').trim().slice(0, 200);
+  const displayName = String(body.displayName ?? '').trim().slice(0, 50);
+  const county = String(body.county ?? '').trim().slice(0, 40);
+  const rawVibe = String(body.vibe ?? 'creative').trim().toLowerCase();
+  const vibe = ALLOWED_BIO_VIBES.has(rawVibe) ? rawVibe : 'creative';
+
+  if (!currentBio && !displayName) {
+    res.status(400).json({
+      error: 'invalid_input',
+      message: 'Add a short draft or interest in your bio box first.',
+    });
+    return;
+  }
+
+  const vibeGuide: Record<string, string> = {
+    creative: 'stylish, memorable, expressive creator bio with 1-2 tasteful emojis',
+    funny: 'lighthearted, witty, relatable Kenyan humor',
+    clean: 'minimal, confident, warm everyday English',
+    bold: 'short, sharp, high-confidence one-liner',
+    sheng: 'cool, respectful Nairobi Sheng blended with English',
+  };
+
+  try {
+    const parsed = await runAiJson<{ bios?: unknown }>(ai, {
+      system_instruction:
+        'You write standout social media profile bios for Theophilux Connect (Kenya). Keep every bio strictly under 150 characters. Never invent jobs, schools, or achievements not mentioned. Return ONLY valid JSON.',
+      input: `Name: ${displayName || 'Member'}\nLocation: ${county || 'Kenya'}\nCurrent draft/interests: "${currentBio || 'Kenyan social creator'}"\nRequested vibe: ${vibeGuide[vibe]}\n\nWrite 3 distinct profile bio options under 150 characters each.`,
+      schema: {
+        type: 'object',
+        properties: {
+          bios: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['bios'],
+      },
+    });
+    const bios = Array.isArray(parsed.bios)
+      ? parsed.bios.map((b) => String(b ?? '').trim().slice(0, 155)).filter(Boolean).slice(0, 3)
+      : [];
+
+    if (bios.length === 0) {
+      res.status(502).json({ error: 'ai_empty', message: 'Could not generate bios right now.' });
+      return;
+    }
+    res.json({ bios });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+async function handleAiChatAssist(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ai_not_configured',
+      message: 'Set THEOPHILUX_GEMINI_API_KEY in Settings > Secrets to enable AI chat helpers.',
+    });
+    return;
+  }
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const mode = body.mode === 'rewrite' ? 'rewrite' : 'replies';
+
+  try {
+    if (mode === 'rewrite') {
+      const draft = String(body.draft ?? '').trim().slice(0, 400);
+      const rawStyle = String(body.style ?? 'friendly').trim().toLowerCase();
+      const style = ALLOWED_CHAT_STYLES.has(rawStyle) ? rawStyle : 'friendly';
+      if (!draft) {
+        res.status(400).json({ error: 'invalid_input', message: 'Type a message first to rewrite it.' });
+        return;
+      }
+
+      const styleGuide: Record<string, string> = {
+        friendly: 'warm, natural, friendly tone keeping original meaning',
+        formal: 'polite, clear, respectful professional tone',
+        short: 'crisp and direct in fewer words',
+        sheng: 'natural, respectful Nairobi Sheng mixed with English',
+      };
+
+      const parsed = await runAiJson<{ rewritten?: unknown }>(ai, {
+        system_instruction:
+          'You rewrite a user draft DM message for Theophilux Connect. Preserve the exact meaning and never invent promises or facts. Return ONLY valid JSON.',
+        input: `Draft message: "${draft}"\nRewrite style: ${styleGuide[style]}`,
+        schema: {
+          type: 'object',
+          properties: {
+            rewritten: { type: 'string' },
+          },
+          required: ['rewritten'],
+        },
+      });
+      const rewritten = String(parsed.rewritten ?? '').trim().slice(0, 450);
+      if (!rewritten) {
+        res.status(502).json({ error: 'ai_empty', message: 'Could not rewrite that message.' });
+        return;
+      }
+      res.json({ rewritten });
+      return;
+    }
+
+    const recentMessages = Array.isArray(body.recentMessages)
+      ? body.recentMessages
+          .map((m) => String(m ?? '').trim().slice(0, 220))
+          .filter(Boolean)
+          .slice(-6)
+      : [];
+
+    if (recentMessages.length === 0) {
+      res.status(400).json({ error: 'invalid_input', message: 'No recent messages to suggest replies for.' });
+      return;
+    }
+
+    const parsed = await runAiJson<{ replies?: unknown }>(ai, {
+      system_instruction:
+        'You suggest 3 natural, human, short quick-reply messages for a DM chat in Kenya. Match the vibe and language (English/Swahili/light Sheng) of the chat. Max 10 words each. Never sound like an AI assistant. Return ONLY valid JSON.',
+      input: `Recent chat turns (oldest to newest):\n${recentMessages.join('\n')}\n\nSuggest 3 short reply options I can tap to send.`,
+      schema: {
+        type: 'object',
+        properties: {
+          replies: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['replies'],
+      },
+    });
+    const replies = Array.isArray(parsed.replies)
+      ? parsed.replies.map((r) => String(r ?? '').trim().slice(0, 100)).filter(Boolean).slice(0, 3)
+      : [];
+    if (replies.length === 0) {
+      res.status(502).json({ error: 'ai_empty', message: 'Could not generate replies right now.' });
+      return;
+    }
+    res.json({ replies });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+const ALLOWED_GAME_LEVELS = new Set(['amateur', 'pro', 'legend', 'top-star', 'elite']);
+const ALLOWED_QUIZ_CATEGORIES = new Set(['trivia', 'emoji', 'sheng']);
+const MAX_SERVER_QUIZ_HISTORY_PER_USER = 250;
+const aiQuizHistoryByUser = new Map<string, string[]>();
+
+function normalizeQuizDedupKey(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9\p{Emoji_Presentation}\p{Extended_Pictographic}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getServerQuizHistory(userId: string): string[] {
+  return aiQuizHistoryByUser.get(userId) ?? [];
+}
+
+function recordServerQuizHistory(userId: string, keys: string[]): void {
+  if (!userId || keys.length === 0) return;
+  const existing = aiQuizHistoryByUser.get(userId) ?? [];
+  const seen = new Set(existing);
+  const merged = [...existing];
+  for (const raw of keys) {
+    const k = normalizeQuizDedupKey(raw);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    merged.push(k);
+  }
+  const trimmed =
+    merged.length > MAX_SERVER_QUIZ_HISTORY_PER_USER
+      ? merged.slice(merged.length - MAX_SERVER_QUIZ_HISTORY_PER_USER)
+      : merged;
+  aiQuizHistoryByUser.set(userId, trimmed);
+  if (aiQuizHistoryByUser.size > 500) {
+    const firstKey = aiQuizHistoryByUser.keys().next().value;
+    if (firstKey) aiQuizHistoryByUser.delete(firstKey);
+  }
+}
+
+async function handleAiGameQuiz(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({ error: 'ai_unconfigured', message: 'AI quiz service is not configured yet.' });
+    return;
+  }
+
+  try {
+    const body = (req.body ?? {}) as {
+      level?: unknown;
+      category?: unknown;
+      topic?: unknown;
+      count?: unknown;
+      excludeQuestions?: unknown;
+    };
+
+    const rawLevel = String(body.level ?? 'amateur').trim().toLowerCase();
+    const level = ALLOWED_GAME_LEVELS.has(rawLevel) ? rawLevel : 'amateur';
+
+    const rawCat = String(body.category ?? 'trivia').trim().toLowerCase();
+    const category = ALLOWED_QUIZ_CATEGORIES.has(rawCat) ? rawCat : 'trivia';
+
+    const topic = String(body.topic ?? '').trim().slice(0, 80);
+    const requestedCount = Math.max(1, Math.min(20, Math.round(Number(body.count) || 10)));
+
+    const clientExcludes = Array.isArray(body.excludeQuestions)
+      ? body.excludeQuestions
+          .map((q) => String(q ?? '').trim().slice(0, 180))
+          .filter(Boolean)
+          .slice(0, 160)
+      : [];
+
+    const serverExcludes = getServerQuizHistory(user.id);
+    const excludedSet = new Set<string>();
+    const excludePromptList: string[] = [];
+
+    for (const item of [...clientExcludes, ...serverExcludes]) {
+      const k = normalizeQuizDedupKey(item);
+      if (!k || excludedSet.has(k)) continue;
+      excludedSet.add(k);
+      if (excludePromptList.length < 90) {
+        excludePromptList.push(item.slice(0, 120));
+      }
+    }
+
+    const levelGuide: Record<string, string> = {
+      amateur:
+        'AMATEUR (Beginner): Easy, fun, everyday questions anyone can enjoy. Clear unambiguous answers with friendly distractors. No obscure dates, treaties, or niche trivia.',
+      pro:
+        'PRO (Intermediate): Well-known geography, science, sport, culture, Kenya/East Africa & world facts. Balanced distractors that require paying attention.',
+      legend:
+        'LEGEND (Challenging): Strong general knowledge, deeper history, football stats, African heritage, science concepts, and clever close distractors.',
+      'top-star':
+        'TOP STAR (Advanced): Fast, competitive championship-grade trivia across global science, history, tech, geography, cinema, and sport with plausible close distractors.',
+      elite:
+        'ELITE (Master): Expert-level, sharply crafted, 100% factually verifiable questions with zero ambiguity and strong competitive distractors. Never invent dubious facts.',
+    };
+
+    const categoryGuide: Record<string, string> = {
+      trivia:
+        'Standard 4-option multiple-choice trivia question. Keep question concise (max 22 words). Mix global + Kenya/East Africa knowledge unless a specific topic is requested.',
+      emoji:
+        'Emoji puzzle quiz: put 2 to 5 clear emojis representing a famous movie, food, place, animal, sport, or everyday concept in the `emoji` field. Put "What do these emojis represent?" (or similar short prompt) in `question`. Put 4 distinct plausible guesses in `options` with exact matching `answer`.',
+      sheng:
+        'Nairobi Sheng / Kenyan street-slang quiz: put ONE authentic, respectful, commonly used Kenyan Sheng word/phrase in `emoji` (e.g. "Mtaa", "Noma", "Mbogi") and put "What does this Sheng word mean?" in `question`. Put 4 short English/Swahili meaning options (similar word length) in `options` with exact matching `answer`.',
+    };
+
+    const askCount = Math.min(24, requestedCount + 2);
+    const excludeBlock =
+      excludePromptList.length > 0
+        ? `\nDO NOT repeat or rephrase ANY of these already-used questions/answers:\n- ${excludePromptList.join('\n- ')}`
+        : '';
+
+    const parsed = await runAiJson<{
+      questions?: Array<{
+        question?: unknown;
+        emoji?: unknown;
+        clue?: unknown;
+        options?: unknown;
+        answer?: unknown;
+        tag?: unknown;
+      }>;
+    }>(ai, {
+      system_instruction:
+        'You are a precision quiz author for Theophilux Connect (Kenya & global social gaming app). Every question must be 100% factually accurate, unambiguous, culturally respectful, and strictly matched to the requested difficulty level. Every question MUST have exactly 4 distinct options and an `answer` that matches one of those 4 options character-for-character. Never repeat any excluded question. Return ONLY valid JSON.',
+      input: [
+        `Generate ${askCount} brand-new unique quiz questions.`,
+        `Difficulty: ${levelGuide[level]}`,
+        `Category: ${categoryGuide[category]}`,
+        topic && topic.toLowerCase() !== 'mixed' ? `Focus Topic: ${topic}` : 'Focus Topic: Diverse mixed topics',
+        excludeBlock,
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      schema: {
+        type: 'object',
+        properties: {
+          questions: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                question: { type: 'string' },
+                emoji: { type: 'string' },
+                clue: { type: 'string' },
+                options: { type: 'array', items: { type: 'string' } },
+                answer: { type: 'string' },
+                tag: { type: 'string' },
+              },
+              required: ['question', 'options', 'answer'],
+            },
+          },
+        },
+        required: ['questions'],
+      },
+    });
+
+    const rawQuestions = Array.isArray(parsed.questions) ? parsed.questions : [];
+    const seenBatch = new Set<string>();
+    const validated: Array<{
+      id: string;
+      question: string;
+      emoji?: string;
+      clue?: string;
+      options: string[];
+      answer: string;
+      tag: string;
+    }> = [];
+    const newHistoryKeys: string[] = [];
+
+    for (let i = 0; i < rawQuestions.length && validated.length < requestedCount; i += 1) {
+      const item = rawQuestions[i];
+      if (!item) continue;
+
+      const questionText = String(item.question ?? '').trim().slice(0, 220);
+      const emojiText = String(item.emoji ?? '').trim().slice(0, 48);
+      const clueText = String(item.clue ?? '').trim().slice(0, 140);
+      const tagText = String(item.tag ?? (category === 'sheng' ? 'Sheng' : category === 'emoji' ? 'Emoji' : topic || 'Trivia'))
+        .trim()
+        .slice(0, 32);
+
+      if (!questionText) continue;
+
+      const rawOptions = Array.isArray(item.options)
+        ? item.options.map((o) => String(o ?? '').trim().slice(0, 90)).filter(Boolean)
+        : [];
+      const uniqueOptions: string[] = [];
+      const optLower = new Set<string>();
+      for (const opt of rawOptions) {
+        const l = opt.toLowerCase();
+        if (!optLower.has(l)) {
+          optLower.add(l);
+          uniqueOptions.push(opt);
+        }
+      }
+      if (uniqueOptions.length !== 4) continue;
+
+      const rawAnswer = String(item.answer ?? '').trim();
+      const matchedAnswer = uniqueOptions.find((o) => o.toLowerCase() === rawAnswer.toLowerCase());
+      if (!matchedAnswer) continue;
+
+      const dedupKey = normalizeQuizDedupKey(
+        category === 'sheng'
+          ? `sheng:${emojiText}`
+          : category === 'emoji'
+            ? `emoji:${matchedAnswer}`
+            : questionText
+      );
+      const altKey = normalizeQuizDedupKey(questionText);
+      if (
+        !dedupKey ||
+        excludedSet.has(dedupKey) ||
+        excludedSet.has(altKey) ||
+        seenBatch.has(dedupKey) ||
+        seenBatch.has(altKey)
+      ) {
+        continue;
+      }
+
+      if (category === 'emoji' && !emojiText) continue;
+      if (category === 'sheng' && !emojiText) continue;
+
+      seenBatch.add(dedupKey);
+      seenBatch.add(altKey);
+      newHistoryKeys.push(dedupKey);
+
+      validated.push({
+        id: `ai-${category}-${level}-${Date.now()}-${i}`,
+        question: questionText,
+        ...(emojiText ? { emoji: emojiText } : {}),
+        ...(clueText ? { clue: clueText } : {}),
+        options: uniqueOptions,
+        answer: matchedAnswer,
+        tag: tagText || 'Trivia',
+      });
+    }
+
+    if (newHistoryKeys.length > 0) {
+      recordServerQuizHistory(user.id, newHistoryKeys);
+    }
+
+    res.json({
+      questions: validated,
+      level,
+      category,
+      count: validated.length,
+    });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+async function handleAiGamePredict(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({ error: 'ai_unconfigured', message: 'AI forecast service is not configured yet.' });
+    return;
+  }
+
+  try {
+    const body = (req.body ?? {}) as {
+      mode?: unknown;
+      level?: unknown;
+      currentRound?: unknown;
+      totalRounds?: unknown;
+      topicSummary?: unknown;
+      players?: unknown;
+    };
+
+    const mode = String(body.mode ?? 'tournament').trim().toLowerCase() === 'solo' ? 'solo' : 'tournament';
+    const rawLevel = String(body.level ?? 'amateur').trim().toLowerCase();
+    const level = ALLOWED_GAME_LEVELS.has(rawLevel) ? rawLevel : 'amateur';
+    const currentRound = Math.max(0, Math.min(20, Math.round(Number(body.currentRound) || 1)));
+    const totalRounds = Math.max(1, Math.min(20, Math.round(Number(body.totalRounds) || 6)));
+    const topicSummary = String(body.topicSummary ?? '').trim().slice(0, 200);
+
+    const rawPlayers = Array.isArray(body.players) ? body.players : [];
+    const players = rawPlayers
+      .slice(0, 12)
+      .map((p) => {
+        const obj = (p ?? {}) as Record<string, unknown>;
+        const roundScores = Array.isArray(obj.roundScores)
+          ? obj.roundScores.map((s) => Math.max(0, Math.round(Number(s) || 0))).slice(0, 6)
+          : [];
+        return {
+          name: String(obj.name ?? 'Player').trim().slice(0, 48) || 'Player',
+          totalPoints: Math.max(0, Math.round(Number(obj.totalPoints) || 0)),
+          roundScores,
+          correct: Math.max(0, Math.round(Number(obj.correct) || 0)),
+          totalQuestions: Math.max(0, Math.round(Number(obj.totalQuestions) || 0)),
+          avgResponseSec: Number.isFinite(Number(obj.avgResponseSec))
+            ? Math.max(0, Math.min(60, Number(Number(obj.avgResponseSec).toFixed(1))))
+            : 0,
+        };
+      });
+
+    if (players.length === 0) {
+      res.status(400).json({ error: 'invalid_input', message: 'Provide at least one player to analyze.' });
+      return;
+    }
+
+    const parsed = await runAiJson<{
+      predictedWinner?: unknown;
+      winChances?: Array<{ name?: unknown; pct?: unknown }>;
+      nextRoundTargetScore?: unknown;
+      momentumNote?: unknown;
+      tacticalTip?: unknown;
+      levelRecommendation?: unknown;
+      predictedScoreRange?: unknown;
+    }>(ai, {
+      system_instruction:
+        'You are a crisp, encouraging sports-style match analyst and probability forecaster for Theophilux Connect games. Analyze real scores, accuracy, speed, and round trend to output realistic predictions. NEVER sound like a chatbot. All winChances percentages must be integers summing to 100. For levelRecommendation use one of: amateur, pro, legend, top-star, elite. Return ONLY valid JSON.',
+      input: JSON.stringify({
+        mode,
+        level,
+        currentRound,
+        totalRounds,
+        topicSummary,
+        players,
+      }),
+      schema: {
+        type: 'object',
+        properties: {
+          predictedWinner: { type: 'string' },
+          winChances: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                pct: { type: 'integer' },
+              },
+              required: ['name', 'pct'],
+            },
+          },
+          nextRoundTargetScore: { type: 'integer' },
+          momentumNote: { type: 'string' },
+          tacticalTip: { type: 'string' },
+          levelRecommendation: { type: 'string' },
+          predictedScoreRange: { type: 'string' },
+        },
+        required: [
+          'predictedWinner',
+          'winChances',
+          'nextRoundTargetScore',
+          'momentumNote',
+          'tacticalTip',
+        ],
+      },
+    });
+
+    const predictedWinner =
+      String(parsed.predictedWinner ?? players[0].name).trim().slice(0, 60) || players[0].name;
+
+    const rawChances = Array.isArray(parsed.winChances) ? parsed.winChances : [];
+    const mappedChances = players.map((pl) => {
+      const match = rawChances.find(
+        (c) => String(c?.name ?? '').trim().toLowerCase() === pl.name.toLowerCase()
+      );
+      return {
+        name: pl.name,
+        pct: Math.max(1, Math.round(Number(match?.pct) || Math.round(100 / players.length))),
+      };
+    });
+
+    const sumPct = mappedChances.reduce((acc, c) => acc + c.pct, 0);
+    const normalizedChances =
+      sumPct > 0
+        ? mappedChances.map((c) => ({
+            name: c.name,
+            pct: Math.max(0, Math.round((c.pct / sumPct) * 100)),
+          }))
+        : mappedChances;
+    const adjustedSum = normalizedChances.reduce((acc, c) => acc + c.pct, 0);
+    if (normalizedChances.length > 0 && adjustedSum !== 100) {
+      let maxIdx = 0;
+      for (let i = 1; i < normalizedChances.length; i += 1) {
+        if (normalizedChances[i].pct > normalizedChances[maxIdx].pct) maxIdx = i;
+      }
+      normalizedChances[maxIdx].pct = Math.max(0, normalizedChances[maxIdx].pct + (100 - adjustedSum));
+    }
+
+    const rawRec = String(parsed.levelRecommendation ?? '').trim().toLowerCase();
+    const levelRecommendation = ALLOWED_GAME_LEVELS.has(rawRec) ? rawRec : level;
+
+    res.json({
+      predictedWinner,
+      winChances: normalizedChances,
+      nextRoundTargetScore: Math.max(0, Math.min(8000, Math.round(Number(parsed.nextRoundTargetScore) || 0))),
+      momentumNote: String(parsed.momentumNote ?? '').trim().slice(0, 180),
+      tacticalTip: String(parsed.tacticalTip ?? '').trim().slice(0, 200),
+      levelRecommendation,
+      predictedScoreRange: String(parsed.predictedScoreRange ?? '').trim().slice(0, 60),
+    });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+async function handleAiImposter(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({ error: 'ai_unconfigured', message: 'AI word generator is not configured yet.' });
+    return;
+  }
+
+  try {
+    const body = (req.body ?? {}) as {
+      pack?: unknown;
+      count?: unknown;
+      excludeWords?: unknown;
+    };
+
+    const pack = String(body.pack ?? 'mixed').trim().toLowerCase().slice(0, 40);
+    const count = Math.max(3, Math.min(7, Math.round(Number(body.count) || 5)));
+    const clientExcludes = Array.isArray(body.excludeWords)
+      ? body.excludeWords
+          .map((w) => String(w ?? '').trim().slice(0, 80))
+          .filter(Boolean)
+          .slice(0, 120)
+      : [];
+
+    const serverExcludes = getServerQuizHistory(user.id);
+    const excludedSet = new Set<string>();
+    const promptExcludes: string[] = [];
+    for (const item of [...clientExcludes, ...serverExcludes]) {
+      const k = normalizeQuizDedupKey(item);
+      if (!k || excludedSet.has(k)) continue;
+      excludedSet.add(k);
+      if (promptExcludes.length < 70) promptExcludes.push(item);
+    }
+
+    const packGuide: Record<string, string> = {
+      kenya: 'Kenyan everyday life, food, matatu culture, counties, landmarks, slang, celebrities, sports.',
+      food: 'Popular dishes, street food, drinks, fruits, snacks (mix East African + global).',
+      pop: 'Movies, artists, apps, football clubs, viral trends, social media culture.',
+      places: 'Famous cities, landmarks, beaches, countries, stadiums, islands.',
+      mixed: 'Fun everyday social mix across Kenya & East Africa culture, food, places, sports, music, and pop culture.',
+    };
+
+    const parsed = await runAiJson<{
+      pairs?: Array<{
+        category?: unknown;
+        secretWord?: unknown;
+        decoyHint?: unknown;
+        distractors?: unknown;
+      }>;
+    }>(ai, {
+      system_instruction:
+        'You design crisp, clever, culturally respectful word pairs for a 1v1 social deduction game called Imposter Word Duel. Each round has a short concrete `secretWord` (1-3 words), a closely related vague `decoyHint` (2-4 words that fits the theme without revealing the exact word), a short `category`, and 3 `distractors` (same category & plausible length so the Spy faces a real choice). Never repeat excluded words. Return ONLY valid JSON.',
+      input: [
+        `Generate ${count + 2} brand-new unique secret/decoy word sets.`,
+        `Theme pack: ${packGuide[pack] ?? packGuide.mixed}`,
+        promptExcludes.length > 0 ? `Avoid repeating these words:\n- ${promptExcludes.join('\n- ')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      schema: {
+        type: 'object',
+        properties: {
+          pairs: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                category: { type: 'string' },
+                secretWord: { type: 'string' },
+                decoyHint: { type: 'string' },
+                distractors: { type: 'array', items: { type: 'string' } },
+              },
+              required: ['category', 'secretWord', 'decoyHint', 'distractors'],
+            },
+          },
+        },
+        required: ['pairs'],
+      },
+    });
+
+    const rawPairs = Array.isArray(parsed.pairs) ? parsed.pairs : [];
+    const seenBatch = new Set<string>();
+    const validated: Array<{
+      id: string;
+      category: string;
+      secretWord: string;
+      decoyHint: string;
+      distractors: string[];
+    }> = [];
+    const usedKeys: string[] = [];
+
+    for (let i = 0; i < rawPairs.length && validated.length < count; i += 1) {
+      const p = rawPairs[i];
+      if (!p) continue;
+      const category = String(p.category ?? 'Everyday').trim().slice(0, 36);
+      const secretWord = String(p.secretWord ?? '').trim().slice(0, 42);
+      const decoyHint = String(p.decoyHint ?? '').trim().slice(0, 56);
+      if (!secretWord || !decoyHint) continue;
+
+      const norm = normalizeQuizDedupKey(`imposter:${secretWord}`);
+      const alt = normalizeQuizDedupKey(secretWord);
+      if (excludedSet.has(norm) || excludedSet.has(alt) || seenBatch.has(norm)) continue;
+
+      const rawDist = Array.isArray(p.distractors)
+        ? p.distractors.map((d) => String(d ?? '').trim().slice(0, 42)).filter(Boolean)
+        : [];
+      const uniqDist: string[] = [];
+      const dSet = new Set<string>([secretWord.toLowerCase()]);
+      for (const d of rawDist) {
+        const dl = d.toLowerCase();
+        if (!dSet.has(dl)) {
+          dSet.add(dl);
+          uniqDist.push(d);
+        }
+      }
+      if (uniqDist.length < 3) continue;
+
+      seenBatch.add(norm);
+      usedKeys.push(norm);
+      validated.push({
+        id: `imp-${Date.now()}-${i}`,
+        category: category || 'Culture',
+        secretWord,
+        decoyHint,
+        distractors: uniqDist.slice(0, 3),
+      });
+    }
+
+    if (usedKeys.length > 0) recordServerQuizHistory(user.id, usedKeys);
+    res.json({ pairs: validated, pack, count: validated.length });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
+async function handleAiDuelAssist(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({ error: 'ai_unconfigured', message: 'AI helper is not configured yet.' });
+    return;
+  }
+
+  try {
+    const body = (req.body ?? {}) as {
+      mode?: unknown;
+      role?: unknown;
+      word?: unknown;
+      category?: unknown;
+      existingClues?: unknown;
+      title?: unknown;
+      description?: unknown;
+      artist?: unknown;
+      region?: unknown;
+      emojis?: unknown;
+      answer?: unknown;
+      guessType?: unknown;
+      playerName?: unknown;
+      club?: unknown;
+      league?: unknown;
+      nationality?: unknown;
+      position?: unknown;
+      playingStyle?: unknown;
+      partyGame?: unknown;
+      avoid?: unknown;
+    };
+
+    const mode = String(body.mode ?? 'clue').trim().toLowerCase();
+
+    if (mode === 'caption_ideas') {
+      const title = String(body.title ?? '').trim().slice(0, 120);
+      const description = String(body.description ?? '').trim().slice(0, 240);
+      if (!title) {
+        res.status(400).json({ error: 'invalid_input', message: 'Missing challenge title.' });
+        return;
+      }
+
+      const parsed = await runAiJson<{ ideas?: unknown }>(ai, {
+        system_instruction:
+          'You write 3 short, punchy, genuinely funny meme caption ideas (each 5-18 words, clean social humor, subtle Kenyan/East African relatability welcome) for a "Caption This" photo competition. No hashtags, no quotes around them. Return ONLY valid JSON.',
+        input: `Challenge title: ${title}${description ? `\nContext: ${description}` : ''}`,
+        schema: {
+          type: 'object',
+          properties: {
+            ideas: { type: 'array', items: { type: 'string' } },
+          },
+          required: ['ideas'],
+        },
+      });
+
+      const ideas = Array.isArray(parsed.ideas)
+        ? parsed.ideas
+            .map((v) => String(v ?? '').trim().replace(/^["']|["']$/g, '').slice(0, 200))
+            .filter((v) => v.length >= 4)
+            .slice(0, 3)
+        : [];
+
+      if (ideas.length === 0) {
+        res.status(502).json({ error: 'ai_empty', message: 'Could not generate caption ideas.' });
+        return;
+      }
+      res.json({ ideas });
+      return;
+    }
+
+    if (mode === 'footballer_hint') {
+      const guessType = String(body.guessType ?? 'name').trim().toLowerCase();
+      const playerName = String(body.playerName ?? '').trim().slice(0, 60);
+      const club = String(body.club ?? '').trim().slice(0, 60);
+      const league = String(body.league ?? '').trim().slice(0, 60);
+      const nationality = String(body.nationality ?? '').trim().slice(0, 50);
+      const position = String(body.position ?? '').trim().slice(0, 24);
+      const playingStyle = String(body.playingStyle ?? '').trim().slice(0, 50);
+
+      if (!playerName) {
+        res.status(400).json({ error: 'invalid_input', message: 'Missing player details.' });
+        return;
+      }
+
+      const secretValue =
+        guessType === 'club' ? club : guessType === 'position' ? position : playerName;
+
+      const parsed = await runAiJson<{ hint?: unknown }>(ai, {
+        system_instruction:
+          'Give ONE clever, authentic football scouting clue (max 15 words) for a guessing game. NEVER mention the hidden secret answer or any word/part of it. Focus on career vibe, trophy aura, signature skill, or tactical role. Return ONLY valid JSON.',
+        input: `Guessing: ${guessType.toUpperCase()} (NEVER reveal: "${secretValue}")\nPlayer: ${playerName}\nClub: ${club}\nLeague: ${league}\nNationality: ${nationality}\nPosition: ${position}\nStyle: ${playingStyle}`,
+        schema: {
+          type: 'object',
+          properties: {
+            hint: { type: 'string' },
+          },
+          required: ['hint'],
+        },
+      });
+
+      let hint = String(parsed.hint ?? '').trim().slice(0, 140);
+      const leakTokens = secretValue
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((t) => t.length >= 3);
+      const leaked = leakTokens.some((tok) => hint.toLowerCase().includes(tok));
+      if (!hint || leaked) {
+        hint =
+          guessType === 'club'
+            ? `Known for competing in ${league || 'top-flight football'} as a ${playingStyle || 'standout'} player.`
+            : guessType === 'position'
+              ? `Look at that "${playingStyle || 'versatile'}" profile — key role for ${club || 'their side'}.`
+              : `${nationality} ${position} known for a ${playingStyle || 'sharp'} style in ${league || 'top football'}.`;
+      }
+      res.json({ hint });
+      return;
+    }
+
+    if (mode === 'party_prompt') {
+      const partyGame = String(body.partyGame ?? 'truth').trim().toLowerCase();
+      const avoid = Array.isArray(body.avoid)
+        ? body.avoid.map((v) => String(v ?? '').trim().slice(0, 80)).filter(Boolean).slice(0, 16)
+        : [];
+
+      if (partyGame === 'wyr') {
+        const parsed = await runAiJson<{ optionA?: unknown; optionB?: unknown }>(ai, {
+          system_instruction:
+            'Create ONE fresh, hilarious, debate-sparking "Would You Rather" dilemma for young adults and friends (clean, fun, relatable, Kenyan/social life flair welcome). Each option max 14 words. Return ONLY valid JSON.',
+          input: avoid.length ? `Avoid repeating topics like: ${avoid.join(' | ')}` : 'Make it bold and funny.',
+          schema: {
+            type: 'object',
+            properties: {
+              optionA: { type: 'string' },
+              optionB: { type: 'string' },
+            },
+            required: ['optionA', 'optionB'],
+          },
+        });
+        const optionA = String(parsed.optionA ?? '').trim().slice(0, 120);
+        const optionB = String(parsed.optionB ?? '').trim().slice(0, 120);
+        if (!optionA || !optionB) {
+          res.status(502).json({ error: 'ai_empty', message: 'Could not create dilemma.' });
+          return;
+        }
+        res.json({ prompt: 'Would you rather...', options: [optionA, optionB] });
+        return;
+      }
+
+      const instruction =
+        partyGame === 'dare'
+          ? 'Create ONE bold, safe, hilarious Truth-or-Dare DARE challenge (max 20 words, doable over chat/phone/hangout). Return ONLY valid JSON.'
+          : partyGame === 'nhie'
+            ? 'Create ONE relatable, funny "Never Have I Ever" statement starting with "Never have I ever" (max 18 words, clean social vibe). Return ONLY valid JSON.'
+            : 'Create ONE juicy, fun, safe Truth-or-Dare TRUTH question (max 20 words, sparks laughs with friends). Return ONLY valid JSON.';
+
+      const parsed = await runAiJson<{ prompt?: unknown }>(ai, {
+        system_instruction: instruction,
+        input: avoid.length ? `Avoid repeating: ${avoid.join(' | ')}` : 'Fresh card for a group of friends.',
+        schema: {
+          type: 'object',
+          properties: {
+            prompt: { type: 'string' },
+          },
+          required: ['prompt'],
+        },
+      });
+      const prompt = String(parsed.prompt ?? '').trim().slice(0, 180);
+      if (!prompt) {
+        res.status(502).json({ error: 'ai_empty', message: 'Could not generate prompt.' });
+        return;
+      }
+      res.json({ prompt });
+      return;
+    }
+
+    if (mode === 'song_hint') {
+      const title = String(body.title ?? '').trim().slice(0, 80);
+      const artist = String(body.artist ?? '').trim().slice(0, 80);
+      const region = String(body.region ?? '').trim().slice(0, 40);
+      if (!title || !artist) {
+        res.status(400).json({ error: 'invalid_input', message: 'Missing track details.' });
+        return;
+      }
+
+      const parsed = await runAiJson<{ hint?: unknown }>(ai, {
+        system_instruction:
+          'Give ONE crisp, fun, spoiler-free hint (max 14 words) about a song for a guessing duel. Describe its vibe, origin, genre, or era. NEVER include ANY word from the song title or artist name. Return ONLY valid JSON.',
+        input: `Song: "${title}" by ${artist} (${region || 'popular music'}).`,
+        schema: {
+          type: 'object',
+          properties: {
+            hint: { type: 'string' },
+          },
+          required: ['hint'],
+        },
+      });
+
+      let hint = String(parsed.hint ?? '').trim().slice(0, 140);
+      // Safety strip if model leaked title/artist
+      const lowerTitle = title.toLowerCase();
+      const lowerArtist = artist.toLowerCase();
+      if (!hint || hint.toLowerCase().includes(lowerTitle) || hint.toLowerCase().includes(lowerArtist)) {
+        hint = `Popular ${region || 'hit'} track — listen closely to the chorus rhythm!`;
+      }
+      res.json({ hint });
+      return;
+    }
+
+    if (mode === 'emoji_hint') {
+      const emojis = String(body.emojis ?? '').trim().slice(0, 48);
+      const answer = String(body.answer ?? '').trim().slice(0, 80);
+      if (!emojis || !answer) {
+        res.status(400).json({ error: 'invalid_input', message: 'Missing puzzle details.' });
+        return;
+      }
+      const parsed = await runAiJson<{ hint?: unknown }>(ai, {
+        system_instruction:
+          'Give ONE short, clever, spoiler-free hint (max 12 words) to help a player solve an emoji puzzle. NEVER mention the exact answer word(s). Return ONLY valid JSON.',
+        input: `Emojis: ${emojis}\nAnswer: ${answer}`,
+        schema: {
+          type: 'object',
+          properties: {
+            hint: { type: 'string' },
+          },
+          required: ['hint'],
+        },
+      });
+      let hint = String(parsed.hint ?? '').trim().slice(0, 120);
+      if (!hint || hint.toLowerCase().includes(answer.toLowerCase())) {
+        hint = `Think about a common phrase or item starting with "${answer.charAt(0).toUpperCase()}".`;
+      }
+      res.json({ hint });
+      return;
+    }
+
+    // Default mode: 'clue' for Imposter Word Duel
+    const role = String(body.role ?? 'agent').trim().toLowerCase() === 'spy' ? 'spy' : 'agent';
+    const word = String(body.word ?? '').trim().slice(0, 60);
+    const category = String(body.category ?? 'Everyday').trim().slice(0, 40);
+    const existingClues = Array.isArray(body.existingClues)
+      ? body.existingClues.map((c) => String(c ?? '').trim().slice(0, 24)).filter(Boolean).slice(0, 6)
+      : [];
+
+    if (!word) {
+      res.status(400).json({ error: 'invalid_input', message: 'Missing round word.' });
+      return;
+    }
+
+    const parsed = await runAiJson<{ clues?: unknown }>(ai, {
+      system_instruction:
+        'You suggest 3 clever, single-word (or 2-word max) clues for Imposter Word Duel. Never say the target word itself or an obvious direct substring of it. Return ONLY valid JSON.',
+      input: [
+        role === 'spy'
+          ? `Player is the SPY holding decoy hint: "${word}" (category: ${category}). Suggest 3 plausible, safe clues to blend in.`
+          : `Player is the AGENT holding secret word: "${word}" (category: ${category}). Suggest 3 subtle clues — not too obvious, not too vague.`,
+        existingClues.length > 0 ? `Clues already used (avoid repeating): ${existingClues.join(', ')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+      schema: {
+        type: 'object',
+        properties: {
+          clues: { type: 'array', items: { type: 'string' } },
+        },
+        required: ['clues'],
+      },
+    });
+
+    const wordLower = word.toLowerCase();
+    const existingLower = new Set(existingClues.map((c) => c.toLowerCase()));
+    const clues = Array.isArray(parsed.clues)
+      ? parsed.clues
+          .map((c) => String(c ?? '').trim().split(/\s+/).slice(0, 2).join(' ').slice(0, 22))
+          .filter(
+            (c) =>
+              c.length >= 2 &&
+              c.toLowerCase() !== wordLower &&
+              !existingLower.has(c.toLowerCase())
+          )
+          .slice(0, 3)
+      : [];
+
+    if (clues.length === 0) {
+      res.status(502).json({ error: 'ai_empty', message: 'Could not suggest clues right now.' });
+      return;
+    }
+    res.json({ clues });
+  } catch (err) {
+    sendAiUpstreamError(res, err);
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
+
+  // Larger JSON body limit strictly scoped to multimodal photo caption endpoint
+  app.post('/api/ai/vision-caption', express.json({ limit: '1.5mb' }), (req, res) => {
+    void handleAiVisionCaption(req, res);
+  });
+
+  // Allow up to ~160 excluded question strings for zero-repeat AI game quizzes
+  app.post('/api/ai/game-quiz', express.json({ limit: '64kb' }), (req, res) => {
+    void handleAiGameQuiz(req, res);
+  });
+
   app.use(express.json({ limit: '16kb' }));
 
   app.post('/api/turn-credentials', (req, res) => {
@@ -596,6 +2157,42 @@ async function startServer(): Promise<void> {
 
   app.get('/api/music/lookup', (req, res) => {
     void handleMusicLookupRequest(req, res);
+  });
+
+  app.post('/api/ai/enhance-caption', (req, res) => {
+    void handleAiEnhanceCaption(req, res);
+  });
+
+  app.post('/api/ai/moderate', (req, res) => {
+    void handleAiModerate(req, res);
+  });
+
+  app.post('/api/ai/translate', (req, res) => {
+    void handleAiTranslate(req, res);
+  });
+
+  app.post('/api/ai/smart-replies', (req, res) => {
+    void handleAiSmartReplies(req, res);
+  });
+
+  app.post('/api/ai/enhance-bio', (req, res) => {
+    void handleAiEnhanceBio(req, res);
+  });
+
+  app.post('/api/ai/chat-assist', (req, res) => {
+    void handleAiChatAssist(req, res);
+  });
+
+  app.post('/api/ai/game-predict', (req, res) => {
+    void handleAiGamePredict(req, res);
+  });
+
+  app.post('/api/ai/imposter', (req, res) => {
+    void handleAiImposter(req, res);
+  });
+
+  app.post('/api/ai/duel-assist', (req, res) => {
+    void handleAiDuelAssist(req, res);
   });
 
   if (process.env.NODE_ENV !== 'production') {

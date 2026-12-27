@@ -14,7 +14,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
     const strength = showStrengthMeter ? evaluatePasswordStrength(stringValue) : null;
 
     const barColors = [
-      'bg-white/10',
+      'bg-black/10 dark:bg-white/10',
       'bg-rose-500',
       'bg-amber-500',
       'bg-emerald-400',
@@ -23,9 +23,9 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
 
     const labelColors = [
       'text-[#76768C]',
-      'text-rose-400',
-      'text-amber-400',
-      'text-emerald-400',
+      'text-rose-500 dark:text-rose-400',
+      'text-amber-600 dark:text-amber-400',
+      'text-emerald-600 dark:text-emerald-400',
       'text-[#EC4899]',
     ];
 
@@ -40,7 +40,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
               type="button"
               onClick={() => setVisible((prev) => !prev)}
               aria-label={visible ? 'Hide password' : 'Show password'}
-              className="flex h-11 w-11 items-center justify-center rounded-xl text-[#76768C] transition-colors hover:text-[#111118] dark:text-[#9898B0] dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
+              className="flex h-11 w-11 items-center justify-center rounded-xl text-[#76768C] transition-colors hover:text-[#111118] dark:text-[#9898B0] dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899] cursor-pointer"
             >
               {visible ? <EyeOff size={18} /> : <Eye size={18} />}
             </button>

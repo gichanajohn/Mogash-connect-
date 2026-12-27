@@ -1,10 +1,10 @@
-import { ArrowLeft, MailCheck } from 'lucide-react';
+import { MailCheck } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import loginStudioImg from '../assets/images/auth_login_studio_1798091535145.jpg';
+import { AuthSplitShell } from '../components/AuthSplitShell';
 import { GradientButton } from '../components/GradientButton';
-import { Logo } from '../components/Logo';
-import { MobileShell } from '../components/MobileShell';
 import { PasswordInput } from '../components/PasswordInput';
 import { TextInput } from '../components/TextInput';
 import { FOUNDER_EMAIL } from '../hooks/useAuth';
@@ -122,112 +122,63 @@ export function LoginPage() {
   };
 
   return (
-    <MobileShell>
-      <div className="flex flex-1 flex-col px-6 pt-5 pb-8">
-        <header className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={() => (resetMode ? setResetMode(false) : navigate('/'))}
-            aria-label="Go back"
-            className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] transition-colors hover:bg-black/5 dark:hover:bg-white/10 hover:text-[#111118] dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
-          >
-            <ArrowLeft size={20} />
-          </button>
-          <Logo size="sm" showText={false} />
-          <div className="w-11" aria-hidden="true" />
-        </header>
+    <AuthSplitShell
+      imageSrc={loginStudioImg}
+      imageAlt="Young woman smiling while checking her phone in a warm twilight lounge"
+      showcaseKicker="Welcome back"
+      showcaseTitle="Pick up right where the conversation left off."
+      showcaseSubtitle="Messages, live streams, stories, and tonight's challenges are waiting for you."
+      showcaseMeta={['Instant calls', 'Live notifications', 'Private chats']}
+      showMobileBanner
+      onBack={() => (resetMode ? setResetMode(false) : navigate('/'))}
+      backLabel={resetMode ? 'Back to log in' : 'Back to welcome'}
+    >
+      <motion.div
+        key={resetMode ? 'reset' : 'login'}
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+        className="my-auto flex flex-1 flex-col justify-center"
+      >
+        {resetMode ? (
+          <div className="space-y-6">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold tracking-[0.12em] uppercase text-[#EC4899]">
+                Account recovery
+              </p>
+              <h1 className="font-display text-3xl font-extrabold tracking-tight text-balance">
+                Reset your password
+              </h1>
+              <p className="text-sm leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
+                Enter the email attached to your account and we will send a secure reset link.
+              </p>
+            </div>
 
-        <motion.main
-          key={resetMode ? 'reset' : 'login'}
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.22 }}
-          className="mt-6 flex flex-1 flex-col"
-        >
-          {resetMode ? (
-            <>
-              <div className="space-y-2">
-                <h1 className="font-display text-2xl font-bold tracking-tight">
-                  Reset password 🔑
-                </h1>
-                <p className="text-sm leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
-                  Drop your email below and we will send you a fresh link to get back in.
-                </p>
-              </div>
-
-              {resetSent ? (
-                <div className="mt-6 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5 space-y-3">
-                  <div className="flex items-center gap-2.5 text-emerald-500 dark:text-emerald-400">
+            {resetSent ? (
+              <div className="rounded-3xl border border-emerald-500/25 bg-emerald-500/10 p-6 space-y-4">
+                <div className="flex items-center gap-3 text-emerald-600 dark:text-emerald-400">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-emerald-500/15">
                     <MailCheck size={20} />
-                    <h2 className="font-semibold text-base">Check your email</h2>
-                  </div>
-                  <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
-                    We sent a password reset link to{' '}
-                    <span className="font-semibold text-[#111118] dark:text-white">{email}</span>.
-                  </p>
-                  <GradientButton
-                    variant="secondary"
-                    onClick={() => {
-                      setResetMode(false);
-                      setResetSent(false);
-                    }}
-                  >
-                    Back to log in
-                  </GradientButton>
+                  </span>
+                  <h2 className="font-display text-base font-bold">Check your inbox</h2>
                 </div>
-              ) : (
-                <form onSubmit={handlePasswordReset} className="mt-6 flex flex-1 flex-col gap-5" noValidate>
-                  <TextInput
-                    label="Email"
-                    type="email"
-                    autoComplete="email"
-                    placeholder="you@example.com"
-                    value={email}
-                    onChange={(e) => {
-                      setEmail(e.target.value);
-                      if (emailError) setEmailError(null);
-                    }}
-                    error={emailError}
-                  />
-
-                  {formError && (
-                    <div
-                      role="alert"
-                      className="rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm text-rose-500 dark:text-rose-300"
-                    >
-                      {formError}
-                    </div>
-                  )}
-
-                  <div className="mt-auto space-y-3 pt-4">
-                    <GradientButton type="submit" loading={resetSending}>
-                      Send reset link
-                    </GradientButton>
-                    <GradientButton
-                      variant="ghost"
-                      onClick={() => {
-                        setResetMode(false);
-                        setFormError(null);
-                      }}
-                    >
-                      Cancel
-                    </GradientButton>
-                  </div>
-                </form>
-              )}
-            </>
-          ) : (
-            <>
-              <div className="space-y-2">
-                <h1 className="font-display text-2xl font-bold tracking-tight">
-                  Welcome back! 👋
-                </h1>
-                <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
-                  Good to see you again. Log in to catch up with the squad.
+                <p className="text-sm leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
+                  We sent a password reset link to{' '}
+                  <span className="font-semibold text-[#111118] dark:text-white">{email}</span>.
+                  Check your spam folder if you do not see it within a minute.
                 </p>
+                <GradientButton
+                  variant="secondary"
+                  onClick={() => {
+                    setResetMode(false);
+                    setResetSent(false);
+                  }}
+                >
+                  Back to log in
+                </GradientButton>
               </div>
-
-              <form onSubmit={handleLogin} className="mt-6 flex flex-1 flex-col gap-4" noValidate>
+            ) : (
+              <form onSubmit={handlePasswordReset} className="space-y-5" noValidate>
                 <TextInput
                   label="Email"
                   type="email"
@@ -237,67 +188,120 @@ export function LoginPage() {
                   onChange={(e) => {
                     setEmail(e.target.value);
                     if (emailError) setEmailError(null);
-                    if (formError) setFormError(null);
                   }}
                   error={emailError}
                 />
 
-                <div className="space-y-1">
-                  <PasswordInput
-                    label="Password"
-                    autoComplete="current-password"
-                    placeholder="Enter your password"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (passwordError) setPasswordError(null);
-                      if (formError) setFormError(null);
-                    }}
-                    error={passwordError}
-                  />
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setResetMode(true);
-                        setFormError(null);
-                      }}
-                      className="min-h-[44px] px-2 text-xs font-semibold text-[#EC4899] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899] rounded-lg"
-                    >
-                      Forgot password?
-                    </button>
-                  </div>
-                </div>
-
                 {formError && (
                   <div
                     role="alert"
-                    className="rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm text-rose-500 dark:text-rose-300"
+                    className="rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm text-rose-600 dark:text-rose-300"
                   >
                     {formError}
                   </div>
                 )}
 
-                <div className="mt-auto space-y-4 pt-4">
-                  <GradientButton type="submit" loading={submitting}>
-                    Log in
+                <div className="space-y-2.5 pt-2">
+                  <GradientButton type="submit" loading={resetSending}>
+                    Send reset link
                   </GradientButton>
-
-                  <p className="text-center text-sm text-[#525266] dark:text-[#B4B4C7]">
-                    New around here?{' '}
-                    <Link
-                      to="/signup"
-                      className="font-semibold text-[#EC4899] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899] rounded"
-                    >
-                      Create account
-                    </Link>
-                  </p>
+                  <GradientButton
+                    variant="ghost"
+                    onClick={() => {
+                      setResetMode(false);
+                      setFormError(null);
+                    }}
+                  >
+                    Back to log in
+                  </GradientButton>
                 </div>
               </form>
-            </>
-          )}
-        </motion.main>
-      </div>
-    </MobileShell>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-6">
+            <div className="space-y-2">
+              <p className="text-xs font-semibold tracking-[0.12em] uppercase text-[#EC4899]">
+                Log in
+              </p>
+              <h1 className="font-display text-3xl font-extrabold tracking-tight text-balance">
+                Welcome back
+              </h1>
+              <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
+                Sign in to catch up with friends, calls, and live streams.
+              </p>
+            </div>
+
+            <form onSubmit={handleLogin} className="space-y-4" noValidate>
+              <TextInput
+                label="Email"
+                type="email"
+                autoComplete="email"
+                placeholder="you@example.com"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (emailError) setEmailError(null);
+                  if (formError) setFormError(null);
+                }}
+                error={emailError}
+              />
+
+              <div className="space-y-1">
+                <PasswordInput
+                  label="Password"
+                  autoComplete="current-password"
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (passwordError) setPasswordError(null);
+                    if (formError) setFormError(null);
+                  }}
+                  error={passwordError}
+                />
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetMode(true);
+                      setFormError(null);
+                    }}
+                    className="min-h-[40px] px-1 text-xs font-semibold text-[#EC4899] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899] rounded-lg cursor-pointer"
+                  >
+                    Forgot password?
+                  </button>
+                </div>
+              </div>
+
+              {formError && (
+                <div
+                  role="alert"
+                  className="rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm text-rose-600 dark:text-rose-300"
+                >
+                  {formError}
+                </div>
+              )}
+
+              <div className="space-y-4 pt-2">
+                <GradientButton type="submit" loading={submitting}>
+                  Log in
+                </GradientButton>
+
+                <p className="text-center text-sm text-[#525266] dark:text-[#B4B4C7]">
+                  New to Theophilux Connect?{' '}
+                  <Link
+                    to="/signup"
+                    className="font-semibold text-[#EC4899] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899] rounded"
+                  >
+                    Create account
+                  </Link>
+                </p>
+              </div>
+            </form>
+          </div>
+        )}
+      </motion.div>
+    </AuthSplitShell>
   );
 }

@@ -2,12 +2,17 @@ import {
   AlertCircle,
   Check,
   CheckCheck,
+  Disc3,
+  Eye,
+  Gamepad2,
   Loader2,
   Phone,
   PhoneMissed,
   Radio,
   Reply,
   RotateCcw,
+  Swords,
+  Trophy,
   Video,
 } from 'lucide-react';
 import { motion } from 'motion/react';
@@ -211,6 +216,122 @@ export function ChatBubble({
     };
   }, [imageUrl, message.audio_url, message.body, message.post_id, message.story_id]);
 
+  const gameInviteMeta = useMemo(() => {
+    if (!message.body || imageUrl || message.audio_url || message.post_id || message.story_id) {
+      return null;
+    }
+    const match = message.body.match(
+      /\/games\/(imposter-duel|song-clip-duel|super-tournament|trivia-master|sheng-quiz|guess-footballer|emoji-guess|caption-this|tap-battle|truth-or-dare|would-you-rather|never-have-i-ever|guess-arena)(\?[^\s]*)?/i
+    );
+    if (!match?.[1]) return null;
+    const slug = match[1].toLowerCase();
+    const queryStr = match[2] ?? '';
+    const params = new URLSearchParams(queryStr.startsWith('?') ? queryStr.slice(1) : queryStr);
+    const roomCode = (params.get('room') || params.get('code') || '').trim().toUpperCase().slice(0, 12);
+
+    const catalog: Record<string, { title: string; badge: string; cta: string; accent: string }> = {
+      'imposter-duel': {
+        title: 'Imposter Word Duel',
+        badge: '1v1 Live Spy',
+        cta: roomCode ? `Join Duel ${roomCode} →` : 'Play 1v1 Duel →',
+        accent: 'from-rose-500 to-violet-600',
+      },
+      'song-clip-duel': {
+        title: 'Song Clip Duel',
+        badge: '1v1 Live Audio',
+        cta: roomCode ? `Join Duel ${roomCode} →` : 'Play Audio Duel →',
+        accent: 'from-emerald-500 to-cyan-600',
+      },
+      'super-tournament': {
+        title: 'Super Tournament',
+        badge: 'Live Cup',
+        cta: roomCode ? `Join Cup ${roomCode} →` : 'Enter Tournament →',
+        accent: 'from-amber-500 via-pink-500 to-violet-600',
+      },
+      'trivia-master': {
+        title: 'Trivia Master',
+        badge: 'Quiz Challenge',
+        cta: 'Accept Quiz →',
+        accent: 'from-sky-500 to-blue-600',
+      },
+      'sheng-quiz': {
+        title: 'Sheng Quiz',
+        badge: 'Kenya Vibes',
+        cta: 'Test Your Sheng →',
+        accent: 'from-amber-500 to-orange-600',
+      },
+      'guess-footballer': {
+        title: 'Guess Footballer',
+        badge: 'Sports Challenge',
+        cta: 'Beat This Score →',
+        accent: 'from-emerald-500 to-teal-600',
+      },
+      'emoji-guess': {
+        title: 'Emoji Guess',
+        badge: 'Puzzle Challenge',
+        cta: 'Decode Now →',
+        accent: 'from-violet-500 to-fuchsia-600',
+      },
+      'caption-this': {
+        title: 'Caption This',
+        badge: 'Comedy Arena',
+        cta: 'Drop Caption →',
+        accent: 'from-pink-500 to-rose-500',
+      },
+      'tap-battle': {
+        title: 'Tap Battle',
+        badge: 'Speed Reflex',
+        cta: 'Beat My Speed →',
+        accent: 'from-rose-500 to-pink-600',
+      },
+      'truth-or-dare': {
+        title: 'Truth or Dare',
+        badge: 'Party Prompt',
+        cta: 'Play Truth or Dare →',
+        accent: 'from-pink-500 to-violet-600',
+      },
+      'would-you-rather': {
+        title: 'Would You Rather',
+        badge: 'Party Dilemma',
+        cta: 'Pick Your Side →',
+        accent: 'from-cyan-500 to-sky-600',
+      },
+      'never-have-i-ever': {
+        title: 'Never Have I Ever',
+        badge: 'Party Classic',
+        cta: 'Confess Now →',
+        accent: 'from-fuchsia-500 to-purple-600',
+      },
+      'guess-arena': {
+        title: 'Guess Arena',
+        badge: 'Multiplayer',
+        cta: 'Enter Arena →',
+        accent: 'from-violet-600 to-indigo-600',
+      },
+    };
+
+    const meta = catalog[slug] ?? {
+      title: 'Game Challenge',
+      badge: 'Challenge',
+      cta: 'Play Now →',
+      accent: 'from-pink-500 to-violet-600',
+    };
+
+    const cleanNote = message.body
+      .replace(/https?:\/\/[^\s]*\/games\/[a-z-]+(?:\?[^\s]*)?/gi, '')
+      .replace(/\/games\/[a-z-]+(?:\?[^\s]*)?/gi, '')
+      .replace(/^[⚔️🎮🎵🕵️🏆]+\s*/, '')
+      .trim();
+
+    return {
+      slug,
+      targetPath: `/games/${slug}${queryStr}`,
+      roomCode,
+      note: cleanNote || 'You have been challenged to play!',
+      ...meta,
+    };
+  }, [imageUrl, message.audio_url, message.body, message.post_id, message.story_id]);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 6, scale: 0.98 }}
@@ -330,7 +451,7 @@ export function ChatBubble({
               />
             )}
 
-            {/* Call Log Card OR Text Body */}
+            {/* Call Log Card, Live Card, Game Challenge Card OR Text Body */}
             {liveInviteMeta ? (
               <button
                 type="button"
@@ -357,6 +478,67 @@ export function ChatBubble({
                   <p className={`text-[10.5px] font-bold ${isMine ? 'text-white/80' : 'text-rose-500 dark:text-rose-400'}`}>
                     Tap to join live →
                   </p>
+                </div>
+              </button>
+            ) : gameInviteMeta ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  navigate(gameInviteMeta.targetPath);
+                }}
+                className={`flex min-w-[228px] max-w-[270px] flex-col gap-2.5 rounded-2xl p-2.5 text-left transition-transform active:scale-[0.98] cursor-pointer ${
+                  isMine
+                    ? 'bg-white/16 text-white'
+                    : 'border border-[#EC4899]/25 bg-[#F6F6FA] dark:bg-[#101018] text-[#111118] dark:text-white'
+                }`}
+              >
+                <div className="flex items-center gap-2.5">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br ${gameInviteMeta.accent} text-white shadow-sm`}
+                  >
+                    {gameInviteMeta.slug === 'super-tournament' ? (
+                      <Trophy size={18} />
+                    ) : gameInviteMeta.slug === 'song-clip-duel' ? (
+                      <Disc3 size={18} />
+                    ) : gameInviteMeta.slug === 'imposter-duel' ? (
+                      <Eye size={18} />
+                    ) : gameInviteMeta.slug.includes('quiz') || gameInviteMeta.slug === 'trivia-master' ? (
+                      <Swords size={18} />
+                    ) : (
+                      <Gamepad2 size={18} />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <p
+                      className={`text-[10.5px] font-extrabold uppercase tracking-wider ${
+                        isMine ? 'text-white/85' : 'text-[#EC4899]'
+                      }`}
+                    >
+                      {gameInviteMeta.badge}
+                    </p>
+                    <p className="truncate font-display text-sm font-extrabold leading-tight">
+                      {gameInviteMeta.title}
+                    </p>
+                  </div>
+                </div>
+                {gameInviteMeta.note && (
+                  <p
+                    className={`text-xs leading-snug line-clamp-2 ${
+                      isMine ? 'text-white/90' : 'text-[#525266] dark:text-[#B4B4C7]'
+                    }`}
+                  >
+                    {gameInviteMeta.note}
+                  </p>
+                )}
+                <div
+                  className={`flex min-h-[36px] w-full items-center justify-center rounded-xl px-3 text-xs font-extrabold ${
+                    isMine
+                      ? 'bg-white text-[#111118]'
+                      : `bg-gradient-to-r ${gameInviteMeta.accent} text-white shadow-sm`
+                  }`}
+                >
+                  {gameInviteMeta.cta}
                 </div>
               </button>
             ) : callLogMeta ? (

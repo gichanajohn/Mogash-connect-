@@ -9,9 +9,10 @@ import { useAuth } from './useAuth';
 import { requestProfileStyles } from './useProfileStyles';
 import { useToast } from './useToast';
 
-export type FeedTab = 'for_you' | 'following';
+export type FeedTab = 'for_you' | 'following' | 'trending' | 'county';
 
 const PAGE_SIZE = 10;
+const SMART_POOL_SIZE = 36;
 const FEED_CACHE_MAX_AGE = 5 * 60 * 1000;
 
 const FEED_POST_SELECT =
@@ -27,9 +28,75 @@ function getLocalFeedPosts(): FeedPost[] {
   }
 }
 
+function scorePostForRanking(
+  post: FeedPost,
+  mode: FeedTab,
+  viewerCounty: string | null
+): number {
+  const likes = Math.max(0, Number(post.likes_count ?? 0));
+  const comments = Math.max(0, Number(post.comments_count ?? 0));
+  const engagement = likes * 2 + comments * 4;
+
+  if (mode === 'trending') {
+    return engagement * 10 + (post.is_verified ? 15 : 0);
+  }
+
+  const createdMs = new Date(post.created_at).getTime();
+  const ageHours = Number.isFinite(createdMs)
+    ? Math.max(0, (Date.now() - createdMs) / 3_600_000)
+    : 72;
+
+  // Exponential-style recency decay keeps fresh drops near the top while letting viral posts shine
+  const recencyScore = 100 / Math.pow(ageHours + 2, 0.72);
+  const engagementBoost = Math.log1p(engagement) * 18;
+  const countyBoost =
+    viewerCounty &&
+    post.county &&
+    post.county.trim().toLowerCase() === viewerCounty.trim().toLowerCase()
+      ? 14
+      : 0;
+  const verifiedBoost = post.is_verified ? 6 : 0;
+  const boostedBonus = post.is_boosted ? 22 : 0;
+
+  return recencyScore + engagementBoost + countyBoost + verifiedBoost + boostedBonus;
+}
+
+function rankWithDiversity(
+  items: FeedPost[],
+  mode: FeedTab,
+  viewerCounty: string | null
+): FeedPost[] {
+  if (mode === 'following' || mode === 'county') return items;
+
+  const scored = items.map((post) => ({
+    post,
+    score: scorePostForRanking(post, mode, viewerCounty),
+  }));
+  scored.sort((a, b) => b.score - a.score);
+
+  if (mode === 'trending') return scored.map((s) => s.post);
+
+  // Soft diversity pass: prevent one creator from dominating the top fold
+  const result: FeedPost[] = [];
+  const deferred: FeedPost[] = [];
+  const creatorCount = new Map<string, number>();
+
+  for (const { post } of scored) {
+    const count = creatorCount.get(post.user_id) ?? 0;
+    if (count < 2 || post.is_boosted) {
+      result.push(post);
+      creatorCount.set(post.user_id, count + 1);
+    } else {
+      deferred.push(post);
+    }
+  }
+  return [...result, ...deferred];
+}
+
 export function useFeed(tab: FeedTab) {
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const userId = user?.id ?? null;
+  const viewerCounty = profile?.county?.trim() || null;
   const { showToast } = useToast();
 
   const cachedInit = userId
@@ -54,7 +121,7 @@ export function useFeed(tab: FeedTab) {
         const localPosts = getLocalFeedPosts();
         const seedFallback = getAllSeedFeedPosts().slice(0, 30);
         const allFallback = [...localPosts, ...CURATED_FEED_POSTS, ...seedFallback];
-        setPosts(allFallback);
+        setPosts(rankWithDiversity(allFallback, tab, viewerCounty));
         setLoading(false);
         setRefreshing(false);
         setHasMore(false);
@@ -90,8 +157,15 @@ export function useFeed(tab: FeedTab) {
 
         let query = supabase
           .from('feed_posts')
-          .select(FEED_POST_SELECT)
-          .order('created_at', { ascending: false });
+          .select(FEED_POST_SELECT);
+
+        if (tab === 'trending') {
+          query = query
+            .order('likes_count', { ascending: false })
+            .order('created_at', { ascending: false });
+        } else {
+          query = query.order('created_at', { ascending: false });
+        }
 
         if (tab === 'following') {
           const followingIds = (followingRes.data ?? []).map((f) => String(f.following_id));
@@ -104,10 +178,20 @@ export function useFeed(tab: FeedTab) {
             return;
           }
           query = query.in('user_id', allowedIds);
+        } else if (tab === 'county') {
+          if (!viewerCounty) {
+            setPosts([]);
+            setHasMore(false);
+            return;
+          }
+          query = query.ilike('county', viewerCounty);
         }
 
-        const from = pageIndex * PAGE_SIZE;
-        const to = from + PAGE_SIZE - 1;
+        const isSmartInitial = pageIndex === 0 && (tab === 'for_you' || tab === 'trending');
+        const batchSize = isSmartInitial ? SMART_POOL_SIZE : PAGE_SIZE;
+        const from = isSmartInitial ? 0 : pageIndex * PAGE_SIZE;
+        const to = from + batchSize - 1;
+
         const [{ data, error: fetchError }, boostedRes] = await Promise.all([
           query.range(from, to),
           pageIndex === 0 && tab === 'for_you'
@@ -129,10 +213,11 @@ export function useFeed(tab: FeedTab) {
                 .map((row) => ({ ...row, is_boosted: true }))
             : [];
 
-        setHasMore(rawRows.length === PAGE_SIZE);
-        pageRef.current = pageIndex;
+        setHasMore(isSmartInitial ? rawRows.length >= SMART_POOL_SIZE : rawRows.length === PAGE_SIZE);
+        pageRef.current = isSmartInitial ? Math.floor(rawRows.length / PAGE_SIZE) - 1 : pageIndex;
+        if (pageRef.current < 0) pageRef.current = 0;
 
-        const localPosts = getLocalFeedPosts();
+        const localPosts = tab === 'county' ? [] : getLocalFeedPosts();
 
         if (mode === 'more') {
           requestProfileStyles(cleanRows.map((p) => p.user_id));
@@ -146,7 +231,7 @@ export function useFeed(tab: FeedTab) {
           });
         } else {
           let combined = [...localPosts, ...boostedRows, ...cleanRows];
-          if (combined.length === 0) {
+          if (combined.length === 0 && tab !== 'county' && tab !== 'following') {
             combined = [...CURATED_FEED_POSTS, ...getAllSeedFeedPosts().slice(0, 24)];
           }
           const seen = new Set<string>();
@@ -157,15 +242,19 @@ export function useFeed(tab: FeedTab) {
               deduped.push(item);
             }
           }
-          requestProfileStyles(deduped.map((p) => p.user_id));
-          setPosts(deduped);
-          setCached(`feed_${userId}_${tab}`, deduped.slice(0, PAGE_SIZE));
+          const ranked = rankWithDiversity(deduped, tab, viewerCounty);
+          requestProfileStyles(ranked.map((p) => p.user_id));
+          setPosts(ranked);
+          setCached(`feed_${userId}_${tab}`, ranked.slice(0, PAGE_SIZE));
           setHasNewPosts(false);
         }
       } catch {
         if (postsRef.current.length === 0) {
-          const localPosts = getLocalFeedPosts();
-          const fallback = [...localPosts, ...CURATED_FEED_POSTS, ...getAllSeedFeedPosts().slice(0, 24)];
+          const localPosts = tab === 'county' ? [] : getLocalFeedPosts();
+          const fallback =
+            tab === 'county'
+              ? []
+              : [...localPosts, ...CURATED_FEED_POSTS, ...getAllSeedFeedPosts().slice(0, 24)];
           setPosts(fallback);
         }
         if (mode === 'more') {
@@ -179,7 +268,7 @@ export function useFeed(tab: FeedTab) {
         setRefreshing(false);
       }
     },
-    [tab, userId, showToast]
+    [tab, userId, viewerCounty, showToast]
   );
 
   useEffect(() => {

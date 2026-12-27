@@ -1,12 +1,12 @@
 import confetti from 'canvas-confetti';
-import { ArrowLeft, Bell, BellRing, CheckCircle2, ExternalLink, PartyPopper, RefreshCw, Share } from 'lucide-react';
+import { Bell, BellRing, CheckCircle2, ExternalLink, PartyPopper, RefreshCw, Share } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import signupCommunityImg from '../assets/images/auth_signup_community_1798091534489.jpg';
+import { AuthSplitShell } from '../components/AuthSplitShell';
 import { Avatar } from '../components/Avatar';
 import { GradientButton } from '../components/GradientButton';
-import { Logo } from '../components/Logo';
-import { MobileShell } from '../components/MobileShell';
 import { StepProgress } from '../components/StepProgress';
 import { SignUpStep1Account } from '../components/signup/SignUpStep1Account';
 import { SignUpStep2About, type UsernameStatus } from '../components/signup/SignUpStep2About';
@@ -389,109 +389,110 @@ export function SignUpPage() {
     };
 
     return (
-      <MobileShell>
-        <main className="flex flex-1 flex-col items-center justify-between px-6 py-8 text-center">
-          <div className="pt-2">
-            <Logo size="sm" />
+      <AuthSplitShell
+        imageSrc={signupCommunityImg}
+        imageAlt="Young Kenyan students and friends celebrating together on sunlit campus steps"
+        showcaseKicker="You are in"
+        showcaseTitle={`Karibu to the squad, ${form.displayName || 'friend'}.`}
+        showcaseSubtitle="Set your notifications so you never miss messages, calls, or live streams."
+        showcaseMeta={[form.county || 'Kenya', `@${form.username}`]}
+      >
+        <motion.div
+          initial={{ opacity: 0, scale: 0.96 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="my-auto flex flex-col items-center text-center space-y-5"
+        >
+          <Avatar
+            src={form.avatarPreviewUrl}
+            name={form.displayName}
+            size="xl"
+            ring
+          />
+
+          <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#F59E0B]">
+            <PartyPopper size={17} />
+            <span>Account created</span>
           </div>
 
-          <motion.div
-            initial={{ opacity: 0, scale: 0.92 }}
-            animate={{ opacity: 1, scale: 1 }}
-            transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-            className="my-auto flex w-full flex-col items-center space-y-4"
-          >
-            <Avatar
-              src={form.avatarPreviewUrl}
-              name={form.displayName}
-              size="xl"
-              ring
-            />
+          <h1 className="font-display text-3xl font-extrabold tracking-tight text-balance">
+            Welcome, {form.displayName}
+          </h1>
 
-            <div className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#F59E0B]">
-              <PartyPopper size={17} />
-              <span>You&apos;re officially in!</span>
-            </div>
+          <p className="max-w-sm text-sm leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
+            {needsEmailConfirm
+              ? 'We sent a confirmation link to your email. Confirm it, then log in to jump right in.'
+              : `Repping ${form.county} · @${form.username}`}
+          </p>
 
-            <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-balance">
-              Welcome to Theophilux Connect, {form.displayName}! 🎉
-            </h1>
-
-            <p className="max-w-xs text-xs sm:text-sm leading-relaxed text-[#525266] dark:text-[#B4B4C7]">
-              {needsEmailConfirm
-                ? 'We sent a confirmation link to your email. Confirm it, then log in to jump right in!'
-                : `Repping ${form.county} · @${form.username}`}
-            </p>
-
-            {/* Pre-entry Notifications Prompt Card */}
-            <div className="w-full rounded-3xl border border-[#EC4899]/25 bg-white dark:bg-[#15151F] p-4 text-left shadow-lg space-y-2.5">
-              <div className="flex items-start gap-3">
-                <span
-                  className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-white ${
-                    isPushAllowed ? 'bg-emerald-500' : 'bg-brand-gradient'
-                  }`}
-                >
-                  {isPushAllowed ? <CheckCircle2 size={20} /> : <BellRing size={20} />}
-                </span>
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <p className="font-display text-sm font-bold text-[#111118] dark:text-white">
-                    {isPushAllowed
-                      ? 'Notifications allowed 🔔'
-                      : isIframe
-                        ? 'Open full window for notifications'
-                        : isIosInstall
-                          ? 'Enable iPhone notifications'
-                          : isDenied
-                            ? 'Notifications are blocked in browser'
-                            : 'Allow notifications before entering'}
-                  </p>
-                  <p className="text-xs leading-relaxed text-[#76768C] dark:text-[#9898B0]">
-                    {isPushAllowed
-                      ? 'You will get instant alerts for texts, likes, comments, follows & matches even when closed.'
-                      : isIframe
-                        ? 'Your browser hides notification prompts inside the preview frame. Open the full app tab to allow alerts.'
-                        : isIosInstall
-                          ? 'After entering, tap Share → Add to Home Screen on iPhone so lock-screen alerts can turn on.'
-                          : isDenied
-                            ? 'Open your browser Site Settings → Notifications → Allow, then tap Check again.'
-                            : 'Turn on alerts so you know right away when friends text, like, comment, follow you, or start a tournament.'}
-                  </p>
-                </div>
-              </div>
-
-              {isIframe && typeof window !== 'undefined' && (
-                <a
-                  href={window.location.href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-2xl border border-[#EC4899]/40 bg-[#EC4899]/10 text-xs font-bold text-[#EC4899]"
-                >
-                  <ExternalLink size={14} />
-                  <span>Open full app tab to allow</span>
-                </a>
-              )}
-
-              {isIosInstall && (
-                <p className="rounded-xl bg-black/4 dark:bg-white/6 px-3 py-2 text-[11px] font-medium text-[#525266] dark:text-[#B4B4C7]">
-                  <Share size={12} className="inline -mt-0.5 text-[#EC4899]" /> Tap Share →{' '}
-                  <span className="font-bold">Add to Home Screen</span>
+          {/* Notifications Card */}
+          <div className="w-full rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141E] p-4 text-left space-y-2.5">
+            <div className="flex items-start gap-3">
+              <span
+                className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl text-white ${
+                  isPushAllowed ? 'bg-emerald-500' : 'bg-brand-gradient'
+                }`}
+              >
+                {isPushAllowed ? <CheckCircle2 size={20} /> : <BellRing size={20} />}
+              </span>
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <p className="font-display text-sm font-bold text-[#111118] dark:text-white">
+                  {isPushAllowed
+                    ? 'Notifications allowed'
+                    : isIframe
+                      ? 'Open full window for notifications'
+                      : isIosInstall
+                        ? 'Enable iPhone notifications'
+                        : isDenied
+                          ? 'Notifications are blocked'
+                          : 'Turn on notifications'}
                 </p>
-              )}
-
-              {isDenied && (
-                <button
-                  type="button"
-                  onClick={() => void refreshSignUpPushStatus()}
-                  className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-2xl border border-black/12 dark:border-white/15 text-xs font-bold cursor-pointer"
-                >
-                  <RefreshCw size={13} />
-                  <span>I allowed it — check again</span>
-                </button>
-              )}
+                <p className="text-xs leading-relaxed text-[#76768C] dark:text-[#9898B0]">
+                  {isPushAllowed
+                    ? 'You will get instant alerts for messages, calls, likes, comments, and live streams.'
+                    : isIframe
+                      ? 'Your browser hides notification prompts inside the preview frame. Open the full tab to allow alerts.'
+                      : isIosInstall
+                        ? 'After entering, tap Share → Add to Home Screen on iPhone for lock-screen alerts.'
+                        : isDenied
+                          ? 'Open your browser Site Settings → Notifications → Allow, then tap Check again.'
+                          : 'Get instant alerts when friends text, call, follow you, or go live.'}
+                </p>
+              </div>
             </div>
-          </motion.div>
 
-          <div className="w-full space-y-2.5 pt-3">
+            {isIframe && typeof window !== 'undefined' && (
+              <a
+                href={window.location.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-2xl border border-[#EC4899]/40 bg-[#EC4899]/10 text-xs font-bold text-[#EC4899]"
+              >
+                <ExternalLink size={14} />
+                <span>Open full app tab</span>
+              </a>
+            )}
+
+            {isIosInstall && (
+              <p className="rounded-xl bg-black/4 dark:bg-white/6 px-3 py-2 text-[11px] font-medium text-[#525266] dark:text-[#B4B4C7]">
+                <Share size={12} className="inline -mt-0.5 text-[#EC4899]" /> Tap Share →{' '}
+                <span className="font-bold">Add to Home Screen</span>
+              </p>
+            )}
+
+            {isDenied && (
+              <button
+                type="button"
+                onClick={() => void refreshSignUpPushStatus()}
+                className="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-2xl border border-black/12 dark:border-white/15 text-xs font-bold cursor-pointer"
+              >
+                <RefreshCw size={13} />
+                <span>I allowed it — check again</span>
+              </button>
+            )}
+          </div>
+
+          <div className="w-full space-y-2.5 pt-2">
             {canAskPush ? (
               <>
                 <GradientButton loading={enablingPush} onClick={() => void handleAllowAndEnter()}>
@@ -500,7 +501,7 @@ export function SignUpPage() {
                     <span>
                       {needsEmailConfirm
                         ? 'Allow notifications & go to log in'
-                        : 'Allow notifications & enter app'}
+                        : 'Allow notifications & enter'}
                     </span>
                   </span>
                 </GradientButton>
@@ -510,7 +511,7 @@ export function SignUpPage() {
                     onClick={() => navigate(targetRoute, { replace: true })}
                     className="min-h-[40px] w-full text-xs font-semibold text-[#76768C] hover:underline cursor-pointer"
                   >
-                    {needsEmailConfirm ? 'Go to log in anyway' : 'Enter app without notifications'}
+                    {needsEmailConfirm ? 'Go to log in anyway' : 'Enter without notifications'}
                   </button>
                 )}
               </>
@@ -520,92 +521,91 @@ export function SignUpPage() {
               </GradientButton>
             )}
           </div>
-        </main>
-      </MobileShell>
+        </motion.div>
+      </AuthSplitShell>
     );
   }
 
   return (
-    <MobileShell>
-      <div className="flex flex-1 flex-col px-6 pt-5 pb-8">
-        <header className="space-y-4">
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={handleBack}
-              aria-label="Go back"
-              className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] transition-colors hover:bg-black/5 dark:hover:bg-white/10 hover:text-[#111118] dark:hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
-            >
-              <ArrowLeft size={20} />
-            </button>
-            <Logo size="sm" showText={false} />
-            <Link
-              to="/login"
-              className="flex min-h-[44px] items-center px-2 text-xs font-semibold text-[#EC4899] hover:underline"
-            >
-              Log in
-            </Link>
-          </div>
-
-          <StepProgress currentStep={step} totalSteps={5} stepTitle={STEP_TITLES[step - 1]} />
-        </header>
-
-        <main className="mt-6 flex flex-1 flex-col">
-          <AnimatePresence mode="wait">
-            <motion.div
-              key={step}
-              initial={{ opacity: 0, x: 12 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -12 }}
-              transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
-              className="flex-1"
-            >
-              {step === 1 && (
-                <SignUpStep1Account form={form} errors={errors} onChange={updateForm} />
-              )}
-              {step === 2 && (
-                <SignUpStep2About
-                  form={form}
-                  errors={errors}
-                  usernameStatus={usernameStatus}
-                  onUsernameStatusChange={setUsernameStatus}
-                  onChange={updateForm}
-                />
-              )}
-              {step === 3 && (
-                <SignUpStep3Relation form={form} error={errors.relation} onChange={updateForm} />
-              )}
-              {step === 4 && <SignUpStep4Avatar form={form} onChange={updateForm} />}
-              {step === 5 && (
-                <SignUpStep5Contacts form={form} errors={errors} onChange={updateForm} />
-              )}
-            </motion.div>
-          </AnimatePresence>
-
-          {submitError && (
-            <div
-              role="alert"
-              className="mt-4 rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm text-rose-500 dark:text-rose-300"
-            >
-              {submitError}
-            </div>
-          )}
-
-          <div className="mt-8 space-y-2.5 pt-2">
-            {step < 5 ? (
-              <>
-                <GradientButton onClick={handleNext}>
-                  {step === 4 && !form.avatarBlob ? 'Skip for now' : 'Continue'}
-                </GradientButton>
-              </>
-            ) : (
-              <GradientButton onClick={handleSubmit} loading={submitting}>
-                Create account
-              </GradientButton>
+    <AuthSplitShell
+      imageSrc={signupCommunityImg}
+      imageAlt="Diverse young Kenyan friends smiling together on sunlit campus steps"
+      showcaseKicker="Join the community"
+      showcaseTitle="Create your profile in under two minutes."
+      showcaseSubtitle="Connect with friends across all 47 counties, share stories, join classes, and play daily games."
+      showcaseMeta={['Free to join', 'All 47 counties', 'You control privacy']}
+      showMobileBanner={step === 1}
+      onBack={handleBack}
+      backLabel={step > 1 ? 'Previous step' : 'Back to welcome'}
+      topRightAction={
+        <Link
+          to="/login"
+          className={`flex min-h-[40px] items-center rounded-full px-3.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+            step === 1
+              ? 'bg-black/35 text-white backdrop-blur-md hover:bg-black/55 md:bg-transparent md:text-[#EC4899] md:backdrop-blur-none md:hover:bg-[#EC4899]/10'
+              : 'text-[#EC4899] hover:bg-[#EC4899]/10'
+          }`}
+        >
+          Log in
+        </Link>
+      }
+      headerExtra={
+        <StepProgress currentStep={step} totalSteps={5} stepTitle={STEP_TITLES[step - 1]} />
+      }
+    >
+      <div className="flex flex-1 flex-col">
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={step}
+            initial={{ opacity: 0, x: 10 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: -10 }}
+            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            className="flex-1"
+          >
+            {step === 1 && (
+              <SignUpStep1Account form={form} errors={errors} onChange={updateForm} />
             )}
+            {step === 2 && (
+              <SignUpStep2About
+                form={form}
+                errors={errors}
+                usernameStatus={usernameStatus}
+                onUsernameStatusChange={setUsernameStatus}
+                onChange={updateForm}
+              />
+            )}
+            {step === 3 && (
+              <SignUpStep3Relation form={form} error={errors.relation} onChange={updateForm} />
+            )}
+            {step === 4 && <SignUpStep4Avatar form={form} onChange={updateForm} />}
+            {step === 5 && (
+              <SignUpStep5Contacts form={form} errors={errors} onChange={updateForm} />
+            )}
+          </motion.div>
+        </AnimatePresence>
+
+        {submitError && (
+          <div
+            role="alert"
+            className="mt-4 rounded-2xl border border-rose-500/35 bg-rose-500/10 px-4 py-3 text-sm text-rose-600 dark:text-rose-300"
+          >
+            {submitError}
           </div>
-        </main>
+        )}
+
+        <div className="mt-8 space-y-2.5 pt-2">
+          {step < 5 ? (
+            <GradientButton onClick={handleNext}>
+              {step === 4 && !form.avatarBlob ? 'Skip for now' : 'Continue'}
+            </GradientButton>
+          ) : (
+            <GradientButton onClick={handleSubmit} loading={submitting}>
+              Create account
+            </GradientButton>
+          )}
+        </div>
       </div>
-    </MobileShell>
+    </AuthSplitShell>
   );
 }

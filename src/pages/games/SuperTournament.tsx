@@ -55,13 +55,33 @@ import { Download, Hand, Zap } from 'lucide-react';
 import {
   buildTournamentRoundQuestions,
   getTournamentCategoryMeta,
+  readTournamentUsedKeys,
   recordTournamentUsedKeys,
   TOURNAMENT_CATEGORIES,
   TOURNAMENT_PRESETS,
   type TournamentGameId,
   type TournamentQuestion,
 } from '../../lib/tournamentGames';
-import { calculateRoundPoints, secureShuffle } from '../../lib/guessEngine';
+import {
+  generateAiGameQuiz,
+  getAiUsedQuestions,
+  predictGameOutcomeWithAi,
+  recordAiUsedQuestions,
+  type AiGamePredictResult,
+  type AiQuizCategory,
+} from '../../lib/aiEngine';
+import { secureShuffle } from '../../lib/guessEngine';
+import {
+  calculateTournamentQuestionPoints,
+  formatDifficultyRule,
+  getTournamentDifficultyMeta,
+  parseTournamentDifficulty,
+  stripDifficultyRule,
+  TOURNAMENT_DIFFICULTIES,
+  TOURNAMENT_QUESTIONS_PER_ROUND,
+  TOURNAMENT_REVEAL_SECONDS,
+  type TournamentDifficulty,
+} from '../../lib/tournamentDifficulty';
 import {
   DEFAULT_SUPER_RULES,
   generateTournamentCode,
@@ -140,11 +160,10 @@ interface RoundHistoryRow {
   time_ms: number;
 }
 
-const QUESTIONS_PER_KNOCKOUT = 20;
-const QUESTION_SECONDS = 15;
-const REVEAL_SECONDS = 3;
-const SLOT_SECONDS = QUESTION_SECONDS + REVEAL_SECONDS; // 18s per question
-const SYNC_ROUND_TOTAL_SEC = QUESTIONS_PER_KNOCKOUT * SLOT_SECONDS; // 360s = 6:00 exact
+const QUESTIONS_PER_KNOCKOUT = TOURNAMENT_QUESTIONS_PER_ROUND;
+const REVEAL_SECONDS = TOURNAMENT_REVEAL_SECONDS;
+const DEFAULT_QUESTION_SECONDS = getTournamentDifficultyMeta('amateur').questionSeconds;
+const DEFAULT_ROUND_TOTAL_SEC = getTournamentDifficultyMeta('amateur').roundDurationSec;
 
 function getSupabaseErrorMessage(err: unknown): string {
   if (!err) return '';
@@ -186,8 +205,11 @@ export function SuperTournament() {
 
   // Host form
   const [hostTitle, setHostTitle] = useState('');
+  const [hostDifficulty, setHostDifficulty] = useState<TournamentDifficulty>('amateur');
   const [hostMaxPlayers, setHostMaxPlayers] = useState<number>(16);
-  const [hostRoundSec, setHostRoundSec] = useState<number>(360);
+  const [hostRoundSec, setHostRoundSec] = useState<number>(
+    getTournamentDifficultyMeta('amateur').roundDurationSec
+  );
   const [selectedCats, setSelectedCats] = useState<TournamentGameId[]>([
     'game-trivia',
     'game-sheng',
@@ -220,7 +242,7 @@ export function SuperTournament() {
   );
   const [roundDeck, setRoundDeck] = useState<TournamentQuestion[]>([]);
   const [qIdx, setQIdx] = useState(0);
-  const [qTimeLeft, setQTimeLeft] = useState(QUESTION_SECONDS);
+  const [qTimeLeft, setQTimeLeft] = useState(DEFAULT_QUESTION_SECONDS);
   const [qImageLoaded, setQImageLoaded] = useState(false);
   const [tapCount, setTapCount] = useState(0);
   const [tapEndsAtMs, setTapEndsAtMs] = useState(0);
@@ -231,6 +253,7 @@ export function SuperTournament() {
     answer: string;
     choice?: string;
     pts: number;
+    breakdown?: string;
   } | null>(null);
   const [roundScore, setRoundScore] = useState(0);
   const [roundCorrect, setRoundCorrect] = useState(0);
@@ -246,7 +269,13 @@ export function SuperTournament() {
   const [modBusyId, setModBusyId] = useState<string | null>(null);
   const [liveStudioOpen, setLiveStudioOpen] = useState(false);
   const [roundHistory, setRoundHistory] = useState<RoundHistoryRow[]>([]);
+  const [roundHistoryError, setRoundHistoryError] = useState<string>('');
   const [rematchBusy, setRematchBusy] = useState(false);
+  const [aiDeckCount, setAiDeckCount] = useState<number>(0);
+  const [aiForecast, setAiForecast] = useState<AiGamePredictResult | null>(null);
+  const [aiForecastKey, setAiForecastKey] = useState<string>('');
+  const [aiForecastLoading, setAiForecastLoading] = useState(false);
+  const [aiForecastError, setAiForecastError] = useState<string>('');
   const [qImageError, setQImageError] = useState(false);
   const [lockedChoice, setLockedChoice] = useState<{
     slot: number;
@@ -307,7 +336,7 @@ export function SuperTournament() {
     rules: Array.isArray(r.rules) ? r.rules.map(String) : DEFAULT_SUPER_RULES,
     categories: Array.isArray(r.categories) ? r.categories.map(String) : [],
     max_players: Number(r.max_players ?? 16),
-    round_duration_sec: Number(r.round_duration_sec ?? SYNC_ROUND_TOTAL_SEC),
+    round_duration_sec: Number(r.round_duration_sec ?? DEFAULT_ROUND_TOTAL_SEC),
     status: String(r.status ?? 'lobby') as SuperTournamentRow['status'],
     current_round: Number(r.current_round ?? 0),
     countdown_ends_at: r.countdown_ends_at ? String(r.countdown_ends_at) : null,
@@ -439,26 +468,54 @@ export function SuperTournament() {
         mappedRoom.status === 'intermission' ||
         mappedRoom.status === 'active'
       ) {
-        const { data: rData } = await supabase
+        let roundRows: Array<Record<string, unknown>> | null = null;
+        let roundErr: unknown = null;
+
+        const firstRes = await supabase
           .from('super_tournament_rounds')
           .select('round_number, user_id, category, score, correct, total, time_ms')
           .eq('tournament_id', tid)
           .order('round_number', { ascending: true })
           .order('score', { ascending: false })
           .order('time_ms', { ascending: true });
-        setRoundHistory(
-          ((rData ?? []) as Array<Record<string, unknown>>).map((row) => ({
-            round_number: Number(row.round_number ?? 1),
-            user_id: String(row.user_id ?? ''),
-            category: String(row.category ?? 'mixed'),
-            score: Number(row.score ?? 0),
-            correct: Number(row.correct ?? 0),
-            total: Number(row.total ?? 20),
-            time_ms: Number(row.time_ms ?? 0),
-          }))
-        );
+
+        if (!firstRes.error) {
+          roundRows = (firstRes.data ?? []) as unknown as Array<Record<string, unknown>>;
+        } else {
+          // Older v1 schema uses `category_id` instead of `category` — retry automatically!
+          const fallbackRes = await supabase
+            .from('super_tournament_rounds')
+            .select('round_number, user_id, category_id, score, correct, total, time_ms')
+            .eq('tournament_id', tid)
+            .order('round_number', { ascending: true })
+            .order('score', { ascending: false })
+            .order('time_ms', { ascending: true });
+          if (!fallbackRes.error) {
+            roundRows = (fallbackRes.data ?? []) as unknown as Array<Record<string, unknown>>;
+          } else {
+            roundErr = fallbackRes.error;
+          }
+        }
+
+        if (roundErr) {
+          setRoundHistoryError(getSupabaseErrorMessage(roundErr) || 'Could not load round scores.');
+        } else {
+          setRoundHistoryError('');
+          setRoundHistory(
+            (roundRows ?? []).map((row) => ({
+              round_number: Number(row.round_number ?? 1),
+              user_id: String(row.user_id ?? ''),
+              category: String(row.category ?? row.category_id ?? 'mixed'),
+              score: Number(row.score ?? 0),
+              correct: Number(row.correct ?? 0),
+              total: Number(row.total ?? 20),
+              time_ms: Number(row.time_ms ?? 0),
+            }))
+          );
+        }
       } else {
         setRoundHistory([]);
+        setRoundHistoryError('');
       }
 
       if (mappedRoom.status === 'finished' && mappedRoom.winner_id && user?.id) {
@@ -533,10 +590,12 @@ export function SuperTournament() {
       room.intermission_ends_at &&
       nowMs >= new Date(room.intermission_ends_at).getTime();
 
+    // Wait an extra 6s after round_ends_at before advancing state so every player's
+    // submit_super_round_score RPC finishes landing before the room locks/advances!
     const roundDue =
       room.status === 'active' &&
       room.round_ends_at &&
-      nowMs >= new Date(room.round_ends_at).getTime();
+      nowMs >= new Date(room.round_ends_at).getTime() + 6000;
 
     if (countdownDue || intermissionDue || roundDue) {
       const key = `${room.id}:${room.status}:${room.current_round}:${room.intermission_ends_at ?? room.round_ends_at ?? ''}`;
@@ -604,8 +663,10 @@ export function SuperTournament() {
     const catId = room.categories[catIdx];
     if (!catId) return;
 
+    const currentRoomDiff = parseTournamentDifficulty(room.rules);
+    const currentDiffMeta = getTournamentDifficultyMeta(currentRoomDiff);
     const roundSeed = `${room.round_seed}-r${room.current_round}`;
-    const cacheKey = `super_deck_cache_v1_${room.id}_r${room.current_round}_${room.round_seed}`;
+    const cacheKey = `super_deck_cache_v2_${room.id}_r${room.current_round}_${currentRoomDiff}_${room.round_seed}`;
 
     setPlayingRoundNum(room.current_round);
     setRoundLoading(true);
@@ -635,14 +696,90 @@ export function SuperTournament() {
       }
 
       if (!deck) {
+        const aiCategoryMap: Partial<Record<string, AiQuizCategory>> = {
+          'game-trivia': 'trivia',
+          'game-emoji': 'emoji',
+          'game-sheng': 'sheng',
+        };
+        const aiCat = aiCategoryMap[catId];
         if (isCreator || !isSupabaseConfigured) {
-          deck = await buildTournamentRoundQuestions(
-            catId,
-            roundSeed,
-            QUESTIONS_PER_KNOCKOUT,
-            (loaded, target) => setDeckLoadProgress({ loaded, target }),
-            { useLocalHistory: true }
-          );
+          let aiQuestions: TournamentQuestion[] = [];
+          if (aiCat && isSupabaseConfigured && user) {
+            try {
+              const excludes = Array.from(
+                new Set([...getAiUsedQuestions(), ...Array.from(readTournamentUsedKeys())])
+              ).slice(-140);
+              const aiPromise = generateAiGameQuiz({
+                level: currentRoomDiff,
+                category: aiCat,
+                count: QUESTIONS_PER_KNOCKOUT,
+                excludeQuestions: excludes,
+              });
+              const timeoutPromise = new Promise<null>((resolve) =>
+                window.setTimeout(() => resolve(null), 9500)
+              );
+              const aiRes = await Promise.race([aiPromise, timeoutPromise]);
+              if (aiRes && Array.isArray(aiRes.questions) && aiRes.questions.length > 0) {
+                aiQuestions = aiRes.questions.map((q) => ({
+                  id: q.id,
+                  playKind: 'trivia-mcq',
+                  prompt: q.question,
+                  clue: q.clue,
+                  emojiDisplay: q.emoji,
+                  badgeLabel:
+                    aiCat === 'sheng'
+                      ? 'Sheng Slang'
+                      : aiCat === 'emoji'
+                        ? 'Emoji Puzzle'
+                        : q.tag || 'AI Fresh',
+                  answer: q.answer,
+                  options: secureShuffle([...q.options]),
+                }));
+              }
+            } catch {
+              // Gracefully fall back to curated difficulty-matched bank
+            }
+          }
+
+          const needed = Math.max(0, QUESTIONS_PER_KNOCKOUT - aiQuestions.length);
+          let fallbackDeck: TournamentQuestion[] = [];
+          if (needed > 0) {
+            fallbackDeck = await buildTournamentRoundQuestions(
+              catId,
+              roundSeed,
+              needed + 4,
+              (loaded, target) =>
+                setDeckLoadProgress({
+                  loaded: Math.min(QUESTIONS_PER_KNOCKOUT, aiQuestions.length + loaded),
+                  target: Math.max(QUESTIONS_PER_KNOCKOUT, aiQuestions.length + target),
+                }),
+              { useLocalHistory: true, difficulty: currentRoomDiff }
+            );
+          }
+
+          const seenDeckKeys = new Set<string>();
+          const mergedDeck: TournamentQuestion[] = [];
+          for (const q of [...aiQuestions, ...fallbackDeck]) {
+            const normKey = (
+              q.badgeLabel === 'Sheng Slang'
+                ? `sheng:${q.emojiDisplay ?? ''}`
+                : q.playKind === 'trivia-mcq' ||
+                    q.playKind === 'confession-pick' ||
+                    q.playKind === 'truth-dare'
+                  ? q.prompt
+                  : q.answer
+            )
+              .toLowerCase()
+              .replace(/\s+/g, ' ')
+              .trim();
+            if (!normKey || seenDeckKeys.has(normKey)) continue;
+            seenDeckKeys.add(normKey);
+            mergedDeck.push(q);
+            if (mergedDeck.length >= QUESTIONS_PER_KNOCKOUT) break;
+          }
+
+          deck = mergedDeck;
+          setAiDeckCount(aiQuestions.filter((q) => mergedDeck.some((m) => m.id === q.id)).length);
           if (isSupabaseConfigured && deck.length > 0) {
             const ch = supabase.channel(`super-deck-${room.id}-r${room.current_round}`);
             void ch.subscribe((status) => {
@@ -668,7 +805,7 @@ export function SuperTournament() {
               void supabase.removeChannel(ch);
               resolve(val);
             };
-            const timer = window.setTimeout(() => finish(null), 1600);
+            const timer = window.setTimeout(() => finish(null), 3200);
             ch.on('broadcast', { event: 'deck:sync' }, ({ payload }) => {
               const p = payload as { seed?: string; deck?: TournamentQuestion[] } | null;
               if (p?.seed === roundSeed && Array.isArray(p.deck) && p.deck.length > 0) {
@@ -683,10 +820,13 @@ export function SuperTournament() {
               roundSeed,
               QUESTIONS_PER_KNOCKOUT,
               (loaded, target) => setDeckLoadProgress({ loaded, target }),
-              { useLocalHistory: false }
+              { useLocalHistory: false, difficulty: currentRoomDiff }
             );
           }
+          setAiDeckCount(deck.filter((q) => q.id.startsWith('ai-')).length);
         }
+      } else {
+        setAiDeckCount(deck.filter((q) => q.id.startsWith('ai-')).length);
       }
 
       if (!deck || deck.length === 0) {
@@ -699,15 +839,17 @@ export function SuperTournament() {
         // ignore quota
       }
 
-      recordTournamentUsedKeys(
-        deck.map((q) =>
-          q.badgeLabel === 'Sheng Slang'
-            ? `sheng:${q.emojiDisplay ?? ''}`
-            : q.playKind === 'trivia-mcq' || q.playKind === 'confession-pick' || q.playKind === 'truth-dare'
-              ? q.prompt
-              : q.answer
-        )
+      const playedKeys = deck.map((q) =>
+        q.badgeLabel === 'Sheng Slang'
+          ? `sheng:${q.emojiDisplay ?? ''}`
+          : q.playKind === 'trivia-mcq' ||
+              q.playKind === 'confession-pick' ||
+              q.playKind === 'truth-dare'
+            ? q.prompt
+            : q.answer
       );
+      recordTournamentUsedKeys(playedKeys);
+      recordAiUsedQuestions(playedKeys);
 
       setRoundDeck(deck);
       setQIdx(0);
@@ -716,7 +858,7 @@ export function SuperTournament() {
       setRoundStreak(0);
       setQFeedback(null);
       setQImageLoaded(false);
-      setQTimeLeft(QUESTION_SECONDS);
+      setQTimeLeft(currentDiffMeta.questionSeconds);
 
       if (deck[0]?.playKind === 'tap-battle') {
         setTapEndsAtMs(Date.now() + 25000);
@@ -727,7 +869,7 @@ export function SuperTournament() {
       roundStartedAtRef.current = room.round_started_at
         ? new Date(room.round_started_at).getTime()
         : room.round_ends_at
-          ? new Date(room.round_ends_at).getTime() - SYNC_ROUND_TOTAL_SEC * 1000
+          ? new Date(room.round_ends_at).getTime() - currentDiffMeta.roundDurationSec * 1000
           : Date.now();
     } catch {
       showToast('Could not load round questions. Tap Play Round to retry.', 'error');
@@ -737,7 +879,7 @@ export function SuperTournament() {
       setRoundLoading(false);
       setDeckLoadProgress(null);
     }
-  }, [isCreator, myPlayer, room, showToast]);
+  }, [isCreator, myPlayer, room, showToast, user]);
 
   // Keep players smoothly inside the match: automatically launch each active round
   useEffect(() => {
@@ -802,49 +944,42 @@ export function SuperTournament() {
     [room, roundDeck, user]
   );
 
-  // If the server already moved to intermission / next round / finished, close stale round screen immediately
-  useEffect(() => {
-    if (playingRoundNum === null || !room) return;
-    if (room.status === 'finished' || room.status === 'intermission') {
-      if (nextQTimerRef.current !== null) {
-        window.clearTimeout(nextQTimerRef.current);
-        nextQTimerRef.current = null;
-      }
-      syncScorecardFromDeck(playingRoundNum, roundDeck.length);
-      setPlayingRoundNum(null);
-      return;
-    }
-    if (room.status === 'active' && room.current_round > playingRoundNum) {
-      if (nextQTimerRef.current !== null) {
-        window.clearTimeout(nextQTimerRef.current);
-        nextQTimerRef.current = null;
-      }
-      syncScorecardFromDeck(playingRoundNum, roundDeck.length);
-      setPlayingRoundNum(null);
-      showToast(`Round ${playingRoundNum} ended! Launching Round ${room.current_round} of 6…`, 'info');
-    }
-  }, [playingRoundNum, room, roundDeck.length, showToast, syncScorecardFromDeck]);
-
-  // Preload the next question image while the player answers so 20-question rounds feel instant
-  useEffect(() => {
-    if (playingRoundNum === null || roundLoading) return;
-    const nextItem = roundDeck[qIdx + 1];
-    if (!nextItem?.imageUrl) return;
-    const img = new Image();
-    img.src = nextItem.imageUrl;
-  }, [playingRoundNum, qIdx, roundDeck, roundLoading]);
-
   const submitRoundToServer = useCallback(
-    async (finalScore: number, finalCorrect: number, overrideTotalQuestions?: number) => {
-      if (!room || !user || playingRoundNum === null) return;
-      const catId = room.categories[Math.max(0, Math.min(5, playingRoundNum - 1))];
+    async (
+      finalScore: number,
+      finalCorrect: number,
+      overrideTotalQuestions?: number,
+      overrideRoundNum?: number
+    ) => {
+      const targetRound = overrideRoundNum ?? playingRoundNum;
+      if (!room || !user || targetRound === null) return;
+      const catId = room.categories[Math.max(0, Math.min(5, targetRound - 1))];
       const elapsedMs = Math.max(500, Date.now() - roundStartedAtRef.current);
       setPlayingRoundNum(null);
+
+      // Persist round total locally immediately so your scorecard/results never show 0 on transient sync errors
+      try {
+        const key = `theophilux_round_scores_v1_${room.id}_${user.id}`;
+        const raw = localStorage.getItem(key);
+        const map = raw ? (JSON.parse(raw) as Record<string, { score: number; correct: number; total: number; time_ms: number }>) : {};
+        const prev = map[String(targetRound)];
+        if (!prev || finalScore >= prev.score) {
+          map[String(targetRound)] = {
+            score: finalScore,
+            correct: finalCorrect,
+            total: Math.max(1, overrideTotalQuestions ?? roundDeck.length),
+            time_ms: elapsedMs,
+          };
+          localStorage.setItem(key, JSON.stringify(map));
+        }
+      } catch {
+        // ignore storage errors
+      }
 
       try {
         const { data, error } = await supabase.rpc('submit_super_round_score', {
           p_tournament_id: room.id,
-          p_round: playingRoundNum,
+          p_round: targetRound,
           p_category: catId,
           p_score: finalScore,
           p_correct: finalCorrect,
@@ -855,8 +990,8 @@ export function SuperTournament() {
         const ptsGain = Number((data as Record<string, unknown> | null)?.points_earned ?? 0);
         showToast(
           ptsGain > 0
-            ? `Round ${playingRoundNum} locked in! +${ptsGain} Super Points earned 🔥`
-            : `Round ${playingRoundNum} score locked in!`,
+            ? `Round ${targetRound} saved (${finalScore} pts)! +${ptsGain} Super Points 🔥`
+            : `Round ${targetRound} score saved (${finalScore} pts)!`,
           'success'
         );
         void loadActiveRoom(room.id);
@@ -864,22 +999,95 @@ export function SuperTournament() {
           setLocalProgress(p);
           setSuperProgressCache(p);
         });
-      } catch {
-        showToast('Could not submit round score right now.', 'error');
+      } catch (err) {
+        const msg = getSupabaseErrorMessage(err);
+        showToast(
+          msg.toLowerCase().includes('category') || msg.toLowerCase().includes('submitted_at')
+            ? `Score (${finalScore} pts) kept locally — run v7 SQL fix in Supabase to save to leaderboard.`
+            : msg
+              ? `Round ${targetRound} submit issue: ${msg}`
+              : 'Could not submit round score right now.',
+          'error'
+        );
       }
     },
     [isFounder, loadActiveRoom, playingRoundNum, room, roundDeck.length, showToast, user]
   );
+
+  // If the server already moved to intermission / next round / finished, FLUSH any answered points before closing!
+  useEffect(() => {
+    if (playingRoundNum === null || !room) return;
+    const closingForServerTransition =
+      room.status === 'finished' ||
+      room.status === 'intermission' ||
+      (room.status === 'active' && room.current_round > playingRoundNum);
+    if (!closingForServerTransition) return;
+
+    if (nextQTimerRef.current !== null) {
+      window.clearTimeout(nextQTimerRef.current);
+      nextQTimerRef.current = null;
+    }
+    syncScorecardFromDeck(playingRoundNum, roundDeck.length);
+
+    const submitKey = `${room.id}:r${playingRoundNum}`;
+    if (autoSubmittedRoundRef.current !== submitKey) {
+      const results = Object.values(slotResultsRef.current);
+      const finalScore = results.reduce((sum, r) => sum + r.pts, 0);
+      const finalCorrect = results.reduce((sum, r) => sum + (r.correct ? 1 : 0), 0);
+      if (results.length > 0 && finalScore > 0) {
+        autoSubmittedRoundRef.current = submitKey;
+        void submitRoundToServer(finalScore, finalCorrect, undefined, playingRoundNum);
+        return;
+      }
+    }
+
+    setPlayingRoundNum(null);
+    if (room.status === 'active' && room.current_round > playingRoundNum) {
+      showToast(`Round ${playingRoundNum} ended! Launching Round ${room.current_round} of 6…`, 'info');
+    }
+  }, [playingRoundNum, room, roundDeck.length, showToast, submitRoundToServer, syncScorecardFromDeck]);
+
+  const roomDifficulty = useMemo<TournamentDifficulty>(
+    () => parseTournamentDifficulty(room?.rules),
+    [room?.rules]
+  );
+  const roomDiffMeta = useMemo(
+    () => getTournamentDifficultyMeta(roomDifficulty),
+    [roomDifficulty]
+  );
+  const roomQuestionSeconds = roomDiffMeta.questionSeconds;
+  const roomSlotSeconds = roomQuestionSeconds + REVEAL_SECONDS;
+  const roomSyncTotalSec = QUESTIONS_PER_KNOCKOUT * roomSlotSeconds;
+
+  // Match actual server window (`round_ends_at - round_started_at`) so Amateur (460s) & Pro (380s)
+  // NEVER get cut off at 360s before all 20 questions submit on older Supabase functions!
+  const serverRoundSpanSec = useMemo(() => {
+    if (!room || room.status !== 'active' || !room.round_started_at || !room.round_ends_at) {
+      return roomSyncTotalSec;
+    }
+    const span =
+      (new Date(room.round_ends_at).getTime() - new Date(room.round_started_at).getTime()) / 1000;
+    return span >= 120 && span <= 650 ? span : roomSyncTotalSec;
+  }, [room, roomSyncTotalSec]);
+
+  const effectiveSlotSeconds =
+    serverRoundSpanSec < roomSyncTotalSec
+      ? Math.max(8, (serverRoundSpanSec - 4) / QUESTIONS_PER_KNOCKOUT)
+      : roomSlotSeconds;
+  const effectiveQuestionSeconds =
+    serverRoundSpanSec < roomSyncTotalSec
+      ? Math.max(5, effectiveSlotSeconds - REVEAL_SECONDS)
+      : roomQuestionSeconds;
 
   // Server-synchronized question clock: EVERY player sees the EXACT same question # and countdown together!
   const syncRoundStartMs = useMemo(() => {
     if (!room || room.status !== 'active') return 0;
     if (room.round_started_at) return new Date(room.round_started_at).getTime();
     if (room.round_ends_at) {
-      return new Date(room.round_ends_at).getTime() - SYNC_ROUND_TOTAL_SEC * 1000;
+      return new Date(room.round_ends_at).getTime() - serverRoundSpanSec * 1000;
     }
     return roundStartedAtRef.current;
-  }, [room]);
+  }, [room, serverRoundSpanSec]);
 
   useEffect(() => {
     if (playingRoundNum === null || roundLoading || roundDeck.length === 0 || !room) return;
@@ -888,9 +1096,12 @@ export function SuperTournament() {
 
     const elapsedSec = Math.max(0, (nowMs - syncRoundStartMs) / 1000);
     const totalSlots = roundDeck.length;
-    const rawSlotIdx = Math.floor(elapsedSec / SLOT_SECONDS);
+    const rawSlotIdx = Math.floor(elapsedSec / effectiveSlotSeconds);
+    const serverClosingSoon = Boolean(
+      room.round_ends_at && new Date(room.round_ends_at).getTime() - nowMs <= 3000
+    );
 
-    if (rawSlotIdx >= totalSlots) {
+    if (rawSlotIdx >= totalSlots || serverClosingSoon) {
       const submitKey = `${room.id}:r${playingRoundNum}`;
       if (autoSubmittedRoundRef.current !== submitKey) {
         autoSubmittedRoundRef.current = submitKey;
@@ -903,11 +1114,11 @@ export function SuperTournament() {
       return;
     }
 
-    const inSlotSec = elapsedSec - rawSlotIdx * SLOT_SECONDS;
-    const revealNow = inSlotSec >= QUESTION_SECONDS;
+    const inSlotSec = elapsedSec - rawSlotIdx * effectiveSlotSeconds;
+    const revealNow = inSlotSec >= effectiveQuestionSeconds;
     const remaining = revealNow
-      ? Math.max(0, SLOT_SECONDS - inSlotSec)
-      : Math.max(0, QUESTION_SECONDS - inSlotSec);
+      ? Math.max(0, effectiveSlotSeconds - inSlotSec)
+      : Math.max(0, effectiveQuestionSeconds - inSlotSec);
 
     if (rawSlotIdx !== qIdx) {
       setQIdx(rawSlotIdx);
@@ -937,12 +1148,31 @@ export function SuperTournament() {
           answer: revealLabel,
           choice: picked?.choice,
           pts: picked?.pts ?? 0,
+          breakdown:
+            picked && picked.correct
+              ? `${roomDiffMeta.label} ${roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}× · ${picked.responseSec}s`
+              : undefined,
         });
       }
     } else if (qFeedback) {
       setQFeedback(null);
     }
-  }, [nowMs, playingRoundNum, qFeedback, qIdx, room, roundDeck, roundLoading, submitRoundToServer, syncRoundStartMs, syncScorecardFromDeck]);
+  }, [
+    effectiveQuestionSeconds,
+    effectiveSlotSeconds,
+    nowMs,
+    playingRoundNum,
+    qFeedback,
+    qIdx,
+    room,
+    roomDiffMeta.label,
+    roomDiffMeta.pointsMultiplier,
+    roundDeck,
+    roundLoading,
+    submitRoundToServer,
+    syncRoundStartMs,
+    syncScorecardFromDeck,
+  ]);
 
   // Tap Battle 25s timer auto-submission
   const tapSecLeft = tapEndsAtMs > 0 ? Math.max(0, Math.ceil((tapEndsAtMs - nowMs) / 1000)) : 0;
@@ -963,9 +1193,10 @@ export function SuperTournament() {
         tapSubmittedRef.current = tapKey;
         const taps = tapCountRef.current;
         const milestones = Math.min(20, Math.max(taps > 0 ? 1 : 0, Math.floor(taps / 8)));
-        const pts = Math.min(milestones * 300, taps * 16);
+        const rawPts = Math.min(milestones * 300, taps * 16);
+        const pts = Math.round(rawPts * roomDiffMeta.pointsMultiplier);
         slotResultsRef.current[0] = {
-          choice: `${taps} taps (${milestones}/20 targets)`,
+          choice: `${taps} taps (${milestones}/20 targets · ${roomDiffMeta.label})`,
           correct: milestones > 0,
           pts,
           responseSec: 25,
@@ -977,7 +1208,18 @@ export function SuperTournament() {
         void submitRoundToServer(pts, milestones, 20);
       }
     }
-  }, [nowMs, playingRoundNum, room, roundDeck, roundLoading, submitRoundToServer, syncScorecardFromDeck, tapEndsAtMs]);
+  }, [
+    nowMs,
+    playingRoundNum,
+    room,
+    roomDiffMeta.label,
+    roomDiffMeta.pointsMultiplier,
+    roundDeck,
+    roundLoading,
+    submitRoundToServer,
+    syncScorecardFromDeck,
+    tapEndsAtMs,
+  ]);
 
   const handleSelectChoice = (choice: string | null) => {
     const currentQ = roundDeck[qIdx];
@@ -993,16 +1235,15 @@ export function SuperTournament() {
     }
 
     const nextStreak = isCorrect ? roundStreak + 1 : 0;
-    const pts = isCorrect
-      ? calculateRoundPoints({
-          mode: 'easy',
+    const calc = isCorrect
+      ? calculateTournamentQuestionPoints({
+          difficulty: roomDifficulty,
           timeLeft: qTimeLeft,
-          totalTime: QUESTION_SECONDS,
           nextStreak,
-          hintsUsed: 0,
         })
-      : 0;
-    const responseSec = Number(Math.max(0.1, QUESTION_SECONDS - qTimeLeft).toFixed(1));
+      : { total: 0, base: 0, speedBonus: 0, streakBonus: 0 };
+    const pts = calc.total;
+    const responseSec = Number(Math.max(0.1, roomQuestionSeconds - qTimeLeft).toFixed(1));
 
     slotResultsRef.current[qIdx] = {
       choice,
@@ -1036,7 +1277,10 @@ export function SuperTournament() {
       timeLeft: currentQ.playKind === 'tap-battle' ? tapSecLeft : qTimeLeft,
       score:
         currentQ.playKind === 'tap-battle'
-          ? Math.min(Math.min(20, Math.floor(tapCount / 8)) * 300, tapCount * 16)
+          ? Math.round(
+              Math.min(Math.min(20, Math.floor(tapCount / 8)) * 300, tapCount * 16) *
+                roomDiffMeta.pointsMultiplier
+            )
           : roundScore,
       imageUrl: currentQ.imageUrl || '',
       maskMode: currentQ.maskMode ?? meta?.defaultMask ?? 'none',
@@ -1106,7 +1350,10 @@ export function SuperTournament() {
       timeLeft: currentQ.playKind === 'tap-battle' ? tapSecLeft : qTimeLeft,
       score:
         currentQ.playKind === 'tap-battle'
-          ? Math.min(Math.min(20, Math.floor(tapCount / 8)) * 300, tapCount * 16)
+          ? Math.round(
+              Math.min(Math.min(20, Math.floor(tapCount / 8)) * 300, tapCount * 16) *
+                roomDiffMeta.pointsMultiplier
+            )
           : roundScore,
       imageUrl: currentQ.imageUrl || '',
       maskMode: currentQ.maskMode ?? meta?.defaultMask ?? 'none',
@@ -1205,16 +1452,18 @@ export function SuperTournament() {
     setCreating(true);
     try {
       const code = generateTournamentCode();
+      const diffMeta = getTournamentDifficultyMeta(hostDifficulty);
+      const savedRules = [formatDifficultyRule(hostDifficulty), ...stripDifficultyRule(hostRules)];
       const { data, error } = await supabase
         .from('super_tournaments')
         .insert({
           creator_id: user.id,
           code,
           title: hostTitle.trim(),
-          rules: hostRules,
+          rules: savedRules,
           categories: selectedCats,
           max_players: hostMaxPlayers,
-          round_duration_sec: hostRoundSec,
+          round_duration_sec: hostRoundSec || diffMeta.roundDurationSec,
           status: 'lobby',
         })
         .select('id')
@@ -1533,7 +1782,9 @@ export function SuperTournament() {
   const activeCategoryMeta = activeCategoryId ? getTournamentCategoryMeta(activeCategoryId) : null;
 
   // Explicit 6-Round Cumulative Final Standings (R1 + R2 + R3 + R4 + R5 + R6 decides the Champion!)
-  const totalStandings = useMemo<TotalPlayerStandingRow[]>(() => {
+  const totalStandings = useMemo<
+    Array<TotalPlayerStandingRow & { recordedSum: number; syncedDiff: number; usedLocalFallback: boolean }>
+  >(() => {
     if (!room) return [];
     const byUser = new Map<string, RoundHistoryRow[]>();
     for (const row of roundHistory) {
@@ -1542,25 +1793,82 @@ export function SuperTournament() {
       byUser.set(row.user_id, list);
     }
 
-    const rows: TotalPlayerStandingRow[] = players.map((p) => {
+    // Load local backup for the signed-in player in case older Supabase schema blocked round saves
+    let localMap: Record<string, { score: number; correct: number; total: number; time_ms: number }> = {};
+    if (user?.id) {
+      try {
+        const raw = localStorage.getItem(`theophilux_round_scores_v1_${room.id}_${user.id}`);
+        if (raw) localMap = JSON.parse(raw) as typeof localMap;
+      } catch {
+        localMap = {};
+      }
+    }
+
+    const rows = players.map((p) => {
       const pRounds = byUser.get(p.user_id) ?? [];
       const rScores: [number, number, number, number, number, number] = [0, 0, 0, 0, 0, 0];
-      let sumRounds = 0;
       let totalCorrect = 0;
       let totalQuestions = 0;
       let totalTimeMs = 0;
+      let usedLocalFallback = false;
 
+      // Deduplicate by round_number keeping highest recorded score so duplicate writes never double-count
+      const bestByRound = new Map<number, RoundHistoryRow>();
       for (const r of pRounds) {
+        const existing = bestByRound.get(r.round_number);
+        if (!existing || r.score > existing.score) {
+          bestByRound.set(r.round_number, r);
+        }
+      }
+
+      for (const r of bestByRound.values()) {
         if (r.round_number >= 1 && r.round_number <= 6) {
           rScores[r.round_number - 1] = r.score;
         }
-        sumRounds += r.score;
         totalCorrect += r.correct;
         totalQuestions += r.total;
         totalTimeMs += r.time_ms;
       }
 
-      const finalPoints = sumRounds > 0 ? sumRounds : p.total_points;
+      // For the signed-in user, fall back to saved local round totals / scorecard entries if DB shows 0
+      if (user?.id && p.user_id === user.id) {
+        for (let rNum = 1; rNum <= 6; rNum += 1) {
+          if (rScores[rNum - 1] > 0) continue;
+          const saved = localMap[String(rNum)];
+          if (saved && saved.score > 0) {
+            rScores[rNum - 1] = saved.score;
+            totalCorrect += saved.correct;
+            totalQuestions += saved.total;
+            totalTimeMs += saved.time_ms;
+            usedLocalFallback = true;
+            continue;
+          }
+          const scEntries = scorecardEntries.filter((e) => e.round === rNum);
+          if (scEntries.length > 0) {
+            const scScore = scEntries.reduce((sum, e) => sum + e.points, 0);
+            if (scScore > 0) {
+              rScores[rNum - 1] = scScore;
+              totalCorrect += scEntries.filter((e) => e.correct).length;
+              totalQuestions += scEntries.length;
+              totalTimeMs += scEntries.reduce((sum, e) => sum + (e.responseSec ?? 0) * 1000, 0);
+              usedLocalFallback = true;
+            }
+          }
+        }
+      }
+
+      const recordedSum = rScores.reduce((acc, s) => acc + s, 0);
+      // Reconcile against authoritative DB total_points so scores never disappear if roundHistory is partial
+      const finalPoints = Math.max(recordedSum, p.total_points);
+      const syncedDiff = Math.max(0, finalPoints - recordedSum);
+
+      // Graceful fallback when roundHistory rows are missing but player row recorded current round stats
+      if (totalQuestions === 0 && (p.current_round_correct > 0 || p.current_round_score > 0)) {
+        totalCorrect = p.current_round_correct;
+        totalQuestions = QUESTIONS_PER_KNOCKOUT;
+        if (totalTimeMs === 0) totalTimeMs = p.current_round_time_ms;
+      }
+
       return {
         userId: p.user_id,
         displayName: p.display_name || 'Player',
@@ -1571,22 +1879,94 @@ export function SuperTournament() {
         totalCorrect,
         totalQuestions,
         totalTimeMs,
+        recordedSum,
+        syncedDiff,
+        usedLocalFallback,
       };
     });
 
     rows.sort((a, b) => {
-      if (a.isWinner && !b.isWinner) return -1;
-      if (!a.isWinner && b.isWinner) return 1;
       if (b.totalPoints !== a.totalPoints) return b.totalPoints - a.totalPoints;
       if (b.totalCorrect !== a.totalCorrect) return b.totalCorrect - a.totalCorrect;
-      return (a.totalTimeMs || 99999999) - (b.totalTimeMs || 99999999);
+      if (a.totalTimeMs !== b.totalTimeMs) {
+        return (a.totalTimeMs || 99999999) - (b.totalTimeMs || 99999999);
+      }
+      if (a.isWinner && !b.isWinner) return -1;
+      if (!a.isWinner && b.isWinner) return 1;
+      return 0;
     });
     return rows;
-  }, [players, room, roundHistory]);
+  }, [players, room, roundHistory, scorecardEntries, user?.id]);
+
+  const championStanding = totalStandings[0] ?? null;
+  const runnerUpStanding = totalStandings[1] ?? null;
+  const victoryMargin =
+    championStanding && runnerUpStanding
+      ? championStanding.totalPoints - runnerUpStanding.totalPoints
+      : 0;
+  const isPointsTie = Boolean(championStanding && runnerUpStanding && victoryMargin === 0);
+
+  const currentForecastSignature = useMemo(() => {
+    if (!room || totalStandings.length === 0) return '';
+    const scoreSig = totalStandings
+      .slice(0, 8)
+      .map((s) => `${s.userId}:${s.totalPoints}:${s.totalCorrect}`)
+      .join('|');
+    return `${room.id}:${room.status}:${room.current_round}:${scoreSig}`;
+  }, [room, totalStandings]);
+
+  useEffect(() => {
+    setAiForecast(null);
+    setAiForecastKey('');
+    setAiForecastError('');
+  }, [room?.id]);
+
+  const handleLoadAiForecast = useCallback(async () => {
+    if (!room || !user || totalStandings.length === 0) return;
+    if (aiForecast && aiForecastKey === currentForecastSignature) return;
+    setAiForecastLoading(true);
+    setAiForecastError('');
+    try {
+      const catNames = room.categories
+        .slice(0, 6)
+        .map((id) => getTournamentCategoryMeta(id)?.shortTitle ?? id)
+        .join(', ');
+      const res = await predictGameOutcomeWithAi({
+        mode: 'tournament',
+        level: parseTournamentDifficulty(room.rules),
+        currentRound: Math.max(1, room.current_round || 1),
+        totalRounds: Math.min(6, room.categories.length || 6),
+        topicSummary: catNames,
+        players: totalStandings.slice(0, 8).map((s) => ({
+          name: s.displayName,
+          totalPoints: s.totalPoints,
+          roundScores: [...s.roundScores],
+          correct: s.totalCorrect,
+          totalQuestions: s.totalQuestions,
+          avgResponseSec:
+            s.totalQuestions > 0 ? Number((s.totalTimeMs / 1000 / s.totalQuestions).toFixed(1)) : 0,
+        })),
+      });
+      setAiForecast(res);
+      setAiForecastKey(currentForecastSignature);
+    } catch (e) {
+      setAiForecastError(
+        e instanceof Error ? e.message : 'Could not compute AI forecast right now.'
+      );
+    } finally {
+      setAiForecastLoading(false);
+    }
+  }, [aiForecast, aiForecastKey, currentForecastSignature, room, totalStandings, user]);
 
   const totalReportMeta = useMemo<TotalTournamentReportMeta | null>(() => {
     if (!room || totalStandings.length === 0) return null;
     const top = totalStandings[0];
+    const second = totalStandings[1];
+    const runnerUpSummary = second
+      ? top.totalPoints === second.totalPoints
+        ? `Tie at ${top.totalPoints.toLocaleString()} pts vs ${second.displayName} — won by faster total time`
+        : `${top.displayName} (${top.totalPoints.toLocaleString()} pts) beat ${second.displayName} (${second.totalPoints.toLocaleString()} pts) by +${(top.totalPoints - second.totalPoints).toLocaleString()} pts`
+      : `Final score: ${top.totalPoints.toLocaleString()} pts across 6 rounds`;
     return {
       tournamentId: room.id,
       tournamentTitle: room.title,
@@ -1602,14 +1982,16 @@ export function SuperTournament() {
         room.status === 'finished'
           ? 'Final 6-Round Official Results'
           : `Progress After Round ${room.current_round}/6`,
+      difficultyLabel: `${roomDiffMeta.label} (${roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}× pts · ${roomDiffMeta.questionSeconds}s/Q)`,
+      runnerUpSummary,
       personalEntries: scorecardEntries,
       personalPlayerName: myLiveDisplayName,
     };
-  }, [myLiveDisplayName, room, scorecardEntries, totalStandings]);
+  }, [myLiveDisplayName, room, roomDiffMeta, scorecardEntries, totalStandings]);
 
   const winnerPlayer =
+    (championStanding ? players.find((p) => p.user_id === championStanding.userId) : null) ??
     (room?.winner_id ? players.find((p) => p.user_id === room.winner_id) : null) ??
-    (totalStandings[0] ? players.find((p) => p.user_id === totalStandings[0].userId) : null) ??
     null;
 
   const shareText = room
@@ -1702,7 +2084,11 @@ export function SuperTournament() {
                     {tapSecLeft}s left
                   </span>
                   <span className="text-[#F59E0B] font-extrabold">
-                    {Math.min(Math.min(20, Math.floor(tapCount / 8)) * 300, tapCount * 16)} pts
+                    {Math.round(
+                      Math.min(Math.min(20, Math.floor(tapCount / 8)) * 300, tapCount * 16) *
+                        roomDiffMeta.pointsMultiplier
+                    )}{' '}
+                    pts
                   </span>
                 </div>
 
@@ -1769,10 +2155,18 @@ export function SuperTournament() {
               </div>
             ) : currentQ ? (
               <div className="flex flex-1 flex-col space-y-3.5 pb-4">
-                <div className="flex items-center justify-between gap-2 text-xs font-bold tabular-nums">
-                  <span className="rounded-full bg-black/6 dark:bg-white/10 px-3 py-1">
-                    R{playingRoundNum}/6 · Q{qIdx + 1}/{roundDeck.length}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold tabular-nums">
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded-full bg-black/6 dark:bg-white/10 px-2.5 py-1">
+                      R{playingRoundNum}/6 · Q{qIdx + 1}/{roundDeck.length}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${roomDiffMeta.badgeClass}`}
+                    >
+                      {roomDiffMeta.emoji} {roomDiffMeta.shortLabel} ·{' '}
+                      {roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}×
+                    </span>
+                  </div>
                   <span
                     className={`inline-flex items-center gap-1 rounded-full px-3 py-1 ${
                       qFeedback
@@ -1845,6 +2239,11 @@ export function SuperTournament() {
                               <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-bold tabular-nums">
                                 {qFeedback.pts > 0 ? `+${qFeedback.pts} pts` : '0 pts'}
                               </span>
+                              {qFeedback.breakdown && (
+                                <span className="text-[10.5px] font-semibold text-white/85">
+                                  {qFeedback.breakdown}
+                                </span>
+                              )}
                             </motion.div>
                           )}
                         </AnimatePresence>
@@ -1927,6 +2326,11 @@ export function SuperTournament() {
                               <span className="rounded-full bg-black/25 px-3 py-1 text-xs font-bold tabular-nums">
                                 {qFeedback.pts > 0 ? `+${qFeedback.pts} pts` : '0 pts'}
                               </span>
+                              {qFeedback.breakdown && (
+                                <span className="text-[10.5px] font-semibold text-white/85">
+                                  {qFeedback.breakdown}
+                                </span>
+                              )}
                               <span className="text-[11px] font-semibold text-white/90">
                                 {qIdx + 1 >= roundDeck.length
                                   ? 'Finishing round together…'
@@ -1991,18 +2395,25 @@ export function SuperTournament() {
                       : 'bg-brand-gradient'
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="rounded-full bg-black/25 px-3 py-1 text-[10.5px] font-extrabold uppercase tracking-wider">
-                    {room.status === 'lobby'
-                      ? 'Open Lobby'
-                      : room.status === 'countdown'
-                        ? 'Starting Together'
-                        : room.status === 'intermission'
-                          ? `1-Min Break · Next R${room.current_round}/6`
-                          : room.status === 'active'
-                            ? `Round ${room.current_round} / 6 · Synced`
-                            : 'Cup Finished 🏆'}
-                  </span>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full bg-black/25 px-3 py-1 text-[10.5px] font-extrabold uppercase tracking-wider">
+                      {room.status === 'lobby'
+                        ? 'Open Lobby'
+                        : room.status === 'countdown'
+                          ? 'Starting Together'
+                          : room.status === 'intermission'
+                            ? `1-Min Break · Next R${room.current_round}/6`
+                            : room.status === 'active'
+                              ? `Round ${room.current_round} / 6 · Synced`
+                              : 'Cup Finished 🏆'}
+                    </span>
+                    <span className="rounded-full bg-white/20 px-2.5 py-1 text-[10px] font-extrabold tracking-wide backdrop-blur-sm">
+                      {roomDiffMeta.emoji} {roomDiffMeta.label} ·{' '}
+                      {roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}× ·{' '}
+                      {roomDiffMeta.questionSeconds}s/Q
+                    </span>
+                  </div>
                   <button
                     type="button"
                     onClick={async () => {
@@ -2050,10 +2461,17 @@ export function SuperTournament() {
                       {winnerPlayer.display_name} Wins!
                     </p>
                     <p className="text-xs font-bold text-amber-100 tabular-nums">
-                      All 6 Rounds Combined: {(totalStandings[0]?.totalPoints ?? winnerPlayer.total_points).toLocaleString()} Total Points
+                      Champion Total: {(championStanding?.totalPoints ?? winnerPlayer.total_points).toLocaleString()} pts
+                      {runnerUpStanding
+                        ? isPointsTie
+                          ? ` · Tied with ${runnerUpStanding.displayName} (time tie-break)`
+                          : ` · +${victoryMargin.toLocaleString()} pts ahead of ${runnerUpStanding.displayName} (${runnerUpStanding.totalPoints.toLocaleString()} pts)`
+                        : ''}
                     </p>
                     <p className="text-[11px] text-white/90 tabular-nums">
-                      +500 pts &amp; 40 💎 Champion · +250 pts &amp; 20 💎 Finalist · +120 pts &amp; 10 💎 Semi-Final
+                      Level: {roomDiffMeta.emoji} {roomDiffMeta.label} (
+                      {roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}× pts) ·
+                      Rewards: +500 pts &amp; 40 💎 Champion · +250 pts &amp; 20 💎 Finalist
                     </p>
                     <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                       {totalReportMeta && (
@@ -2179,17 +2597,173 @@ export function SuperTournament() {
                 />
               )}
 
-              {/* Final 6-Round Cumulative Points Standings Matrix (R1+R2+R3+R4+R5+R6 decides Winner) */}
-              {room.status === 'finished' && totalStandings.length > 0 && (
-                <div className="rounded-3xl border border-amber-500/30 bg-white dark:bg-[#15151F] p-4 space-y-3 shadow-lg">
-                  <div className="flex items-center justify-between gap-2">
+              {/* Structured Tournament Stage Progress Tracker */}
+              <div className="rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 py-2.5">
+                <div className="mb-1.5 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+                  <span>Tournament Structure</span>
+                  <span>
+                    {roomDiffMeta.emoji} {roomDiffMeta.label} · {roomDiffMeta.questionSeconds}s/Q
+                  </span>
+                </div>
+                <div className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                  {(['Lobby', 'R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'Winner'] as const).map(
+                    (stage, idx) => {
+                      const isDone =
+                        room.status === 'finished' ||
+                        (idx === 0 && room.status !== 'lobby') ||
+                        (idx >= 1 && idx <= 6 && room.current_round > idx);
+                      const isCurrent =
+                        (idx === 0 && (room.status === 'lobby' || room.status === 'countdown')) ||
+                        (idx >= 1 &&
+                          idx <= 6 &&
+                          (room.status === 'active' || room.status === 'intermission') &&
+                          room.current_round === idx) ||
+                        (idx === 7 && room.status === 'finished');
+                      return (
+                        <div key={stage} className="flex items-center gap-1 shrink-0">
+                          <span
+                            className={`rounded-lg px-2 py-1 text-[10px] font-extrabold ${
+                              isCurrent
+                                ? 'bg-brand-gradient text-white shadow-sm'
+                                : isDone
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-black/5 dark:bg-white/6 text-[#76768C] dark:text-[#8E8EA6]'
+                            }`}
+                          >
+                            {isDone && !isCurrent ? '✓ ' : ''}
+                            {stage}
+                          </span>
+                          {idx < 7 && (
+                            <span className="text-[10px] text-[#B4B4C7] dark:text-white/20">›</span>
+                          )}
+                        </div>
+                      );
+                    }
+                  )}
+                </div>
+              </div>
+
+              {/* Inline AI Match Forecast (Non-chatbot live predictor) */}
+              {user && players.length > 0 && (
+                <div className="rounded-2xl border border-violet-500/25 bg-white dark:bg-[#15151F] p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-300">
+                        <Sparkles size={15} />
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-extrabold text-[#111118] dark:text-white leading-tight">
+                          AI Match Forecast
+                        </p>
+                        <p className="text-[10.5px] text-[#76768C] dark:text-[#9898B0] truncate">
+                          {aiDeckCount > 0
+                            ? `${aiDeckCount} fresh zero-repeat AI Qs active · live win odds`
+                            : 'Zero-repeat quiz engine · live win odds & target score'}
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={aiForecastLoading}
+                      onClick={() => void handleLoadAiForecast()}
+                      className="inline-flex min-h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-violet-500/15 px-3 text-[11px] font-extrabold text-violet-700 dark:text-violet-200 hover:bg-violet-500/25 cursor-pointer disabled:opacity-60"
+                    >
+                      {aiForecastLoading ? (
+                        <Loader2 size={13} className="animate-spin" />
+                      ) : (
+                        <Sparkles size={13} />
+                      )}
+                      <span>
+                        {aiForecastLoading
+                          ? 'Analyzing…'
+                          : aiForecast && aiForecastKey === currentForecastSignature
+                            ? 'Forecast Ready'
+                            : 'Predict Match'}
+                      </span>
+                    </button>
+                  </div>
+
+                  {aiForecastError && (
+                    <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-[11px] font-semibold text-rose-600 dark:text-rose-300">
+                      {aiForecastError}
+                    </p>
+                  )}
+
+                  {aiForecast && (
+                    <div className="space-y-2.5 border-t border-black/6 dark:border-white/8 pt-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-bold text-[#111118] dark:text-white">
+                          Projected Leader:{' '}
+                          <span className="text-violet-600 dark:text-violet-300">
+                            {aiForecast.predictedWinner}
+                          </span>
+                        </span>
+                        {aiForecast.nextRoundTargetScore > 0 && room.status !== 'finished' && (
+                          <span className="rounded-lg bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-extrabold text-amber-700 dark:text-amber-300 tabular-nums">
+                            Target: {aiForecast.nextRoundTargetScore.toLocaleString()} pts
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {aiForecast.winChances.slice(0, 4).map((wc) => (
+                          <div key={wc.name} className="space-y-0.5">
+                            <div className="flex items-center justify-between text-[11px] font-semibold">
+                              <span className="truncate pr-2 text-[#111118] dark:text-white">
+                                {wc.name}
+                              </span>
+                              <span className="tabular-nums text-[#76768C] dark:text-[#B4B4C7]">
+                                {wc.pct}%
+                              </span>
+                            </div>
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-black/6 dark:bg-white/10">
+                              <div
+                                className="h-full rounded-full bg-brand-gradient transition-all duration-500"
+                                style={{ width: `${Math.max(4, Math.min(100, wc.pct))}%` }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {(aiForecast.momentumNote || aiForecast.tacticalTip) && (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] leading-snug">
+                          {aiForecast.momentumNote && (
+                            <p className="rounded-xl bg-black/3 dark:bg-white/5 px-2.5 py-2 text-[#525266] dark:text-[#C8C8DA]">
+                              <span className="font-extrabold text-[#111118] dark:text-white">
+                                Momentum:{' '}
+                              </span>
+                              {aiForecast.momentumNote}
+                            </p>
+                          )}
+                          {aiForecast.tacticalTip && (
+                            <p className="rounded-xl bg-violet-500/8 px-2.5 py-2 text-[#525266] dark:text-[#C8C8DA]">
+                              <span className="font-extrabold text-violet-700 dark:text-violet-300">
+                                Tip:{' '}
+                              </span>
+                              {aiForecast.tacticalTip}
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Official Winner vs Opponent Point Calculation Breakdown (Finished View) */}
+              {room.status === 'finished' && totalStandings.length > 0 && championStanding && (
+                <div className="rounded-3xl border border-amber-500/35 bg-white dark:bg-[#15151F] p-4 space-y-4 shadow-lg">
+                  <div className="flex items-start justify-between gap-2">
                     <div>
-                      <p className="text-xs font-extrabold text-[#111118] dark:text-white flex items-center gap-1.5">
-                        <Trophy size={14} className="text-amber-500" />
-                        <span>All 6 Rounds Cumulative Standings</span>
+                      <p className="text-sm font-extrabold text-[#111118] dark:text-white flex items-center gap-1.5">
+                        <Trophy size={15} className="text-amber-500" />
+                        <span>Official Winner &amp; Opponent Calculation</span>
                       </p>
-                      <p className="text-[10.5px] text-[#76768C] dark:text-[#9898B0]">
-                        Total R1–R6 points decide the Championship Winner
+                      <p className="text-[11px] text-[#76768C] dark:text-[#9898B0]">
+                        Formula: R1 + R2 + R3 + R4 + R5 + R6 = Total Points ({roomDiffMeta.label}{' '}
+                        {roomDiffMeta.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}× · fastest
+                        time breaks ties)
                       </p>
                     </div>
                     {totalReportMeta && (
@@ -2199,13 +2773,121 @@ export function SuperTournament() {
                           const name = exportTournamentTotalResultsPdf(totalReportMeta);
                           showToast(`Total Results PDF saved: ${name}`, 'success');
                         }}
-                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                        className="inline-flex min-h-[34px] items-center gap-1.5 rounded-xl bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-600 dark:text-amber-300 hover:bg-amber-500/25 cursor-pointer shrink-0"
                       >
                         <Download size={13} />
                         <span>PDF</span>
                       </button>
                     )}
                   </div>
+
+                  {(roundHistoryError ||
+                    totalStandings.some((r) => r.usedLocalFallback) ||
+                    totalStandings.every((r) => r.totalPoints === 0)) && (
+                    <div className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200 leading-snug">
+                      {roundHistoryError
+                        ? `Database round sync note: ${roundHistoryError} Run the v7 tournament SQL fix in Supabase so all round scores save & display properly.`
+                        : totalStandings.some((r) => r.usedLocalFallback)
+                          ? 'Your rounds were recovered from your device because the server table missed them. Run the v7 tournament SQL fix in Supabase so both players’ scores sync.'
+                          : 'No round scores reached the database for this cup (older schema mismatch or round closed before submit). Run the v7 tournament SQL fix in Supabase before starting the next cup.'}
+                    </div>
+                  )}
+
+                  {/* Winner vs Opponent Head-to-Head Cards */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-2 py-0.5 text-[10px] font-extrabold text-amber-700 dark:text-amber-300">
+                          <Crown size={11} /> #1 Winner
+                        </span>
+                        <span className="text-[10.5px] font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+                          {championStanding.totalQuestions > 0
+                            ? `${Math.round((championStanding.totalCorrect / championStanding.totalQuestions) * 100)}% acc`
+                            : 'Final Score'}
+                        </span>
+                      </div>
+                      <p className="font-display text-base font-extrabold truncate text-[#111118] dark:text-white">
+                        {championStanding.displayName}
+                      </p>
+                      <p className="font-display text-2xl font-extrabold text-amber-600 dark:text-amber-400 tabular-nums">
+                        {championStanding.totalPoints.toLocaleString()}{' '}
+                        <span className="text-xs font-bold">pts</span>
+                      </p>
+                      <p className="text-[10.5px] font-semibold text-[#525266] dark:text-[#B4B4C7] tabular-nums">
+                        {championStanding.roundScores.join(' + ')}
+                        {championStanding.syncedDiff > 0 ? ` + ${championStanding.syncedDiff} synced` : ''}
+                        {championStanding.totalTimeMs > 0
+                          ? ` · ${(championStanding.totalTimeMs / 1000).toFixed(1)}s`
+                          : ''}
+                      </p>
+                    </div>
+
+                    {runnerUpStanding ? (
+                      <div className="rounded-2xl border border-black/10 dark:border-white/12 bg-black/3 dark:bg-white/5 p-3.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1 rounded-full bg-black/8 dark:bg-white/12 px-2 py-0.5 text-[10px] font-extrabold text-[#525266] dark:text-[#C8C8DA]">
+                            🥈 #2 Opponent
+                          </span>
+                          <span className="text-[10.5px] font-bold text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                            {runnerUpStanding.totalQuestions > 0
+                              ? `${Math.round((runnerUpStanding.totalCorrect / runnerUpStanding.totalQuestions) * 100)}% acc`
+                              : 'Final Score'}
+                          </span>
+                        </div>
+                        <p className="font-display text-base font-extrabold truncate text-[#111118] dark:text-white">
+                          {runnerUpStanding.displayName}
+                        </p>
+                        <p className="font-display text-2xl font-extrabold text-[#111118] dark:text-white tabular-nums">
+                          {runnerUpStanding.totalPoints.toLocaleString()}{' '}
+                          <span className="text-xs font-bold text-[#76768C]">pts</span>
+                        </p>
+                        <p className="text-[10.5px] font-semibold text-[#525266] dark:text-[#B4B4C7] tabular-nums">
+                          {runnerUpStanding.roundScores.join(' + ')}
+                          {runnerUpStanding.syncedDiff > 0
+                            ? ` + ${runnerUpStanding.syncedDiff} synced`
+                            : ''}
+                          {runnerUpStanding.totalTimeMs > 0
+                            ? ` · ${(runnerUpStanding.totalTimeMs / 1000).toFixed(1)}s`
+                            : ''}
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="rounded-2xl border border-dashed border-black/15 dark:border-white/15 bg-black/2 dark:bg-white/3 p-3.5 flex flex-col items-center justify-center text-center">
+                        <p className="text-xs font-bold text-[#525266] dark:text-[#B4B4C7]">
+                          Single-Player Finish
+                        </p>
+                        <p className="text-[11px] text-[#76768C]">
+                          Invite an opponent for a head-to-head margin comparison next cup!
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Exact Margin Math Banner */}
+                  {runnerUpStanding && (
+                    <div className="rounded-2xl border border-violet-500/25 bg-violet-500/8 px-3.5 py-2.5 text-center text-xs font-extrabold text-[#5B21B6] dark:text-violet-200 tabular-nums">
+                      {isPointsTie ? (
+                        <span>
+                          Point Tie: {championStanding.totalPoints.toLocaleString()} pts ={' '}
+                          {runnerUpStanding.totalPoints.toLocaleString()} pts · Winner decided by
+                          faster total time (
+                          {((championStanding.totalTimeMs || 0) / 1000).toFixed(1)}s vs{' '}
+                          {((runnerUpStanding.totalTimeMs || 0) / 1000).toFixed(1)}s)
+                        </span>
+                      ) : (
+                        <span>
+                          Margin: {championStanding.totalPoints.toLocaleString()} −{' '}
+                          {runnerUpStanding.totalPoints.toLocaleString()} ={' '}
+                          <span className="text-emerald-600 dark:text-emerald-300">
+                            +{victoryMargin.toLocaleString()} pts
+                          </span>{' '}
+                          ahead for {championStanding.displayName}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Full Cumulative Matrix */}
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-[11px] tabular-nums">
                       <thead>
@@ -2218,36 +2900,55 @@ export function SuperTournament() {
                           <th className="py-1.5 px-1 font-bold text-right">R4</th>
                           <th className="py-1.5 px-1 font-bold text-right">R5</th>
                           <th className="py-1.5 px-1 font-bold text-right">R6</th>
+                          <th className="py-1.5 px-1.5 font-bold text-right">Acc</th>
+                          <th className="py-1.5 px-1.5 font-bold text-right">Gap</th>
                           <th className="py-1.5 pl-2 font-extrabold text-right text-amber-600 dark:text-amber-400">
                             Total
                           </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-black/5 dark:divide-white/5">
-                        {totalStandings.map((row, idx) => (
-                          <tr
-                            key={row.userId}
-                            className={idx === 0 ? 'bg-amber-500/8 dark:bg-amber-500/10' : ''}
-                          >
-                            <td className="py-1.5 pr-1.5 font-extrabold text-[#7C3AED] dark:text-violet-300">
-                              {idx === 0 ? '👑' : idx + 1}
-                            </td>
-                            <td className="py-1.5 pr-2 font-bold truncate max-w-[100px]">
-                              {row.displayName}
-                            </td>
-                            {row.roundScores.map((s, rIdx) => (
-                              <td
-                                key={rIdx}
-                                className="py-1.5 px-1 text-right text-[#76768C] dark:text-[#9898B0]"
-                              >
-                                {s}
+                        {totalStandings.map((row, idx) => {
+                          const gap = row.totalPoints - championStanding.totalPoints;
+                          return (
+                            <tr
+                              key={row.userId}
+                              className={idx === 0 ? 'bg-amber-500/8 dark:bg-amber-500/10' : ''}
+                            >
+                              <td className="py-1.5 pr-1.5 font-extrabold text-[#7C3AED] dark:text-violet-300">
+                                {idx === 0 ? '👑' : idx + 1}
                               </td>
-                            ))}
-                            <td className="py-1.5 pl-2 text-right font-extrabold text-amber-600 dark:text-amber-400">
-                              {row.totalPoints.toLocaleString()}
-                            </td>
-                          </tr>
-                        ))}
+                              <td className="py-1.5 pr-2 font-bold truncate max-w-[100px]">
+                                {row.displayName}
+                              </td>
+                              {row.roundScores.map((s, rIdx) => (
+                                <td
+                                  key={rIdx}
+                                  className="py-1.5 px-1 text-right text-[#76768C] dark:text-[#9898B0]"
+                                >
+                                  {s}
+                                </td>
+                              ))}
+                              <td className="py-1.5 px-1.5 text-right text-[#76768C] dark:text-[#9898B0]">
+                                {row.totalQuestions > 0
+                                  ? `${row.totalCorrect}/${row.totalQuestions}`
+                                  : '—'}
+                              </td>
+                              <td
+                                className={`py-1.5 px-1.5 text-right font-bold ${
+                                  idx === 0
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-500'
+                                }`}
+                              >
+                                {idx === 0 ? 'Lead' : gap.toLocaleString()}
+                              </td>
+                              <td className="py-1.5 pl-2 text-right font-extrabold text-amber-600 dark:text-amber-400">
+                                {row.totalPoints.toLocaleString()}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -2616,15 +3317,15 @@ export function SuperTournament() {
                   {/* Hero */}
                   <div className="rounded-3xl super-profile-mythic p-5 space-y-2">
                     <span className="inline-flex items-center gap-1 rounded-full bg-black/35 px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
-                      <Flame size={11} /> 6 Full Rounds · 20 Questions Each
+                      <Flame size={11} /> 5 Levels · 6 Structured Rounds · Fair Scoring
                     </span>
                     <h2 className="font-display text-2xl font-extrabold">
-                      Play All 6 Categories. 120 Questions Total.
+                      Choose Your Level. Battle 6 Fair Rounds.
                     </h2>
                     <p className="text-xs text-white/85 leading-relaxed">
-                      Everyone battles across all 6 rounds together on a live timer before the
-                      Champion is crowned. Highest total score wins up to 40 💎 Gems, Super Points,
-                      and exclusive Themes!
+                      Pick from Amateur, Pro, Legend, Top Star, or Elite when hosting. Clear,
+                      well-structured questions plus full Winner vs Opponent point breakdown at the
+                      finish line!
                     </p>
                   </div>
 
@@ -2695,10 +3396,27 @@ export function SuperTournament() {
                                 <p className="font-display text-base font-bold truncate">
                                   {t.title}
                                 </p>
-                                <p className="text-[11px] text-[#76768C] dark:text-[#9898B0] tabular-nums">
-                                  Code: <span className="font-mono font-bold">{t.code}</span> ·{' '}
-                                  {playerCounts[t.id] ?? 0}/{t.max_players} players
-                                </p>
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                                  <span>
+                                    Code: <span className="font-mono font-bold">{t.code}</span>
+                                  </span>
+                                  <span>·</span>
+                                  <span>
+                                    {playerCounts[t.id] ?? 0}/{t.max_players} players
+                                  </span>
+                                  {(() => {
+                                    const cardDiff = getTournamentDifficultyMeta(
+                                      parseTournamentDifficulty(t.rules)
+                                    );
+                                    return (
+                                      <span
+                                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${cardDiff.badgeClass}`}
+                                      >
+                                        {cardDiff.emoji} {cardDiff.label}
+                                      </span>
+                                    );
+                                  })()}
+                                </div>
                               </button>
                               <div className="flex items-center gap-1.5 shrink-0">
                                 <span
@@ -2765,6 +3483,64 @@ export function SuperTournament() {
                       placeholder="e.g. Friday All-Games Super Cup"
                       className="min-h-[46px] w-full rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-3.5 text-sm font-semibold focus:border-[#EC4899] focus:outline-none"
                     />
+                  </div>
+
+                  {/* 5-Tier Difficulty Level Selector */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold">Select Tournament Level</label>
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-extrabold ${getTournamentDifficultyMeta(hostDifficulty).badgeClass}`}
+                      >
+                        {getTournamentDifficultyMeta(hostDifficulty).emoji}{' '}
+                        {getTournamentDifficultyMeta(hostDifficulty).label} ·{' '}
+                        {getTournamentDifficultyMeta(hostDifficulty)
+                          .pointsMultiplier.toFixed(2)
+                          .replace(/\.00$/, '.0')}
+                        × pts
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+                      {TOURNAMENT_DIFFICULTIES.map((lvl) => {
+                        const active = hostDifficulty === lvl.id;
+                        return (
+                          <button
+                            key={lvl.id}
+                            type="button"
+                            onClick={() => {
+                              setHostDifficulty(lvl.id);
+                              setHostRoundSec(lvl.roundDurationSec);
+                            }}
+                            className={`flex min-h-[82px] flex-col items-start justify-between rounded-2xl border p-2.5 text-left transition-all cursor-pointer ${
+                              active
+                                ? lvl.selectedCardClass
+                                : 'border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] hover:border-[#EC4899]/45'
+                            }`}
+                          >
+                            <div className="flex w-full items-center justify-between gap-1">
+                              <span className="text-lg leading-none">{lvl.emoji}</span>
+                              <span className="rounded-full bg-black/6 dark:bg-white/10 px-1.5 py-0.5 text-[9.5px] font-extrabold tabular-nums">
+                                {lvl.pointsMultiplier.toFixed(2).replace(/\.00$/, '.0')}×
+                              </span>
+                            </div>
+                            <div className="space-y-0.5">
+                              <p className="font-display text-xs font-extrabold">{lvl.label}</p>
+                              <p className="text-[10px] font-semibold opacity-75 tabular-nums">
+                                {lvl.questionSeconds}s / Q
+                              </p>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="rounded-xl bg-black/4 dark:bg-white/5 px-3 py-2 text-[11px] font-semibold text-[#525266] dark:text-[#B4B4C7]">
+                      {getTournamentDifficultyMeta(hostDifficulty).emoji}{' '}
+                      <strong>{getTournamentDifficultyMeta(hostDifficulty).label}:</strong>{' '}
+                      {getTournamentDifficultyMeta(hostDifficulty).tagline} · Auto round clock:{' '}
+                      <span className="font-bold tabular-nums">
+                        {Math.floor(hostRoundSec / 60)}m {String(hostRoundSec % 60).padStart(2, '0')}s
+                      </span>
+                    </p>
                   </div>
 
                   {/* Quick All-Games Presets + Randomizer */}
@@ -2884,17 +3660,16 @@ export function SuperTournament() {
                       </select>
                     </div>
                     <div className="space-y-1">
-                      <label className="text-xs font-bold">Round Timer</label>
-                      <select
-                        value={hostRoundSec}
-                        onChange={(e) => setHostRoundSec(Number(e.target.value))}
-                        className="min-h-[44px] w-full rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-3 text-sm font-bold"
-                      >
-                        <option value={240}>4 minutes</option>
-                        <option value={360}>6 minutes (Recommended)</option>
-                        <option value={480}>8 minutes</option>
-                        <option value={600}>10 minutes</option>
-                      </select>
+                      <label className="text-xs font-bold">Round Clock (Matched to Level)</label>
+                      <div className="flex min-h-[44px] w-full items-center justify-between rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-3 text-sm font-bold tabular-nums">
+                        <span>
+                          {Math.floor(hostRoundSec / 60)}m{' '}
+                          {String(hostRoundSec % 60).padStart(2, '0')}s
+                        </span>
+                        <span className="text-[10.5px] font-semibold text-[#76768C]">
+                          20 Qs × {getTournamentDifficultyMeta(hostDifficulty).slotSeconds}s
+                        </span>
+                      </div>
                     </div>
                   </div>
 

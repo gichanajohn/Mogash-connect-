@@ -3,8 +3,10 @@ import {
   Clock,
   Film,
   Hash,
+  Heart,
   Layers,
   Loader2,
+  MessageCircle,
   Play,
   Search as SearchIcon,
   UserCheck,
@@ -57,10 +59,33 @@ export function Explore() {
   // Idle Explore state
   const [trendingTags, setTrendingTags] = useState<HashtagItem[]>([]);
   const [explorePosts, setExplorePosts] = useState<FeedPost[]>([]);
+  const [exploreFilter, setExploreFilter] = useState<'all' | 'reels' | 'photos' | 'popular' | 'boosted'>('all');
   const [exploreLoading, setExploreLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const skipRef = useRef(0);
+
+  const filteredExplorePosts = useMemo(() => {
+    const withIdx = explorePosts.map((post, idx) => ({ post, idx }));
+    const filtered = withIdx.filter(({ post }) => {
+      const isVid =
+        post.is_reel ||
+        (Array.isArray(post.media) && post.media[0]?.kind === 'video') ||
+        post.media_url.includes('video');
+      if (exploreFilter === 'reels') return isVid;
+      if (exploreFilter === 'photos') return !isVid;
+      if (exploreFilter === 'boosted') return Boolean(post.is_boosted);
+      return true;
+    });
+    if (exploreFilter === 'popular') {
+      return [...filtered].sort(
+        (a, b) =>
+          (b.post.likes_count + b.post.comments_count * 2) -
+          (a.post.likes_count + a.post.comments_count * 2)
+      );
+    }
+    return filtered;
+  }, [exploreFilter, explorePosts]);
 
   // Search results state
   const [searching, setSearching] = useState(false);
@@ -772,27 +797,60 @@ export function Explore() {
                 ))}
               </div>
 
+              {/* Quick Explore Filter Chips */}
+              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'popular', label: 'Most Liked' },
+                    { id: 'reels', label: 'Reels' },
+                    { id: 'photos', label: 'Photos' },
+                    { id: 'boosted', label: 'Boosted' },
+                  ] as const
+                ).map((chip) => {
+                  const active = exploreFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      onClick={() => setExploreFilter(chip.id)}
+                      className={`shrink-0 min-h-[34px] rounded-full px-3.5 text-xs font-bold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#111118] dark:bg-white text-white dark:text-[#111118]'
+                          : 'border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] text-[#525266] dark:text-[#B4B4C7] hover:border-[#EC4899]/50'
+                      }`}
+                    >
+                      {chip.label}
+                    </button>
+                  );
+                })}
+              </div>
+
               {/* Explore Grid */}
               {exploreLoading ? (
-                <div className="grid grid-cols-3 gap-0.5">
-                  {Array.from({ length: 12 }).map((_, i) => (
+                <div className="grid grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-1">
+                  {Array.from({ length: 15 }).map((_, i) => (
                     <div
                       key={i}
                       className="aspect-square animate-pulse bg-black/8 dark:bg-white/8"
                     />
                   ))}
                 </div>
-              ) : explorePosts.length === 0 ? (
+              ) : filteredExplorePosts.length === 0 ? (
                 <div className="m-5 rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center space-y-2">
-                  <p className="font-display text-base font-bold">Explore is warming up 🔥</p>
+                  <p className="font-display text-base font-bold">
+                    {exploreFilter === 'all' ? 'Explore is warming up 🔥' : 'No matching posts in this filter yet'}
+                  </p>
                   <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
-                    Share posts with #hashtags to see trending moments here.
+                    {exploreFilter === 'all'
+                      ? 'Share posts with #hashtags to see trending moments here.'
+                      : 'Switch back to All to browse everything trending.'}
                   </p>
                 </div>
               ) : (
                 <>
-                  <div className="grid grid-cols-3 gap-0.5">
-                    {explorePosts.map((post, idx) => {
+                  <div className="grid grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-0.5 md:gap-1">
+                    {filteredExplorePosts.map(({ post, idx }) => {
                       const isMulti = Array.isArray(post.media) && post.media.length > 1;
                       const isVid =
                         post.is_reel ||
@@ -816,6 +874,16 @@ export function Explore() {
                             referrerPolicy="no-referrer"
                             className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                           />
+                          <div className="hidden md:flex absolute inset-0 items-center justify-center gap-4 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity text-xs font-extrabold text-white">
+                            <span className="flex items-center gap-1 tabular-nums">
+                              <Heart size={15} className="fill-white" />
+                              {post.likes_count}
+                            </span>
+                            <span className="flex items-center gap-1 tabular-nums">
+                              <MessageCircle size={15} className="fill-white" />
+                              {post.comments_count}
+                            </span>
+                          </div>
                           {post.is_boosted && (
                             <span className="absolute left-1.5 top-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[9.5px] font-extrabold text-white backdrop-blur-sm">
                               🚀 Boosted

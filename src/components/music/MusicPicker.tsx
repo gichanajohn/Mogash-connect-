@@ -750,11 +750,11 @@ export function MusicPicker({
         stopAllMusic();
         onClose();
       }}
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center bg-black/70 backdrop-blur-sm md:p-6"
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[92dvh] max-h-[92dvh] w-full max-w-[480px] flex-col rounded-t-[32px] border-t border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] text-[#111118] dark:text-[#F5F5FA] shadow-2xl overflow-hidden pb-safe"
+        className="flex h-[92dvh] max-h-[92dvh] md:h-[82dvh] md:max-h-[760px] w-full max-w-[480px] md:max-w-[600px] flex-col rounded-t-[32px] md:rounded-3xl border-t md:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] text-[#111118] dark:text-[#F5F5FA] shadow-2xl overflow-hidden pb-safe md:pb-0"
       >
         {/* Drag handle & Header */}
         <div className="pt-2.5 px-5 pb-3 border-b border-black/6 dark:border-white/8 space-y-2.5">

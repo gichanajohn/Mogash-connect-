@@ -56,7 +56,7 @@ export function ViewersSheet({ storyId, open, onClose }: ViewersSheetProps) {
       aria-label="Story viewers"
       onClick={onClose}
       onPointerDown={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-[60] flex items-end justify-center bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-[60] flex items-end md:items-center justify-center bg-black/65 backdrop-blur-sm md:p-6"
     >
       <motion.div
         initial={{ y: '100%' }}
@@ -64,7 +64,7 @@ export function ViewersSheet({ storyId, open, onClose }: ViewersSheetProps) {
         exit={{ y: '100%' }}
         transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[68dvh] w-full max-w-[480px] flex-col rounded-t-3xl border-t border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] shadow-2xl"
+        className="flex h-[68dvh] md:h-[70dvh] md:max-h-[640px] w-full max-w-[480px] flex-col rounded-t-3xl md:rounded-3xl border-t md:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] shadow-2xl overflow-hidden"
       >
         <div className="border-b border-black/6 dark:border-white/8 px-4 pt-2.5 pb-3">
           <div className="mx-auto mb-3 h-1.5 w-10 rounded-full bg-black/15 dark:bg-white/20" />

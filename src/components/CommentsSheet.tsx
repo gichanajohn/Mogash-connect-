@@ -1,4 +1,4 @@
-import { Heart, Loader2, Send, Trash2, X } from 'lucide-react';
+import { Heart, Languages, Loader2, Send, ShieldAlert, Sparkles, Trash2, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
   useCallback,
@@ -13,6 +13,13 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { seedProfileStyles, useProfileStyle } from '../hooks/useProfileStyles';
 import { useToast } from '../hooks/useToast';
+import {
+  getSmartRepliesWithAi,
+  moderateTextWithAi,
+  translateTextWithAi,
+  type ModerationResult,
+  type TargetLang,
+} from '../lib/aiEngine';
 import { getSeedCommentsForPost } from '../lib/seedUsers200';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { formatTimeAgo } from '../lib/timeUtils';
@@ -67,6 +74,15 @@ export function CommentsSheet({
   } | null>(null);
   const [expandedReplies, setExpandedReplies] = useState<Record<string, boolean>>({});
   const [deleteTarget, setDeleteTarget] = useState<PostComment | null>(null);
+  const [smartReplies, setSmartReplies] = useState<string[]>([]);
+  const [loadingReplies, setLoadingReplies] = useState(false);
+  const [commentSafetyWarning, setCommentSafetyWarning] = useState<ModerationResult | null>(null);
+  const [commentTranslations, setCommentTranslations] = useState<
+    Record<string, { text: string; lang: TargetLang }>
+  >({});
+  const [translatingCommentId, setTranslatingCommentId] = useState<string | null>(null);
+  const [openTranslateCommentId, setOpenTranslateCommentId] = useState<string | null>(null);
+  const skipModerationOnceRef = useRef(false);
 
   const commentsRef = useRef<PostComment[]>(comments);
   commentsRef.current = comments;
@@ -279,6 +295,26 @@ export function CommentsSheet({
     setBody(`@${uname} `);
   };
 
+  const handleLoadSmartReplies = async () => {
+    if (loadingReplies) return;
+    setLoadingReplies(true);
+    try {
+      const replyToComment = replyTarget
+        ? commentsRef.current.find((c) => c.id === replyTarget.parentId)?.body
+        : undefined;
+      const res = await getSmartRepliesWithAi({
+        postCaption: post.caption ?? '',
+        replyTo: replyToComment,
+        recentComments: commentsRef.current.slice(0, 4).map((c) => c.body),
+      });
+      setSmartReplies(res.replies);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Could not fetch reply ideas.', 'error');
+    } finally {
+      setLoadingReplies(false);
+    }
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = body.trim();
@@ -290,6 +326,21 @@ export function CommentsSheet({
 
     setSending(true);
     try {
+      if (!skipModerationOnceRef.current) {
+        try {
+          const verdict = await moderateTextWithAi({ text: trimmed, context: 'comment' });
+          if (!verdict.safe) {
+            setCommentSafetyWarning(verdict);
+            setSending(false);
+            return;
+          }
+        } catch {
+          // Do not block comments if AI key is missing or temporarily unreachable
+        }
+      }
+      skipModerationOnceRef.current = false;
+      setCommentSafetyWarning(null);
+
       let {
         data: { session },
         error: sessionErr,
@@ -353,6 +404,7 @@ export function CommentsSheet({
       }
       setBody('');
       setReplyTarget(null);
+      setSmartReplies([]);
     } catch (err) {
       console.error('COMMENT_ERROR', err);
       const code =
@@ -508,10 +560,10 @@ export function CommentsSheet({
           </div>
 
           <p className="text-sm leading-snug text-[#111118] dark:text-[#E8E8F2] break-words">
-            <RichText text={c.body} onNavigate={onClose} />
+            <RichText text={commentTranslations[c.id]?.text ?? c.body} onNavigate={onClose} />
           </p>
 
-          <div className="flex items-center gap-4 pt-0.5 text-[11px] font-semibold text-[#76768C] dark:text-[#9898B0]">
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 pt-0.5 text-[11px] font-semibold text-[#76768C] dark:text-[#9898B0]">
             {!post.comments_off && (
               <button
                 type="button"
@@ -520,6 +572,76 @@ export function CommentsSheet({
               >
                 Reply
               </button>
+            )}
+            {c.body.trim().length >= 8 && (
+              commentTranslations[c.id] ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCommentTranslations((prev) => {
+                      const next = { ...prev };
+                      delete next[c.id];
+                      return next;
+                    })
+                  }
+                  className="inline-flex items-center gap-1 text-[#7C3AED] dark:text-[#C4B5FD] hover:underline cursor-pointer"
+                >
+                  <Languages size={11} />
+                  <span>Original</span>
+                </button>
+              ) : openTranslateCommentId === c.id ? (
+                <span className="inline-flex items-center gap-1">
+                  {translatingCommentId === c.id ? (
+                    <Loader2 size={11} className="animate-spin text-[#7C3AED]" />
+                  ) : (
+                    (
+                      [
+                        { id: 'en', label: 'EN' },
+                        { id: 'sw', label: 'SW' },
+                        { id: 'sheng', label: 'Sheng' },
+                      ] as Array<{ id: TargetLang; label: string }>
+                    ).map((lang) => (
+                      <button
+                        key={lang.id}
+                        type="button"
+                        onClick={async () => {
+                          setTranslatingCommentId(c.id);
+                          try {
+                            const res = await translateTextWithAi({
+                              text: c.body,
+                              targetLang: lang.id,
+                            });
+                            setCommentTranslations((prev) => ({
+                              ...prev,
+                              [c.id]: { text: res.translated, lang: lang.id },
+                            }));
+                            setOpenTranslateCommentId(null);
+                          } catch (err) {
+                            showToast(
+                              err instanceof Error ? err.message : 'Translation failed.',
+                              'error'
+                            );
+                          } finally {
+                            setTranslatingCommentId(null);
+                          }
+                        }}
+                        className="rounded-full border border-[#7C3AED]/30 bg-[#7C3AED]/10 px-1.5 py-0.5 text-[10px] font-bold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer"
+                      >
+                        {lang.label}
+                      </button>
+                    ))
+                  )}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setOpenTranslateCommentId(c.id)}
+                  className="inline-flex items-center gap-1 hover:text-[#7C3AED] dark:hover:text-[#C4B5FD] cursor-pointer"
+                >
+                  <Languages size={11} />
+                  <span>Translate</span>
+                </button>
+              )
             )}
             {(c.likes_count ?? 0) > 0 && (
               <span className="tabular-nums">
@@ -558,7 +680,7 @@ export function CommentsSheet({
       role="dialog"
       aria-modal="true"
       aria-label="Comments"
-      className="fixed inset-0 z-50 flex items-end lg:items-center justify-center lg:p-6 bg-black/65 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end md:items-center justify-center md:p-6 bg-black/65 backdrop-blur-sm"
       onClick={onClose}
     >
       <motion.div
@@ -567,10 +689,10 @@ export function CommentsSheet({
         exit={{ y: '100%' }}
         transition={{ duration: 0.26, ease: [0.16, 1, 0.3, 1] }}
         onClick={(e) => e.stopPropagation()}
-        className="flex h-[80dvh] lg:h-[78dvh] lg:max-h-[720px] w-full max-w-[480px] lg:max-w-[560px] flex-col rounded-t-3xl lg:rounded-3xl border-t lg:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] shadow-2xl overflow-hidden"
+        className="flex h-[80dvh] md:h-[78dvh] md:max-h-[720px] w-full max-w-[480px] md:max-w-[560px] flex-col rounded-t-3xl md:rounded-3xl border-t md:border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] shadow-2xl overflow-hidden"
       >
-        <div className="border-b border-black/6 dark:border-white/8 px-4 pt-2.5 lg:pt-3 pb-3">
-          <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-black/15 dark:bg-white/20 lg:hidden" />
+        <div className="border-b border-black/6 dark:border-white/8 px-4 pt-2.5 md:pt-3 pb-3">
+          <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-black/15 dark:bg-white/20 md:hidden" />
           <div className="flex items-center justify-between">
             <div className="w-10" aria-hidden="true" />
             <h2 className="font-display text-sm font-bold">Comments</h2>
@@ -680,12 +802,89 @@ export function CommentsSheet({
               </div>
             )}
 
-            <div className="flex items-center gap-2.5">
+            {commentSafetyWarning && (
+              <div
+                role="alert"
+                className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs space-y-1.5"
+              >
+                <div className="flex items-start gap-2 text-amber-700 dark:text-amber-300">
+                  <ShieldAlert size={14} className="shrink-0 mt-0.5" />
+                  <p className="leading-snug">{commentSafetyWarning.reason}</p>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {commentSafetyWarning.suggestion && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBody(commentSafetyWarning.suggestion.slice(0, MAX_COMMENT_LENGTH));
+                        setCommentSafetyWarning(null);
+                      }}
+                      className="rounded-full bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+                    >
+                      Use rewrite
+                    </button>
+                  )}
+                  {commentSafetyWarning.severity !== 'high' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        skipModerationOnceRef.current = true;
+                        setCommentSafetyWarning(null);
+                      }}
+                      className="rounded-full border border-amber-500/40 px-2.5 py-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300 cursor-pointer"
+                    >
+                      Post anyway
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setCommentSafetyWarning(null)}
+                    className="rounded-full px-2 py-1 text-[11px] font-semibold text-[#525266] dark:text-[#B4B4C7] cursor-pointer"
+                  >
+                    Edit
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {smartReplies.length > 0 && (
+              <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                {smartReplies.map((chip, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => {
+                      const prefix = replyTarget ? `@${replyTarget.username} ` : '';
+                      setBody(`${prefix}${chip}`.slice(0, MAX_COMMENT_LENGTH));
+                    }}
+                    className="shrink-0 rounded-full border border-[#7C3AED]/30 bg-[#7C3AED]/10 px-3 py-1 text-xs font-semibold text-[#6D28D9] dark:text-[#DDD6FE] hover:bg-[#7C3AED]/20 cursor-pointer"
+                  >
+                    {chip}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <div className="flex items-center gap-2">
               <CommentAuthorAvatar
                 userId={user?.id || ''}
                 src={profile?.avatar_url}
                 name={profile?.display_name || user?.user_metadata?.display_name || 'You'}
               />
+              <button
+                type="button"
+                onClick={() => void handleLoadSmartReplies()}
+                disabled={loadingReplies}
+                aria-label="AI quick replies"
+                title="AI quick reply ideas"
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[#7C3AED]/30 bg-[#7C3AED]/10 text-[#7C3AED] dark:text-[#C4B5FD] hover:bg-[#7C3AED]/20 disabled:opacity-60 cursor-pointer"
+              >
+                {loadingReplies ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <Sparkles size={15} />
+                )}
+              </button>
               <div className="relative flex-1">
                 <MentionInput
                   value={body}

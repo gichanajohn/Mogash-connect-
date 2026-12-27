@@ -1,4 +1,4 @@
-import { ArrowLeft, RefreshCw, Send, SkipForward, Trophy } from 'lucide-react';
+import { ArrowLeft, Loader2, RefreshCw, Send, SkipForward, Sparkles, Trophy } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -6,6 +6,8 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { useToast } from '../../hooks/useToast';
+import { getAiPartyPrompt } from '../../lib/aiEngine';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { GamePromptItem } from '../../lib/types';
 
@@ -31,6 +33,8 @@ export function TruthOrDare() {
 
   const [sendOpen, setSendOpen] = useState(false);
   const [topPlayersOpen, setTopPlayersOpen] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
+  const { showToast } = useToast();
 
   const loadPrompts = useCallback(async () => {
     if (!isSupabaseConfigured) {
@@ -115,6 +119,40 @@ export function TruthOrDare() {
     const nextKind: 'truth' | 'dare' =
       hasTruth && hasDare ? (Math.random() < 0.5 ? 'truth' : 'dare') : hasTruth ? 'truth' : 'dare';
     pickPrompt(nextKind);
+  };
+
+  const handleAiFreshPrompt = async (kind: 'truth' | 'dare') => {
+    if (aiBusy || spinning) return;
+    setAiBusy(true);
+    try {
+      const recent = (kind === 'truth' ? truths : dares).slice(-8).map((p) => p.prompt);
+      const res = await getAiPartyPrompt({ partyGame: kind, avoid: recent });
+      const created: GamePromptItem = {
+        id: `ai-${kind}-${Date.now()}`,
+        game_id: gameId || 'ai',
+        kind,
+        prompt: res.prompt,
+        options: null,
+        answer: null,
+      };
+      if (kind === 'truth') {
+        setTruths((prev) => [...prev, created]);
+      } else {
+        setDares((prev) => [...prev, created]);
+      }
+      setSpinning(true);
+      setRotation((prev) => prev + 720 + Math.floor(Math.random() * 240));
+      setCurrentKind(kind);
+      window.setTimeout(() => {
+        setCurrentPrompt(created);
+        setSpinning(false);
+      }, 360);
+    } catch {
+      showToast('Using a fresh deck card instead.', 'info');
+      pickPrompt(kind);
+    } finally {
+      setAiBusy(false);
+    }
   };
 
   return (
@@ -247,6 +285,27 @@ export function TruthOrDare() {
                     className="min-h-[52px] rounded-full bg-[#EC4899] px-5 text-sm font-bold text-white shadow-lg shadow-[#EC4899]/30 transition-transform active:scale-95 cursor-pointer disabled:opacity-50"
                   >
                     Dare 🔥
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    disabled={aiBusy || spinning}
+                    onClick={() => void handleAiFreshPrompt('truth')}
+                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-full border border-[#7C3AED]/35 bg-[#7C3AED]/10 text-xs font-bold text-[#7C3AED] dark:text-[#C4B5FD] cursor-pointer disabled:opacity-50"
+                  >
+                    {aiBusy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                    <span>AI Fresh Truth</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={aiBusy || spinning}
+                    onClick={() => void handleAiFreshPrompt('dare')}
+                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-full border border-[#EC4899]/35 bg-[#EC4899]/10 text-xs font-bold text-[#EC4899] cursor-pointer disabled:opacity-50"
+                  >
+                    {aiBusy ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
+                    <span>AI Fresh Dare</span>
                   </button>
                 </div>
 
