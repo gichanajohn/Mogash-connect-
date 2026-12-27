@@ -35,6 +35,7 @@ import {
 import { getAiDuelClues } from '../../lib/aiEngine';
 import {
   buildImposterDuelDeck,
+  buildLocalImposterClues,
   formatMsAsSeconds,
   IMPOSTER_PACKS,
   shuffleArr,
@@ -53,6 +54,16 @@ const EXTRA_DECOY_HINTS = [
   'Late night hangout',
   'Fast street ride',
   'Coastal beach trip',
+  'North London red',
+  'Twelve yard spot',
+  'Screen replay pause',
+  'Shocking ending turn',
+  'Orange ninja dream',
+  'Heavy log-drum beat',
+  'Living room console',
+  'Savannah proud mane',
+  'Quiet nervous rows',
+  'Three point star',
 ];
 
 export function ImposterDuel() {
@@ -284,16 +295,25 @@ export function ImposterDuel() {
   const handleSuggestClues = async () => {
     if (!duel.room || !currentRoundData || aiCluesLoading) return;
     setAiCluesLoading(true);
+    const role = amSpy ? 'spy' : 'agent';
+    const word = amSpy ? currentRoundData.decoyHint : currentRoundData.secretWord;
+    const used = [...myClues, ...oppClues];
     try {
       const res = await getAiDuelClues({
-        role: amSpy ? 'spy' : 'agent',
-        word: amSpy ? currentRoundData.decoyHint : currentRoundData.secretWord,
+        role,
+        word,
         category: currentRoundData.category,
-        existingClues: [...myClues, ...oppClues],
+        existingClues: used,
       });
-      setAiClues(res.clues);
+      if (Array.isArray(res.clues) && res.clues.length > 0) {
+        setAiClues(res.clues);
+      } else {
+        setAiClues(buildLocalImposterClues(role, word, currentRoundData.category, used));
+      }
     } catch {
-      showToast('AI clue helper unavailable right now — try your own word!', 'info');
+      const fallback = buildLocalImposterClues(role, word, currentRoundData.category, used);
+      setAiClues(fallback);
+      showToast('Using quick smart clues while live AI reconnects.', 'info');
     } finally {
       setAiCluesLoading(false);
     }
@@ -394,7 +414,7 @@ export function ImposterDuel() {
           {!duel.room ? (
             <DuelEntryLobby
               title="Read the Clues. Catch the Spy."
-              tagline="A strictly 1v1 live role-swapping bluff duel. One player knows the exact secret word; the other only holds a vague hint. Drop fast clues and deduce each other before the clock hits zero."
+              tagline="A strictly 1v1 live role-swapping bluff duel across Football, Movies, Kenya, Music, Food, Tech, Animals, Brands & more. Drop fast clues and deduce each other before the clock hits zero."
               roundsCount={5}
               packs={IMPOSTER_PACKS}
               selectedPack={selectedPack}

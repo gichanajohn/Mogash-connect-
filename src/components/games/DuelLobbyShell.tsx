@@ -37,6 +37,7 @@ interface DuelEntryLobbyProps {
   error: string;
   schemaMissing: boolean;
   howToPlay: string[];
+  extraHostControls?: React.ReactNode;
 }
 
 export function DuelEntryLobby({
@@ -53,6 +54,7 @@ export function DuelEntryLobby({
   error,
   schemaMissing,
   howToPlay,
+  extraHostControls,
 }: DuelEntryLobbyProps) {
   const [joinCode, setJoinCode] = useState('');
 
@@ -97,7 +99,9 @@ export function DuelEntryLobby({
               </p>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            {extraHostControls}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
               {packs.map((pack) => {
                 const active = selectedPack === pack.id;
                 return (

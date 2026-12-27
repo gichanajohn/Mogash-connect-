@@ -5,9 +5,11 @@ import {
   Disc3,
   Flag,
   Loader2,
+  Search,
   Sparkles,
   Volume2,
   WifiOff,
+  X,
   XCircle,
   Zap,
 } from 'lucide-react';
@@ -31,8 +33,10 @@ import {
 } from '../../lib/duelAudio';
 import { getAiSongHint } from '../../lib/aiEngine';
 import {
+  buildLocalSongHint,
   buildSongClipDuelDeck,
   formatMsAsSeconds,
+  searchSongClipPreview,
   SONG_CLIP_PACKS,
   type SongClipRoundPayload,
 } from '../../lib/duelEngine';
@@ -46,6 +50,9 @@ export function SongClipDuel() {
   const urlRoomCode = searchParams.get('room');
 
   const [selectedPack, setSelectedPack] = useState('kenya');
+  const [customQuery, setCustomQuery] = useState('');
+  const [previewCount, setPreviewCount] = useState<number | null>(null);
+  const [searchingCatalog, setSearchingCatalog] = useState(false);
   const [creatingDeck, setCreatingDeck] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -190,6 +197,10 @@ export function SongClipDuel() {
       el.volume = 0.85;
       el.loop = false;
       el.currentTime = 0;
+      el.onerror = () => {
+        setAudioBlocked(true);
+        setAudioPlaying(false);
+      };
       void el
         .play()
         .then(() => {
@@ -264,6 +275,26 @@ export function SongClipDuel() {
       });
   };
 
+  const handleSearchCheck = async () => {
+    const q = customQuery.trim();
+    if (!q || searchingCatalog) return;
+    setSearchingCatalog(true);
+    try {
+      const list = await searchSongClipPreview(q);
+      setPreviewCount(list.length);
+      if (list.length < 4) {
+        showToast(`Found ${list.length} preview(s) — we'll add matching hits when creating the duel.`, 'info');
+      } else {
+        showToast(`Found ${list.length} playable songs for "${q}"!`, 'success');
+      }
+    } catch {
+      setPreviewCount(null);
+      showToast('Could not search music right now. Try again shortly.', 'error');
+    } finally {
+      setSearchingCatalog(false);
+    }
+  };
+
   const handleLoadSongHint = async () => {
     if (!currentRoundData || songHint || songHintLoading) return;
     setSongHintLoading(true);
@@ -273,9 +304,13 @@ export function SongClipDuel() {
         artist: currentRoundData.artist,
         region: currentRoundData.regionLabel,
       });
-      setSongHint(res.hint);
+      if (res?.hint?.trim()) {
+        setSongHint(res.hint.trim());
+      } else {
+        setSongHint(buildLocalSongHint(currentRoundData));
+      }
     } catch {
-      setSongHint(`A popular ${currentRoundData.regionLabel} track — focus on the hook!`);
+      setSongHint(buildLocalSongHint(currentRoundData));
     } finally {
       setSongHintLoading(false);
     }
@@ -283,9 +318,11 @@ export function SongClipDuel() {
 
   const handleCreate = async () => {
     setCreatingDeck(true);
+    const trimmed = customQuery.trim();
+    const effectivePackKey = trimmed ? `custom:${trimmed.slice(0, 32)}` : selectedPack;
     try {
-      const deck = await buildSongClipDuelDeck(selectedPack, 7);
-      const created = await duel.createRoom(selectedPack, deck.length, deck);
+      const deck = await buildSongClipDuelDeck(selectedPack, 7, trimmed || undefined);
+      const created = await duel.createRoom(effectivePackKey, deck.length, deck);
       if (created) {
         setSearchParams({ room: created.code });
         setInviteOpen(true);
@@ -373,8 +410,14 @@ export function SongClipDuel() {
     if (!duel.room) return;
     setRematchBusy(true);
     try {
-      const deck = await buildSongClipDuelDeck(duel.room.pack_key || selectedPack, 7);
-      const next = await duel.createRoom(duel.room.pack_key || selectedPack, deck.length, deck);
+      const roomPack = duel.room.pack_key || selectedPack;
+      const customFromPack = roomPack.startsWith('custom:') ? roomPack.slice(7).trim() : '';
+      const deck = await buildSongClipDuelDeck(
+        customFromPack ? 'world' : roomPack,
+        7,
+        customFromPack || customQuery.trim() || undefined
+      );
+      const next = await duel.createRoom(roomPack, deck.length, deck);
       if (next) {
         duel.broadcastEvent({
           type: 'rematch:invite',
@@ -443,11 +486,69 @@ export function SongClipDuel() {
           {!duel.room ? (
             <DuelEntryLobby
               title="Hear the Beat. Buzz First."
-              tagline="A strictly 1v1 live music race using real Kenyan, Afrobeats, and Global hit previews. Both players hear the same clip at the exact same moment—faster fingers take bigger points."
+              tagline="A strictly 1v1 live music race using the full worldwide song catalog — the exact same global library you attach to posts. Pick a vibe or search any artist, genre, or song in the world."
               roundsCount={7}
               packs={SONG_CLIP_PACKS}
-              selectedPack={selectedPack}
-              onSelectPack={setSelectedPack}
+              selectedPack={customQuery.trim() ? '' : selectedPack}
+              onSelectPack={(id) => {
+                setSelectedPack(id);
+                setCustomQuery('');
+                setPreviewCount(null);
+              }}
+              extraHostControls={
+                <div className="space-y-1.5">
+                  <div className="flex gap-2">
+                    <div className="relative flex-1">
+                      <Search
+                        size={15}
+                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#76768c]"
+                      />
+                      <input
+                        type="text"
+                        value={customQuery}
+                        onChange={(e) => {
+                          setCustomQuery(e.target.value.slice(0, 80));
+                          setPreviewCount(null);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSearchCheck();
+                          }
+                        }}
+                        placeholder="Search any song, artist, or genre worldwide…"
+                        className="min-h-[44px] w-full rounded-xl border border-black/10 dark:border-white/12 bg-[#f6f6fa] dark:bg-[#0b0b12] pl-9 pr-9 text-xs sm:text-sm text-[#111118] dark:text-[#f5f5fa] focus:border-[#ec4899] focus:outline-none"
+                      />
+                      {customQuery && (
+                        <button
+                          type="button"
+                          aria-label="Clear song search"
+                          onClick={() => {
+                            setCustomQuery('');
+                            setPreviewCount(null);
+                          }}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#76768c] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+                        >
+                          <X size={15} />
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!customQuery.trim() || searchingCatalog}
+                      onClick={() => void handleSearchCheck()}
+                      className="min-h-[44px] rounded-xl border border-black/12 dark:border-white/15 px-3.5 text-xs font-bold text-[#111118] dark:text-[#f5f5fa] hover:bg-black/4 dark:hover:bg-white/6 cursor-pointer disabled:opacity-45 shrink-0"
+                    >
+                      {searchingCatalog ? <Loader2 size={14} className="animate-spin" /> : 'Search'}
+                    </button>
+                  </div>
+                  {previewCount !== null && (
+                    <p className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      {previewCount} playable song clips ready for &ldquo;{customQuery.trim()}&rdquo;
+                    </p>
+                  )}
+                </div>
+              }
               onCreate={() => void handleCreate()}
               onJoin={(code) => void duel.joinRoomByCode(code)}
               loading={duel.loading}
@@ -455,7 +556,7 @@ export function SongClipDuel() {
               error={duel.error}
               schemaMissing={duel.schemaMissing}
               howToPlay={[
-                'Pick Kenya, Afrobeats, Global Hits, or Mixed playlist.',
+                'Search any artist/song in the world or pick from 10 vibe packs.',
                 'The clip starts live for both friends at the exact same second.',
                 'Wrong tap briefly locks you out (-75 pts) so your friend can steal.',
                 'Points + fastest reaction time crown the winner.',

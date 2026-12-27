@@ -338,9 +338,13 @@ export async function generateAiImposterPairs(params: {
   count: number;
   excludeWords?: string[];
 }): Promise<{ pairs: AiImposterPair[]; pack: string; count: number }> {
+  const imposterHistory = getAiUsedQuestions()
+    .filter((w) => w.toLowerCase().startsWith('imposter:'))
+    .map((w) => w.replace(/^imposter:/i, '').trim())
+    .filter(Boolean);
   const merged = Array.from(
-    new Set([...(params.excludeWords ?? []), ...getAiUsedQuestions()])
-  ).slice(-120);
+    new Set([...(params.excludeWords ?? []), ...imposterHistory])
+  ).slice(-60);
   return callAiEndpoint<{ pairs: AiImposterPair[]; pack: string; count: number }>(
     '/api/ai/imposter',
     {

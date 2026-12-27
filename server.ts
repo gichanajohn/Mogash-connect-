@@ -311,6 +311,66 @@ const REGION_SEED_QUERIES: Record<string, Array<{ term: string; country: string 
     { term: 'Sabrina Carpenter', country: 'US' },
     { term: 'Travis Scott', country: 'US' },
   ],
+  hiphop: [
+    { term: 'Kendrick Lamar', country: 'US' },
+    { term: 'J Cole', country: 'US' },
+    { term: 'Drake', country: 'US' },
+    { term: 'Travis Scott', country: 'US' },
+    { term: 'Eminem', country: 'US' },
+    { term: 'Kanye West', country: 'US' },
+    { term: 'Central Cee', country: 'GB' },
+    { term: 'Khaligraph Jones', country: 'KE' },
+  ],
+  rnb: [
+    { term: 'SZA', country: 'US' },
+    { term: 'Chris Brown', country: 'US' },
+    { term: 'Frank Ocean', country: 'US' },
+    { term: 'Summer Walker', country: 'US' },
+    { term: 'Tems', country: 'NG' },
+    { term: 'Usher', country: 'US' },
+    { term: 'H.E.R.', country: 'US' },
+    { term: 'Otile Brown', country: 'KE' },
+  ],
+  amapiano: [
+    { term: 'Kabza De Small', country: 'ZA' },
+    { term: 'DJ Maphorisa', country: 'ZA' },
+    { term: 'Tyla', country: 'ZA' },
+    { term: 'Uncle Waffles', country: 'ZA' },
+    { term: 'Tyler ICU', country: 'ZA' },
+    { term: 'Focalistic', country: 'ZA' },
+    { term: 'Young Stunna', country: 'ZA' },
+    { term: 'Mellow & Sleazy', country: 'ZA' },
+  ],
+  reggae: [
+    { term: 'Bob Marley', country: 'US' },
+    { term: 'Chronixx', country: 'US' },
+    { term: 'Popcaan', country: 'US' },
+    { term: 'Vybz Kartel', country: 'US' },
+    { term: 'Burna Boy', country: 'NG' },
+    { term: 'Koffee', country: 'US' },
+    { term: 'Buju Banton', country: 'US' },
+    { term: 'Shenseea', country: 'US' },
+  ],
+  gospel: [
+    { term: 'Mercy Chinwo', country: 'NG' },
+    { term: 'Sinach', country: 'NG' },
+    { term: 'Nathaniel Bassey', country: 'NG' },
+    { term: 'Mercy Masika', country: 'KE' },
+    { term: 'Maverick City Music', country: 'US' },
+    { term: 'Elevation Worship', country: 'US' },
+    { term: 'Nyashinski Malaika', country: 'KE' },
+    { term: 'Moses Bliss', country: 'NG' },
+  ],
+  throwbacks: [
+    { term: 'Akon', country: 'US' },
+    { term: 'Beyonce', country: 'US' },
+    { term: 'P Square', country: 'NG' },
+    { term: 'Sauti Sol', country: 'KE' },
+    { term: 'Ne-Yo', country: 'US' },
+    { term: 'Alicia Keys', country: 'US' },
+    { term: '50 Cent', country: 'US' },
+    { term: 'Nameless Kenya', country: 'KE' },
+  ],
 };
 
 function normalizeItunesResult(item: Record<string, unknown>): NormalizedMusicTrack | null {
@@ -589,8 +649,8 @@ async function handleMusicLookupRequest(req: express.Request, res: express.Respo
 // ---------------------------------------------------------------------------
 // Server-side non-chatbot AI Engine (Gemini via @google/genai Interactions)
 // ---------------------------------------------------------------------------
-const AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'];
-const AI_ATTEMPT_TIMEOUT_MS = 12_000;
+const AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
+const AI_ATTEMPT_TIMEOUT_MS = 14_000;
 const AI_RATE_WINDOW_MS = 60_000;
 const AI_RATE_MAX_REQUESTS = 40;
 const aiRateBuckets = new Map<string, number[]>();
@@ -1737,11 +1797,18 @@ async function handleAiImposter(req: express.Request, res: express.Response): Pr
     }
 
     const packGuide: Record<string, string> = {
+      football: 'Football & soccer: famous clubs, legendary & current players, World Cup & Champions League moments, stadiums, positions, referees, tactics, trophies, Kenyan/African football icons.',
+      movies: 'Movies & TV series: iconic Hollywood blockbusters, superhero films, anime, Netflix series, Nollywood hits, animation classics, famous movie genres & cinema culture.',
       kenya: 'Kenyan everyday life, food, matatu culture, counties, landmarks, slang, celebrities, sports.',
+      music: 'Music & artists: global & African stars, Afrobeats, Gengetone, Amapiano, hip-hop, instruments, concerts, viral hits & studio culture.',
       food: 'Popular dishes, street food, drinks, fruits, snacks (mix East African + global).',
+      places: 'Famous cities, landmarks, beaches, countries, stadiums, islands, natural wonders.',
+      tech: 'Video games, consoles, social media apps, smartphones, AI, streaming, gadgets & internet culture.',
+      animals: 'Safari wildlife, big cats, ocean creatures, birds, reptiles, pets & African nature icons.',
+      campus: 'School & university life, hostels, exams, lectures, everyday gadgets, weekend plans & careers.',
+      brands: 'Famous global sneakers, cars, fashion labels, sports brands, tech companies & fast food chains.',
       pop: 'Movies, artists, apps, football clubs, viral trends, social media culture.',
-      places: 'Famous cities, landmarks, beaches, countries, stadiums, islands.',
-      mixed: 'Fun everyday social mix across Kenya & East Africa culture, food, places, sports, music, and pop culture.',
+      mixed: 'Fun everyday social mix across football, movies & series, Kenya & East Africa culture, music, food, places, tech, gaming, animals, and brands.',
     };
 
     const parsed = await runAiJson<{
@@ -2037,11 +2104,19 @@ async function handleAiDuelAssist(req: express.Request, res: express.Response): 
       });
 
       let hint = String(parsed.hint ?? '').trim().slice(0, 140);
-      // Safety strip if model leaked title/artist
-      const lowerTitle = title.toLowerCase();
-      const lowerArtist = artist.toLowerCase();
-      if (!hint || hint.toLowerCase().includes(lowerTitle) || hint.toLowerCase().includes(lowerArtist)) {
-        hint = `Popular ${region || 'hit'} track — listen closely to the chorus rhythm!`;
+      // Safety strip if model leaked title/artist words
+      const leakWords = `${title} ${artist}`
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 4);
+      const hintLower = hint.toLowerCase();
+      const leaked =
+        hintLower.includes(title.toLowerCase()) ||
+        hintLower.includes(artist.toLowerCase()) ||
+        leakWords.some((w) => new RegExp(`\\b${w}\\b`, 'i').test(hintLower));
+      if (!hint || leaked) {
+        hint = `Popular ${region || 'hit'} track — listen closely to the vocals and hook!`;
       }
       res.json({ hint });
       return;
@@ -2140,9 +2215,17 @@ async function startServer(): Promise<void> {
     void handleAiVisionCaption(req, res);
   });
 
-  // Allow up to ~160 excluded question strings for zero-repeat AI game quizzes
+  // Allow up to ~160 excluded question strings for zero-repeat AI game quizzes & duels
   app.post('/api/ai/game-quiz', express.json({ limit: '64kb' }), (req, res) => {
     void handleAiGameQuiz(req, res);
+  });
+
+  app.post('/api/ai/imposter', express.json({ limit: '64kb' }), (req, res) => {
+    void handleAiImposter(req, res);
+  });
+
+  app.post('/api/ai/duel-assist', express.json({ limit: '64kb' }), (req, res) => {
+    void handleAiDuelAssist(req, res);
   });
 
   app.use(express.json({ limit: '16kb' }));
@@ -2185,14 +2268,6 @@ async function startServer(): Promise<void> {
 
   app.post('/api/ai/game-predict', (req, res) => {
     void handleAiGamePredict(req, res);
-  });
-
-  app.post('/api/ai/imposter', (req, res) => {
-    void handleAiImposter(req, res);
-  });
-
-  app.post('/api/ai/duel-assist', (req, res) => {
-    void handleAiDuelAssist(req, res);
   });
 
   if (process.env.NODE_ENV !== 'production') {
