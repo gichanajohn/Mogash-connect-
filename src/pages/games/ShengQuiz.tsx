@@ -25,6 +25,7 @@ import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
 import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useAuth } from '../../hooks/useAuth';
+import { useToast } from '../../hooks/useToast';
 import {
   buildShengDistractors,
   csvEntriesToGamePrompts,
@@ -112,6 +113,7 @@ export function ShengQuiz() {
   const [searchParams] = useSearchParams();
   const paramGameId = searchParams.get('gameId') ?? '';
   const { user } = useAuth();
+  const { showToast } = useToast();
 
   const [gameId, setGameId] = useState(paramGameId);
   const [gameName, setGameName] = useState('Sheng Quiz');
@@ -400,15 +402,20 @@ export function ShengQuiz() {
         setRounds(freshRounds);
         setRoundIdx(0);
         setScore(0);
+        setStreak(0);
+        setPeakStreak(0);
         setSelectedOption(null);
         setTimedOut(false);
         setTimeLeft(SECONDS_PER_QUESTION);
         setFinished(false);
         setIsNewBest(false);
+        showToast('AI Fresh Sheng round ready!', 'success');
       } else {
+        showToast('Using a curated Sheng round right now.', 'info');
         handlePlayAgain();
       }
     } catch {
+      showToast('Using a curated Sheng round right now.', 'info');
       handlePlayAgain();
     } finally {
       setAiFreshLoading(false);

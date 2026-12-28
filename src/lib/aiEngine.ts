@@ -78,7 +78,7 @@ async function fetchWithTimeout(
 async function callAiEndpoint<T>(
   path: string,
   payload: Record<string, unknown>,
-  timeoutMs = 20_000
+  timeoutMs = 35_000
 ): Promise<T> {
   let token = await getAccessToken(false);
   let lastError: Error | null = null;
@@ -196,7 +196,7 @@ export async function generateCaptionFromPhotoWithAi(params: {
       hint: params.hint,
       location: params.location,
     },
-    26_000
+    42_000
   );
 }
 
@@ -386,7 +386,7 @@ export async function generateAiGameQuiz(params: {
       excludeQuestions: mergedExcludes,
       excludeAnswers: mergedExcludeAnswers,
     },
-    28_000
+    42_000
   );
 }
 

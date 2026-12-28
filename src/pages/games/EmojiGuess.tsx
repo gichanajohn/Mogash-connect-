@@ -11,6 +11,7 @@ import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
 import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useAuth } from '../../hooks/useAuth';
+import { useToast } from '../../hooks/useToast';
 import {
   generateAiGameQuiz,
   getAiEmojiHint,
@@ -52,6 +53,7 @@ export function EmojiGuess() {
   const [searchParams] = useSearchParams();
   const paramGameId = searchParams.get('gameId') ?? '';
   const { user } = useAuth();
+  const { showToast } = useToast();
 
   const [gameId, setGameId] = useState(paramGameId);
   const [gameName, setGameName] = useState('Emoji Guess');
@@ -314,10 +316,13 @@ export function EmojiGuess() {
         setRoundResult(null);
         setFinished(false);
         setIsNewBest(false);
+        showToast('AI Fresh Emoji puzzles ready!', 'success');
       } else {
+        showToast('Using a curated emoji round right now.', 'info');
         handlePlayAgain();
       }
     } catch {
+      showToast('Using a curated emoji round right now.', 'info');
       handlePlayAgain();
     } finally {
       setAiFreshLoading(false);

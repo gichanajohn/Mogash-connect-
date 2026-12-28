@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { GamesLiveStreamSwitch } from '../../components/admin/GamesLiveStreamSwitch';
 import { StorageCard } from '../../components/admin/StorageCard';
 import { useToast } from '../../hooks/useToast';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
@@ -293,6 +294,9 @@ export function AdminDashboard({
           <span>{pullOffset > 20 ? 'Release…' : 'Refresh'}</span>
         </button>
       </div>
+
+      {/* Global Games Live Stream On/Off Switch */}
+      <GamesLiveStreamSwitch />
 
       {/* Tournament Live Studio Box */}
       <button

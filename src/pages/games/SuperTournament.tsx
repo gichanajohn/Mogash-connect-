@@ -45,6 +45,7 @@ import { playRoundClearSfx, playVictorySfx } from '../../lib/duelAudio';
 import { preloadGameImage } from '../../lib/gameMediaPreload';
 import { AdminTournamentLive } from '../admin/TournamentLive';
 import { useAuth } from '../../hooks/useAuth';
+import { useGamesLiveStreamFlag } from '../../hooks/useGamesLiveStreamFlag';
 import { useTournamentLiveCam } from '../../hooks/useTournamentLiveCam';
 import { useTournamentPeerReceivers } from '../../hooks/useTournamentPeerReceivers';
 import {
@@ -295,6 +296,7 @@ export function SuperTournament() {
   const [memberResults, setMemberResults] = useState<SearchableMember[]>([]);
   const [memberLoading, setMemberLoading] = useState(false);
   const [modBusyId, setModBusyId] = useState<string | null>(null);
+  const { enabled: gamesLiveStreamEnabled } = useGamesLiveStreamFlag();
   const [liveStudioOpen, setLiveStudioOpen] = useState(false);
   const [roundHistory, setRoundHistory] = useState<RoundHistoryRow[]>([]);
   const [roundHistoryError, setRoundHistoryError] = useState<string>('');
@@ -651,8 +653,8 @@ export function SuperTournament() {
   const isModerator = Boolean(room && user && room.moderator_id && room.moderator_id === user.id);
   const canManageRoom = isCreator || isModerator || isFounder;
   const canAssignMod = isCreator || isFounder;
-  // Every playing participant + hosts/co-hosts/admins can open the Live Studio & recording tools
-  const canAccessStudio = Boolean(myPlayer || canManageRoom);
+  // Every playing participant + hosts/co-hosts/admins can open the Live Studio & recording tools (when enabled by Admin)
+  const canAccessStudio = gamesLiveStreamEnabled && Boolean(myPlayer || canManageRoom);
   const moderatorPlayer = useMemo(
     () =>
       room?.moderator_id ? players.find((p) => p.user_id === room.moderator_id) ?? null : null,
@@ -683,11 +685,19 @@ export function SuperTournament() {
     userId: user?.id ?? null,
     displayName: myLiveDisplayName,
     avatarUrl: myPlayer?.avatar_url,
+    enabled: gamesLiveStreamEnabled,
   });
   const peerRx = useTournamentPeerReceivers({
     tournamentId: activeId && room ? room.id : null,
     userId: user?.id ?? null,
+    enabled: gamesLiveStreamEnabled,
   });
+
+  useEffect(() => {
+    if (!gamesLiveStreamEnabled && liveStudioOpen) {
+      setLiveStudioOpen(false);
+    }
+  }, [gamesLiveStreamEnabled, liveStudioOpen]);
 
   // Start playing current synchronized round (brand-new questions with 0% overlap with solo games)
   const beginKnockoutRound = useCallback(async () => {
@@ -764,7 +774,7 @@ export function SuperTournament() {
                 excludeAnswers: excludeAList,
               });
               const timeoutPromise = new Promise<null>((resolve) =>
-                window.setTimeout(() => resolve(null), 11000)
+                window.setTimeout(() => resolve(null), 18000)
               );
               const aiRes = await Promise.race([aiPromise, timeoutPromise]);
               if (aiRes && Array.isArray(aiRes.questions) && aiRes.questions.length > 0) {
@@ -1404,7 +1414,7 @@ export function SuperTournament() {
   const lastChallengeEmitRef = useRef<number>(0);
 
   useEffect(() => {
-    if (!room || playingRoundNum === null || !isSupabaseConfigured || !user) {
+    if (!gamesLiveStreamEnabled || !room || playingRoundNum === null || !isSupabaseConfigured || !user) {
       if (liveChallengeChannelRef.current) {
         void supabase.removeChannel(liveChallengeChannelRef.current);
         liveChallengeChannelRef.current = null;
@@ -1420,7 +1430,7 @@ export function SuperTournament() {
       void supabase.removeChannel(ch);
       liveChallengeChannelRef.current = null;
     };
-  }, [playingRoundNum, room, user]);
+  }, [gamesLiveStreamEnabled, playingRoundNum, room, user]);
 
   useEffect(() => {
     const ch = liveChallengeChannelRef.current;
@@ -2274,7 +2284,7 @@ export function SuperTournament() {
                   </span>
                 </div>
 
-                {user && (
+                {gamesLiveStreamEnabled && user && (
                   <DualFaceStreamStrip
                     compact
                     myUserId={user.id}
@@ -2364,7 +2374,7 @@ export function SuperTournament() {
                   <span className="text-[#F59E0B] font-extrabold">{roundScore} pts</span>
                 </div>
 
-                {user && (
+                {gamesLiveStreamEnabled && user && (
                   <DualFaceStreamStrip
                     compact
                     myUserId={user.id}
@@ -3368,7 +3378,7 @@ export function SuperTournament() {
               )}
 
               {/* Symmetrical 2-Face Live Stream (Creator + Opponent faces & voices) + Recording Studio */}
-              {user && (
+              {gamesLiveStreamEnabled && user && (
                 <DualFaceStreamStrip
                   myUserId={user.id}
                   myDisplayName={myLiveDisplayName}
@@ -4316,8 +4326,8 @@ export function SuperTournament() {
         )}
       </AnimatePresence>
 
-      {/* Live Studio & Video Recording Modal (Available to all playing participants & hosts) */}
-      {liveStudioOpen && room && (
+      {/* Live Studio & Video Recording Modal (Available to all playing participants & hosts when enabled) */}
+      {gamesLiveStreamEnabled && liveStudioOpen && room && (
         <div className="fixed inset-0 z-50 flex justify-center bg-[#0B0B12]/90 backdrop-blur-sm overflow-y-auto p-3 sm:p-5">
           <div className="w-full max-w-[480px] rounded-3xl border border-black/10 dark:border-white/10 bg-[#F6F6FA] dark:bg-[#0B0B12] p-4 shadow-2xl my-auto">
             <AdminTournamentLive

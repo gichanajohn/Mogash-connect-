@@ -249,7 +249,10 @@ export function CaptionThis() {
   const selectChallenge = (id: string) => {
     setSelectedChallengeId(id);
     setTab('play');
-    setSearchParams({ challenge: id }, { replace: true });
+    const next = new URLSearchParams(searchParams);
+    next.set('challenge', id);
+    next.delete('tab');
+    setSearchParams(next, { replace: true });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -369,7 +372,10 @@ export function CaptionThis() {
           gameId="caption"
           gameTitle="Caption This"
           gameRoute="/games/caption-this"
-          myScore={0}
+          myScore={
+            (detail?.submissions.find((s) => s.is_mine)?.votes_count ?? 0) * 10 +
+            (detail?.submissions.some((s) => s.is_mine) ? 10 : 0)
+          }
           compact
         />
         {!isSupabaseConfigured ? (

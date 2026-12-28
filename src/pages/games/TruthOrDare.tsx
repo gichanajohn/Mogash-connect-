@@ -55,6 +55,7 @@ export function TruthOrDare() {
   const [topPlayersOpen, setTopPlayersOpen] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
   const [freshPercent, setFreshPercent] = useState(100);
+  const [cardsPlayed, setCardsPlayed] = useState(0);
   const { showToast } = useToast();
 
   const loadPrompts = useCallback(async () => {
@@ -128,6 +129,7 @@ export function TruthOrDare() {
     const chosen = freshPicked[0] ?? pool[Math.floor(Math.random() * pool.length)];
     usedTruthIdsRef.current.add(chosen.id);
     if (kind === 'dare') usedDareIdsRef.current.add(chosen.id);
+    setCardsPlayed((c) => c + 1);
     recordGameUsedItem('truth_or_dare', chosen.prompt);
     setFreshPercent(getGameFreshnessStats('truth_or_dare', truths.length + dares.length).freshPercent);
 
@@ -176,6 +178,7 @@ export function TruthOrDare() {
       setCurrentKind(kind);
       window.setTimeout(() => {
         setCurrentPrompt(created);
+        setCardsPlayed((c) => c + 1);
         setSpinning(false);
       }, 360);
     } catch {
@@ -220,13 +223,13 @@ export function TruthOrDare() {
           <PartyToolkitPanel
             gameTitle="Truth or Dare"
             gameRoute="/games/truth-or-dare"
-            cardsPlayed={usedTruthIdsRef.current.size}
+            cardsPlayed={cardsPlayed}
           />
           <QuickLiveRoomBar
             gameId="truth-or-dare"
             gameTitle="Truth or Dare"
             gameRoute="/games/truth-or-dare"
-            myScore={usedTruthIdsRef.current.size}
+            myScore={cardsPlayed}
             compact
           />
           {loading ? (

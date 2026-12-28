@@ -42,8 +42,10 @@ export function useTournamentLiveCam(params: {
   displayName: string;
   avatarUrl?: string | null;
   presetId?: CompressionPresetId;
+  enabled?: boolean;
 }): TournamentLiveCamState {
-  const { tournamentId, userId, displayName, avatarUrl, presetId = 'balanced' } = params;
+  const { tournamentId, userId, displayName, avatarUrl, presetId = 'balanced', enabled = true } =
+    params;
 
   const [camActive, setCamActive] = useState(false);
   const [micActive, setMicActive] = useState(false);
@@ -113,6 +115,12 @@ export function useTournamentLiveCam(params: {
       bus.release();
     }
   }, [userId]);
+
+  useEffect(() => {
+    if (!enabled) {
+      stopCamera();
+    }
+  }, [enabled, stopCamera]);
 
   useEffect(() => {
     return () => {
@@ -186,6 +194,10 @@ export function useTournamentLiveCam(params: {
   );
 
   const startCamera = useCallback(async () => {
+    if (!enabled) {
+      setErrorText('Live stream is currently turned off by Admin.');
+      return;
+    }
     if (!tournamentId || !userId || !isSupabaseConfigured || !navigator.mediaDevices?.getUserMedia) {
       setErrorText('Camera is not supported on this browser.');
       return;

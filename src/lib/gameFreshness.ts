@@ -284,16 +284,293 @@ export function getGamePersonalBest(gameId: ArcadeGameId): GamePersonalBest {
   }
 }
 
+export interface DailyArcadeDef {
+  id: ArcadeGameId;
+  title: string;
+  route: string;
+  goal: string;
+  targetScore: number;
+  xpBonus: number;
+}
+
+export const DAILY_ARCADE_ROTATION: DailyArcadeDef[] = [
+  {
+    id: 'trivia',
+    title: 'Trivia Master',
+    route: '/games/trivia-master',
+    goal: 'Score 80+ pts today for +50 XP',
+    targetScore: 80,
+    xpBonus: 50,
+  },
+  {
+    id: 'sheng',
+    title: 'Sheng Quiz',
+    route: '/games/sheng-quiz',
+    goal: 'Score 60+ pts in Nairobi slang today for +50 XP',
+    targetScore: 60,
+    xpBonus: 50,
+  },
+  {
+    id: 'emoji',
+    title: 'Emoji Guess',
+    route: '/games/emoji-guess',
+    goal: 'Score 50+ pts decoding emojis today for +50 XP',
+    targetScore: 50,
+    xpBonus: 50,
+  },
+  {
+    id: 'footballer',
+    title: 'Guess Footballer',
+    route: '/games/guess-footballer',
+    goal: 'Score 60+ pts in one footballer run for +50 XP',
+    targetScore: 60,
+    xpBonus: 50,
+  },
+  {
+    id: 'tap_battle',
+    title: 'Tap Battle',
+    route: '/games/tap-battle',
+    goal: 'Hit 40+ taps in 10 seconds today for +50 XP',
+    targetScore: 40,
+    xpBonus: 50,
+  },
+  {
+    id: 'arena',
+    title: 'Guess Arena',
+    route: '/games/guess-arena',
+    goal: 'Score 60+ pts in a visual blitz round for +50 XP',
+    targetScore: 60,
+    xpBonus: 50,
+  },
+];
+
+const DAILY_ARCADE_STORAGE_KEY = 'tc_daily_arcade_v1';
+
+export interface DailyArcadeProgress {
+  date: string;
+  gameId: ArcadeGameId;
+  todayBestScore: number;
+  completed: boolean;
+  claimed: boolean;
+  xpAwarded: number;
+}
+
+export function getUtcDateKey(date = new Date()): string {
+  return date.toISOString().slice(0, 10);
+}
+
+export function getTodayDailyArcadeDef(now = new Date()): DailyArcadeDef {
+  const dayIndex = Math.floor(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 86400000
+  );
+  return DAILY_ARCADE_ROTATION[dayIndex % DAILY_ARCADE_ROTATION.length];
+}
+
+function dispatchDailyArcadeEvent(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('tc:daily-arcade-updated'));
+  }
+}
+
+export function getDailyArcadeLocalState(): DailyArcadeProgress {
+  const today = getTodayDailyArcadeDef();
+  const dateKey = getUtcDateKey();
+  const fallback: DailyArcadeProgress = {
+    date: dateKey,
+    gameId: today.id,
+    todayBestScore: 0,
+    completed: false,
+    claimed: false,
+    xpAwarded: 0,
+  };
+  if (typeof window === 'undefined') return fallback;
+  try {
+    const raw = window.localStorage.getItem(DAILY_ARCADE_STORAGE_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as Partial<DailyArcadeProgress>;
+    if (parsed.date !== dateKey || parsed.gameId !== today.id) return fallback;
+    const bestToday = Math.max(0, Number(parsed.todayBestScore ?? 0) || 0);
+    return {
+      date: dateKey,
+      gameId: today.id,
+      todayBestScore: bestToday,
+      completed: Boolean(parsed.completed) || bestToday >= today.targetScore,
+      claimed: Boolean(parsed.claimed),
+      xpAwarded: Math.max(0, Number(parsed.xpAwarded ?? 0) || 0),
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function writeDailyArcadeLocalState(state: DailyArcadeProgress): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(DAILY_ARCADE_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage errors
+  }
+  dispatchDailyArcadeEvent();
+}
+
+export async function claimDailyArcadeChallenge(
+  gameId: ArcadeGameId,
+  score: number
+): Promise<{ claimed: boolean; alreadyClaimed: boolean; xpAwarded: number }> {
+  const today = getTodayDailyArcadeDef();
+  const dateKey = getUtcDateKey();
+  const prev = getDailyArcadeLocalState();
+  const cleanScore = Math.max(0, Math.round(score));
+
+  if (gameId !== today.id || cleanScore < today.targetScore) {
+    return { claimed: false, alreadyClaimed: false, xpAwarded: 0 };
+  }
+
+  // Persist locally right away so progress displays cleanly even if offline
+  writeDailyArcadeLocalState({
+    date: dateKey,
+    gameId: today.id,
+    todayBestScore: Math.max(prev.todayBestScore, cleanScore),
+    completed: true,
+    claimed: prev.claimed,
+    xpAwarded: prev.xpAwarded,
+  });
+
+  if (!isSupabaseConfigured) {
+    return { claimed: false, alreadyClaimed: prev.claimed, xpAwarded: 0 };
+  }
+
+  try {
+    const { data: authData } = await supabase.auth.getUser();
+    const userId = authData?.user?.id;
+    if (!userId) {
+      return { claimed: false, alreadyClaimed: false, xpAwarded: 0 };
+    }
+
+    const { data, error } = await supabase.rpc('claim_daily_arcade_challenge', {
+      p_game_id: today.id,
+      p_score: cleanScore,
+    });
+
+    if (!error && data && typeof data === 'object') {
+      const rec = data as Record<string, unknown>;
+      const claimedNow = Boolean(rec.claimed);
+      const alreadyClaimed = Boolean(rec.already_claimed);
+      const xpAwarded = Number(rec.xp_awarded ?? (claimedNow ? today.xpBonus : 0)) || 0;
+      writeDailyArcadeLocalState({
+        date: dateKey,
+        gameId: today.id,
+        todayBestScore: Math.max(prev.todayBestScore, cleanScore),
+        completed: true,
+        claimed: claimedNow || alreadyClaimed,
+        xpAwarded: Math.max(prev.xpAwarded, xpAwarded || today.xpBonus),
+      });
+      if (claimedNow && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('tc:xp-refresh'));
+      }
+      return { claimed: claimedNow, alreadyClaimed, xpAwarded };
+    }
+
+    // Fallback if new RPC hasn't been applied yet: try writing to daily_arcade_claims directly
+    const { data: existingClaim } = await supabase
+      .from('daily_arcade_claims')
+      .select('xp_bonus')
+      .eq('user_id', userId)
+      .eq('challenge_date', dateKey)
+      .maybeSingle();
+
+    if (existingClaim) {
+      writeDailyArcadeLocalState({
+        date: dateKey,
+        gameId: today.id,
+        todayBestScore: Math.max(prev.todayBestScore, cleanScore),
+        completed: true,
+        claimed: true,
+        xpAwarded: Number((existingClaim as { xp_bonus?: number }).xp_bonus ?? today.xpBonus) || today.xpBonus,
+      });
+      return { claimed: false, alreadyClaimed: true, xpAwarded: 0 };
+    }
+
+    const { error: insertErr } = await supabase.from('daily_arcade_claims').insert({
+      user_id: userId,
+      challenge_date: dateKey,
+      game_id: today.id,
+      score: cleanScore,
+      xp_bonus: today.xpBonus,
+    });
+
+    if (!insertErr) {
+      writeDailyArcadeLocalState({
+        date: dateKey,
+        gameId: today.id,
+        todayBestScore: Math.max(prev.todayBestScore, cleanScore),
+        completed: true,
+        claimed: true,
+        xpAwarded: today.xpBonus,
+      });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('tc:xp-refresh'));
+      }
+      return { claimed: true, alreadyClaimed: false, xpAwarded: today.xpBonus };
+    }
+  } catch {
+    // Graceful fallback: local completion stays saved
+  }
+
+  return { claimed: false, alreadyClaimed: prev.claimed, xpAwarded: 0 };
+}
+
+export async function fetchDailyArcadeStatus(): Promise<DailyArcadeProgress> {
+  const local = getDailyArcadeLocalState();
+  if (!isSupabaseConfigured) return local;
+
+  try {
+    const { data: authData } = await supabase.auth.getUser();
+    const userId = authData?.user?.id;
+    if (!userId) return local;
+
+    const { data, error } = await supabase
+      .from('daily_arcade_claims')
+      .select('game_id, score, xp_bonus')
+      .eq('user_id', userId)
+      .eq('challenge_date', local.date)
+      .maybeSingle();
+
+    if (!error && data) {
+      const rec = data as { game_id?: string; score?: number; xp_bonus?: number };
+      const merged: DailyArcadeProgress = {
+        date: local.date,
+        gameId: local.gameId,
+        todayBestScore: Math.max(local.todayBestScore, Number(rec.score ?? 0) || 0),
+        completed: true,
+        claimed: true,
+        xpAwarded: Number(rec.xp_bonus ?? 50) || 50,
+      };
+      writeDailyArcadeLocalState(merged);
+      return merged;
+    }
+  } catch {
+    // ignore if table not present yet
+  }
+  return local;
+}
+
 export function saveGamePersonalBest(
   gameId: ArcadeGameId,
   score: number,
   peakStreak: number
-): { isNewBestScore: boolean; isNewBestStreak: boolean; best: GamePersonalBest } {
+): {
+  isNewBestScore: boolean;
+  isNewBestStreak: boolean;
+  best: GamePersonalBest;
+  dailyChallengeCompleted: boolean;
+} {
   const prev = getGamePersonalBest(gameId);
-  const isNewBestScore = score > prev.bestScore;
+  const cleanScore = Math.max(0, Math.round(score));
+  const isNewBestScore = cleanScore > prev.bestScore;
   const isNewBestStreak = peakStreak > prev.bestStreak;
   const best: GamePersonalBest = {
-    bestScore: Math.max(prev.bestScore, score),
+    bestScore: Math.max(prev.bestScore, cleanScore),
     bestStreak: Math.max(prev.bestStreak, peakStreak),
     gamesPlayed: prev.gamesPlayed + 1,
     lastPlayedAt: new Date().toISOString(),
@@ -304,19 +581,42 @@ export function saveGamePersonalBest(
     // ignore storage errors
   }
 
+  // Track today's Daily Arcade Challenge progress & auto-claim +50 XP when target is hit
+  const todayDaily = getTodayDailyArcadeDef();
+  let dailyChallengeCompleted = false;
+  if (gameId === todayDaily.id) {
+    const prevDaily = getDailyArcadeLocalState();
+    const nextTodayBest = Math.max(prevDaily.todayBestScore, cleanScore);
+    const metTarget = nextTodayBest >= todayDaily.targetScore;
+    dailyChallengeCompleted = metTarget && !prevDaily.completed;
+
+    writeDailyArcadeLocalState({
+      date: prevDaily.date,
+      gameId: todayDaily.id,
+      todayBestScore: nextTodayBest,
+      completed: metTarget || prevDaily.completed,
+      claimed: prevDaily.claimed,
+      xpAwarded: prevDaily.xpAwarded,
+    });
+
+    if (metTarget && !prevDaily.claimed) {
+      void claimDailyArcadeChallenge(gameId, nextTodayBest);
+    }
+  }
+
   // Non-blocking cross-device cloud sync when authenticated & SQL migration is applied
-  if (isSupabaseConfigured && score > 0) {
+  if (isSupabaseConfigured && cleanScore > 0) {
     void supabase.auth.getUser().then(({ data }) => {
       if (!data?.user) return;
       void supabase.rpc('upsert_user_game_best', {
         p_game_id: gameId,
-        p_score: Math.round(score),
+        p_score: cleanScore,
         p_peak_streak: Math.round(peakStreak),
       });
     });
   }
 
-  return { isNewBestScore, isNewBestStreak, best };
+  return { isNewBestScore, isNewBestStreak, best, dailyChallengeCompleted };
 }
 
 /**

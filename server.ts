@@ -70,7 +70,56 @@ function buildFallbackMeteredIceServers(username: string, credential: string): S
   ];
 }
 
-async function verifySupabaseUser(authHeader: string): Promise<{ id: string } | null> {
+const FOUNDER_EMAIL = 'mogakatheophilus310@gmail.com';
+const FEATURE_FLAGS_DIR = path.resolve(__dirname, '.data');
+const FEATURE_FLAGS_FILE = path.resolve(FEATURE_FLAGS_DIR, 'feature_flags.json');
+
+interface GamesLiveStreamFlagRecord {
+  enabled: boolean;
+  updatedAt: number;
+}
+
+let gamesLiveStreamCache: GamesLiveStreamFlagRecord | null = null;
+
+function readGamesLiveStreamFlag(): GamesLiveStreamFlagRecord {
+  if (gamesLiveStreamCache) return gamesLiveStreamCache;
+  try {
+    if (fs.existsSync(FEATURE_FLAGS_FILE)) {
+      const raw = fs.readFileSync(FEATURE_FLAGS_FILE, 'utf8');
+      const parsed = JSON.parse(raw) as Partial<GamesLiveStreamFlagRecord>;
+      if (typeof parsed.enabled === 'boolean') {
+        gamesLiveStreamCache = {
+          enabled: parsed.enabled,
+          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
+        };
+        return gamesLiveStreamCache;
+      }
+    }
+  } catch {
+    // ignore read/parse error and fallback to default enabled state
+  }
+  gamesLiveStreamCache = { enabled: true, updatedAt: 0 };
+  return gamesLiveStreamCache;
+}
+
+function writeGamesLiveStreamFlag(enabled: boolean): GamesLiveStreamFlagRecord {
+  const next: GamesLiveStreamFlagRecord = {
+    enabled,
+    updatedAt: Date.now(),
+  };
+  gamesLiveStreamCache = next;
+  try {
+    fs.mkdirSync(FEATURE_FLAGS_DIR, { recursive: true });
+    fs.writeFileSync(FEATURE_FLAGS_FILE, JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    // keep in-memory cache if disk write is restricted
+  }
+  return next;
+}
+
+async function verifySupabaseUser(
+  authHeader: string
+): Promise<{ id: string; email: string } | null> {
   if (!authHeader.toLowerCase().startsWith('bearer ')) return null;
   const supabaseUrl = (
     process.env.SUPABASE_URL ||
@@ -89,17 +138,79 @@ async function verifySupabaseUser(authHeader: string): Promise<{ id: string } | 
   try {
     const res = await fetch(`${supabaseUrl}/auth/v1/user`, {
       method: 'GET',
+      signal: AbortSignal.timeout(8_000),
       headers: {
         Authorization: authHeader,
         apikey: apiKey,
       },
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { id?: string };
-    return data?.id ? { id: String(data.id) } : null;
+    const data = (await res.json()) as { id?: string; email?: string };
+    return data?.id
+      ? {
+          id: String(data.id),
+          email: typeof data.email === 'string' ? data.email.trim().toLowerCase() : '',
+        }
+      : null;
   } catch {
     return null;
   }
+}
+
+async function handleGetGamesLiveStreamFlag(
+  _req: express.Request,
+  res: express.Response
+): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(readGamesLiveStreamFlag());
+}
+
+async function handleSetGamesLiveStreamFlag(
+  req: express.Request,
+  res: express.Response
+): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Vary', 'Origin');
+
+  const reqOrigin = req.headers.origin;
+  if (typeof reqOrigin === 'string') {
+    try {
+      const parsedOrigin = new URL(reqOrigin);
+      const isAllowedScheme =
+        parsedOrigin.protocol === 'https:' ||
+        parsedOrigin.hostname === 'localhost' ||
+        parsedOrigin.hostname === '127.0.0.1';
+      if (!isAllowedScheme) {
+        res.status(403).json({ error: 'forbidden_origin' });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', parsedOrigin.origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    } catch {
+      res.status(403).json({ error: 'forbidden_origin' });
+      return;
+    }
+  }
+
+  const authHeader = String(req.headers.authorization || '');
+  const user = await verifySupabaseUser(authHeader);
+  if (!user) {
+    res.status(401).json({ error: 'unauthorized', message: 'Sign in required.' });
+    return;
+  }
+  if (user.email !== FOUNDER_EMAIL) {
+    res.status(403).json({ error: 'forbidden', message: 'Founder Admin only.' });
+    return;
+  }
+
+  const body = req.body as { enabled?: unknown } | undefined;
+  if (!body || typeof body.enabled !== 'boolean') {
+    res.status(400).json({ error: 'invalid_payload', message: 'Expected boolean enabled flag.' });
+    return;
+  }
+
+  const saved = writeGamesLiveStreamFlag(body.enabled);
+  res.json({ ok: true, enabled: saved.enabled, updatedAt: saved.updatedAt });
 }
 
 async function handleTurnCredentialsRequest(
@@ -649,9 +760,9 @@ async function handleMusicLookupRequest(req: express.Request, res: express.Respo
 // ---------------------------------------------------------------------------
 // Server-side non-chatbot AI Engine (Gemini via @google/genai Interactions)
 // ---------------------------------------------------------------------------
-const AI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.5-flash'];
-const AI_ATTEMPT_TIMEOUT_MS = 10_000;
-const AI_FALLBACK_TIMEOUT_MS = 18_000;
+const AI_MODELS = ['gemini-helium', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+const AI_ATTEMPT_TIMEOUT_MS = 18_000;
+const AI_FALLBACK_TIMEOUT_MS = 22_000;
 const AI_RATE_WINDOW_MS = 60_000;
 const AI_RATE_MAX_REQUESTS = 40;
 let cachedGeminiClient: GoogleGenAI | null = null;
@@ -715,27 +826,21 @@ async function authorizeAiRequest(
   res.setHeader('Vary', 'Origin');
 
   const reqOrigin = req.headers.origin;
-  const forwardedHosts = String(req.headers['x-forwarded-host'] || '')
-    .split(',')
-    .map((h) => h.trim().toLowerCase())
-    .filter(Boolean);
-  const directHost = String(req.headers.host || '').trim().toLowerCase();
-  if (typeof reqOrigin === 'string' && (forwardedHosts.length > 0 || directHost)) {
+  if (typeof reqOrigin === 'string') {
     try {
       const parsedOrigin = new URL(reqOrigin);
-      const originHost = parsedOrigin.host.toLowerCase();
-      const allowedHosts = new Set([...forwardedHosts, directHost].filter(Boolean));
-      const isSameCloudPreview =
-        originHost.endsWith('.run.app') &&
-        (allowedHosts.has(originHost) ||
-          directHost.startsWith('localhost') ||
-          directHost.startsWith('127.0.0.1') ||
-          forwardedHosts.some((h) => h.endsWith('.run.app')));
-      if (!allowedHosts.has(originHost) && !isSameCloudPreview) {
+      const isAllowedScheme =
+        parsedOrigin.protocol === 'https:' ||
+        parsedOrigin.protocol === 'capacitor:' ||
+        parsedOrigin.protocol === 'ionic:' ||
+        parsedOrigin.hostname === 'localhost' ||
+        parsedOrigin.hostname === '127.0.0.1';
+      if (!isAllowedScheme) {
         res.status(403).json({ error: 'forbidden_origin', message: 'Origin not allowed.' });
         return null;
       }
       res.setHeader('Access-Control-Allow-Origin', parsedOrigin.origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     } catch {
       res.status(403).json({ error: 'forbidden_origin', message: 'Invalid origin.' });
       return null;
@@ -815,6 +920,25 @@ function extractInteractionText(interaction: unknown): string {
   if (typeof rec.output_text === 'string' && rec.output_text.trim()) {
     return rec.output_text;
   }
+  if (Array.isArray(rec.outputs)) {
+    const joined = rec.outputs
+      .map((item) => {
+        if (!item || typeof item !== 'object') return '';
+        const part = item as Record<string, unknown>;
+        if (part.type === 'text' && typeof part.text === 'string') return part.text;
+        if (Array.isArray(part.content)) {
+          return part.content
+            .map((sub) => {
+              const s = sub as Record<string, unknown> | undefined;
+              return s?.type === 'text' && typeof s.text === 'string' ? s.text : '';
+            })
+            .join('');
+        }
+        return '';
+      })
+      .join('');
+    if (joined.trim()) return joined;
+  }
   if (Array.isArray(rec.steps)) {
     for (let i = rec.steps.length - 1; i >= 0; i--) {
       const step = rec.steps[i] as Record<string, unknown> | undefined;
@@ -840,10 +964,16 @@ async function runAiJson<T>(
     schema: Record<string, unknown>;
   }
 ): Promise<T> {
-  const attempts: Array<{ model: string; minimalThinking: boolean; timeoutMs: number }> = [
-    { model: AI_MODELS[0], minimalThinking: true, timeoutMs: AI_ATTEMPT_TIMEOUT_MS },
-    { model: AI_MODELS[0], minimalThinking: false, timeoutMs: AI_ATTEMPT_TIMEOUT_MS },
-    { model: AI_MODELS[1], minimalThinking: true, timeoutMs: AI_FALLBACK_TIMEOUT_MS },
+  const attempts: Array<{
+    model: string;
+    thinkingLevel: 'minimal' | 'low';
+    useSchema: boolean;
+    timeoutMs: number;
+  }> = [
+    { model: AI_MODELS[0], thinkingLevel: 'minimal', useSchema: true, timeoutMs: AI_ATTEMPT_TIMEOUT_MS },
+    { model: AI_MODELS[1], thinkingLevel: 'minimal', useSchema: true, timeoutMs: AI_FALLBACK_TIMEOUT_MS },
+    { model: AI_MODELS[0], thinkingLevel: 'low', useSchema: false, timeoutMs: AI_FALLBACK_TIMEOUT_MS },
+    { model: AI_MODELS[2], thinkingLevel: 'low', useSchema: false, timeoutMs: AI_FALLBACK_TIMEOUT_MS },
   ];
 
   let lastErr: unknown;
@@ -854,12 +984,17 @@ async function runAiJson<T>(
         store: false,
         system_instruction: params.system_instruction,
         input: params.input,
-        ...(attempt.minimalThinking ? { generation_config: { thinking_level: 'minimal' } } : {}),
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: params.schema,
-        },
+        generation_config: { thinking_level: attempt.thinkingLevel },
+        response_format: attempt.useSchema
+          ? {
+              type: 'text',
+              mime_type: 'application/json',
+              schema: params.schema,
+            }
+          : {
+              type: 'text',
+              mime_type: 'application/json',
+            },
       };
       const interaction = await Promise.race([
         ai.interactions.create(payload),
@@ -2532,6 +2667,14 @@ async function startServer(): Promise<void> {
 
   app.post('/api/turn-credentials', (req, res) => {
     void handleTurnCredentialsRequest(req, res);
+  });
+
+  app.get('/api/admin/games-live-stream', (req, res) => {
+    void handleGetGamesLiveStreamFlag(req, res);
+  });
+
+  app.post('/api/admin/games-live-stream', (req, res) => {
+    void handleSetGamesLiveStreamFlag(req, res);
   });
 
   app.get('/api/music/search', (req, res) => {

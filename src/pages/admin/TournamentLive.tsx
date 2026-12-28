@@ -27,8 +27,10 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { GamesLiveStreamSwitch } from '../../components/admin/GamesLiveStreamSwitch';
 import { LogoMaskOverlay } from '../../components/games/LogoMaskOverlay';
 import { useAuth } from '../../hooks/useAuth';
+import { useGamesLiveStreamFlag } from '../../hooks/useGamesLiveStreamFlag';
 import { useTournamentPeerReceivers } from '../../hooks/useTournamentPeerReceivers';
 import { useToast } from '../../hooks/useToast';
 import {
@@ -114,6 +116,7 @@ export function AdminTournamentLive({
 }: AdminTournamentLiveProps = {}) {
   const { user } = useAuth();
   const { showToast } = useToast();
+  const { enabled: gamesLiveStreamEnabled } = useGamesLiveStreamFlag();
 
   const [tournaments, setTournaments] = useState<TournamentOption[]>([]);
   const [selectedId, setSelectedId] = useState<string>(lockedTournamentId ?? '');
@@ -183,7 +186,7 @@ export function AdminTournamentLive({
   const internalPeerRx = useTournamentPeerReceivers({
     tournamentId: !externalPeers && selectedId ? selectedId : null,
     userId: user?.id ?? null,
-    enabled: !externalPeers,
+    enabled: !externalPeers && gamesLiveStreamEnabled,
   });
 
   const peers = useMemo<Record<string, RemoteCamPeer>>(() => {
@@ -1028,6 +1031,8 @@ export function AdminTournamentLive({
     <div className="space-y-3.5">
       {/* Hidden composite recording canvas */}
       <canvas ref={recCanvasRef} className="hidden" aria-hidden="true" />
+
+      {!lockedTournamentId && <GamesLiveStreamSwitch compact />}
 
       {/* Top Studio Header */}
       <div className="flex items-center justify-between gap-2">

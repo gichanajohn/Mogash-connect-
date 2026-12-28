@@ -27,6 +27,7 @@ interface RoomParticipant {
   score: number;
   streak: number;
   finished: boolean;
+  ready: boolean;
   role: 'player' | 'spectator';
   updatedAt: number;
 }
@@ -54,7 +55,7 @@ function makeRoomCode(): string {
 /**
  * Lightweight Supabase Realtime 1v1 / group room bar for ANY game.
  * Supports: Create / Join by 6-char code, Live Score Race, Spectate (<=25 real viewers),
- * Instant Rematch broadcast, DM invite, and Lobby Game-Hopping. Zero fake players.
+ * Ready check, Instant Rematch broadcast, DM invite, and Lobby Game-Hopping. Zero fake players.
  */
 export function QuickLiveRoomBar({
   gameId,
@@ -75,30 +76,46 @@ export function QuickLiveRoomBar({
   const urlWatch = (searchParams.get('watch') ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
 
   const [panelOpen, setPanelOpen] = useState(false);
-  const [roomCode, setRoomCode] = useState(urlCode || urlWatch);
-  const [isSpectator, setIsSpectator] = useState(Boolean(urlWatch && !urlCode));
+  const [roomCode, setRoomCode] = useState(() => urlCode || urlWatch);
+  const [isSpectator, setIsSpectator] = useState(() => Boolean(urlWatch && !urlCode));
+  const [isReady, setIsReady] = useState(false);
   const [joinInput, setJoinInput] = useState('');
-  const [copied, setCopied] = useState(false);
+  const [copiedCode, setCopiedCode] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
   const [participants, setParticipants] = useState<RoomParticipant[]>([]);
   const [rematchPingFrom, setRematchPingFrom] = useState<string | null>(null);
   const [incomingHop, setIncomingHop] = useState<{ label: string; route: string; fromName?: string } | null>(null);
 
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+  const subscribedRef = useRef(false);
+  const broadcastMapRef = useRef<Map<string, RoomParticipant>>(new Map());
+  const prevUrlKeyRef = useRef(`${urlCode}|${urlWatch}`);
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
+
   const myKey = user?.id ?? 'guest';
   const myName =
     profile?.display_name ||
     String(user?.user_metadata?.display_name ?? user?.email?.split('@')[0] ?? 'Player');
 
+  // Sync only when URL query parameters actually change (prevents handleLeave bounce-back)
   useEffect(() => {
-    if (urlCode && urlCode !== roomCode) {
+    const nextUrlKey = `${urlCode}|${urlWatch}`;
+    if (nextUrlKey === prevUrlKeyRef.current) return;
+    prevUrlKeyRef.current = nextUrlKey;
+
+    if (urlCode) {
       setRoomCode(urlCode);
       setIsSpectator(false);
-    } else if (urlWatch && urlWatch !== roomCode) {
+    } else if (urlWatch) {
       setRoomCode(urlWatch);
       setIsSpectator(true);
+    } else {
+      setRoomCode('');
+      setIsSpectator(false);
     }
-  }, [roomCode, urlCode, urlWatch]);
+  }, [urlCode, urlWatch]);
 
   const myPayloadRef = useRef<RoomParticipant>({
     id: myKey,
@@ -106,6 +123,7 @@ export function QuickLiveRoomBar({
     score: myScore,
     streak: myStreak,
     finished: isFinished,
+    ready: isReady,
     role: isSpectator ? 'spectator' : 'player',
     updatedAt: Date.now(),
   });
@@ -115,15 +133,23 @@ export function QuickLiveRoomBar({
     score: myScore,
     streak: myStreak,
     finished: isFinished,
+    ready: isReady,
     role: isSpectator ? 'spectator' : 'player',
     updatedAt: Date.now(),
   };
 
   useEffect(() => {
     if (!roomCode || !isSupabaseConfigured || !user?.id) {
+      subscribedRef.current = false;
+      broadcastMapRef.current.clear();
       setParticipants([]);
       return;
     }
+
+    subscribedRef.current = false;
+    broadcastMapRef.current.clear();
+    // Seed self optimistically while Realtime connects
+    broadcastMapRef.current.set(myPayloadRef.current.id, { ...myPayloadRef.current });
 
     const ch = supabase.channel(`tc-quick-room-${roomCode}`, {
       config: {
@@ -133,67 +159,137 @@ export function QuickLiveRoomBar({
     });
     channelRef.current = ch;
 
-    const rebuildFromPresence = () => {
+    const mergeParticipants = () => {
       const state = ch.presenceState();
-      const list: RoomParticipant[] = [];
-      let specCount = 0;
+      const merged = new Map<string, RoomParticipant>();
+
+      // Seed from active presence
       for (const [key, metas] of Object.entries(state)) {
         const latest = Array.isArray(metas) ? (metas[metas.length - 1] as Partial<RoomParticipant> | undefined) : undefined;
         if (!latest) continue;
         const role: 'player' | 'spectator' = key.startsWith('spec_') || latest.role === 'spectator' ? 'spectator' : 'player';
-        if (role === 'spectator') {
-          if (specCount >= MAX_SPECTATORS) continue;
-          specCount += 1;
-        }
-        list.push({
-          id: String(latest.id ?? key),
+        const participantId = String(latest.id ?? key);
+        merged.set(`${role}:${participantId}`, {
+          id: participantId,
           name: String(latest.name ?? 'Player'),
           score: Number(latest.score ?? 0) || 0,
           streak: Number(latest.streak ?? 0) || 0,
           finished: Boolean(latest.finished),
+          ready: Boolean(latest.ready),
           role,
           updatedAt: Number(latest.updatedAt ?? Date.now()) || Date.now(),
         });
       }
-      setParticipants(list);
+
+      // Overlay newer broadcast states (fast-path score/ready updates)
+      const now = Date.now();
+      for (const [key, entry] of broadcastMapRef.current.entries()) {
+        if (now - entry.updatedAt > 120_000 && entry.id !== myPayloadRef.current.id) {
+          broadcastMapRef.current.delete(key);
+          continue;
+        }
+        const mapKey = `${entry.role}:${entry.id}`;
+        const existing = merged.get(mapKey);
+        if (!existing || entry.updatedAt >= existing.updatedAt) {
+          merged.set(mapKey, entry);
+        }
+      }
+
+      // Always reflect freshest local player state
+      const selfEntry = { ...myPayloadRef.current };
+      merged.set(`${selfEntry.role}:${selfEntry.id}`, selfEntry);
+
+      const out: RoomParticipant[] = [];
+      let specCount = 0;
+      for (const item of merged.values()) {
+        if (item.role === 'spectator') {
+          if (specCount >= MAX_SPECTATORS) continue;
+          specCount += 1;
+        }
+        out.push(item);
+      }
+      setParticipants(out);
     };
 
-    ch.on('presence', { event: 'sync' }, rebuildFromPresence)
-      .on('presence', { event: 'join' }, rebuildFromPresence)
-      .on('presence', { event: 'leave' }, rebuildFromPresence)
+    mergeParticipants();
+
+    ch.on('presence', { event: 'sync' }, mergeParticipants)
+      .on('presence', { event: 'join' }, mergeParticipants)
+      .on('presence', { event: 'leave' }, ({ leftPresences }) => {
+        if (Array.isArray(leftPresences)) {
+          for (const p of leftPresences as Array<Record<string, unknown>>) {
+            const leftId = String(p?.id ?? '');
+            if (leftId) broadcastMapRef.current.delete(leftId);
+          }
+        }
+        mergeParticipants();
+      })
+      .on('broadcast', { event: 'room:state' }, ({ payload }) => {
+        const p = payload as Partial<RoomParticipant> | null;
+        if (!p?.id) return;
+        const entry: RoomParticipant = {
+          id: String(p.id),
+          name: String(p.name ?? 'Player'),
+          score: Number(p.score ?? 0) || 0,
+          streak: Number(p.streak ?? 0) || 0,
+          finished: Boolean(p.finished),
+          ready: Boolean(p.ready),
+          role: p.role === 'spectator' ? 'spectator' : 'player',
+          updatedAt: Number(p.updatedAt ?? Date.now()) || Date.now(),
+        };
+        broadcastMapRef.current.set(entry.id, entry);
+        mergeParticipants();
+      })
+      .on('broadcast', { event: 'room:leave' }, ({ payload }) => {
+        const p = payload as { id?: string } | null;
+        if (p?.id) {
+          broadcastMapRef.current.delete(String(p.id));
+          mergeParticipants();
+        }
+      })
       .on('broadcast', { event: 'room:rematch' }, ({ payload }) => {
         const p = payload as { fromName?: string } | null;
         setRematchPingFrom(p?.fromName || 'Opponent');
-        showToast(`${p?.fromName || 'Your rival'} wants a rematch!`, 'info');
+        showToastRef.current(`${p?.fromName || 'Your rival'} wants a rematch!`, 'info');
       })
       .on('broadcast', { event: 'room:hop' }, ({ payload }) => {
         const p = payload as { label?: string; route?: string; fromName?: string } | null;
         if (p?.label && p?.route) {
+          const qsKey = isSpectator ? 'watch' : 'live';
           setIncomingHop({
             label: p.label,
-            route: `${p.route}?live=${encodeURIComponent(roomCode)}`,
+            route: `${p.route}?${qsKey}=${encodeURIComponent(roomCode)}`,
             fromName: p.fromName,
           });
         }
       })
       .subscribe((status) => {
         if (status === 'SUBSCRIBED') {
-          void ch.track(myPayloadRef.current);
+          subscribedRef.current = true;
+          const snapshot = { ...myPayloadRef.current, updatedAt: Date.now() };
+          void ch.track(snapshot);
+          void ch.send({ type: 'broadcast', event: 'room:state', payload: snapshot });
         }
       });
 
     return () => {
+      subscribedRef.current = false;
+      void ch.untrack();
+      void ch.send({ type: 'broadcast', event: 'room:leave', payload: { id: myPayloadRef.current.id } });
       channelRef.current = null;
       void supabase.removeChannel(ch);
     };
-  }, [isSpectator, roomCode, showToast, user?.id]);
+  }, [isSpectator, roomCode, user?.id]);
 
-  // Push live score/streak updates cleanly
+  // Push live score/streak/ready updates cleanly once subscribed
   useEffect(() => {
     const ch = channelRef.current;
-    if (!ch || !roomCode || isSpectator) return;
-    void ch.track(myPayloadRef.current);
-  }, [isFinished, isSpectator, myScore, myStreak, roomCode]);
+    if (!ch || !subscribedRef.current || !roomCode) return;
+    const snapshot = { ...myPayloadRef.current, updatedAt: Date.now() };
+    broadcastMapRef.current.set(snapshot.id, snapshot);
+    void ch.track(snapshot);
+    void ch.send({ type: 'broadcast', event: 'room:state', payload: snapshot });
+  }, [isFinished, isReady, isSpectator, myScore, myStreak, roomCode]);
 
   const players = useMemo(
     () =>
@@ -213,8 +309,10 @@ export function QuickLiveRoomBar({
       return;
     }
     const code = makeRoomCode();
+    prevUrlKeyRef.current = `${code}|`;
     setRoomCode(code);
     setIsSpectator(false);
+    setIsReady(false);
     setPanelOpen(false);
     setRematchPingFrom(null);
     const next = new URLSearchParams(searchParams);
@@ -235,9 +333,12 @@ export function QuickLiveRoomBar({
         showToast('Enter a valid 6-character room code.', 'error');
         return;
       }
+      prevUrlKeyRef.current = spectate ? `|${clean}` : `${clean}|`;
       setRoomCode(clean);
       setIsSpectator(spectate);
+      setIsReady(false);
       setPanelOpen(false);
+      setJoinInput('');
       const next = new URLSearchParams(searchParams);
       if (spectate) {
         next.set('watch', clean);
@@ -247,32 +348,56 @@ export function QuickLiveRoomBar({
         next.delete('watch');
       }
       setSearchParams(next, { replace: true });
+      showToast(spectate ? `Watching room ${clean}` : `Joined live room ${clean}!`, 'success');
     },
     [joinInput, searchParams, setSearchParams, showToast, user]
   );
 
   const handleLeave = useCallback(() => {
+    subscribedRef.current = false;
+    prevUrlKeyRef.current = '|';
+    if (channelRef.current) {
+      void channelRef.current.send({
+        type: 'broadcast',
+        event: 'room:leave',
+        payload: { id: myKey },
+      });
+      void channelRef.current.untrack();
+    }
+    broadcastMapRef.current.clear();
+    setParticipants([]);
     setRoomCode('');
     setIsSpectator(false);
+    setIsReady(false);
     setRematchPingFrom(null);
     setIncomingHop(null);
     const next = new URLSearchParams(searchParams);
     next.delete('live');
     next.delete('watch');
     setSearchParams(next, { replace: true });
-  }, [searchParams, setSearchParams]);
+    showToast('Left live room.', 'info');
+  }, [myKey, searchParams, setSearchParams, showToast]);
+
+  const handleCopyCode = useCallback(() => {
+    if (!roomCode) return;
+    void navigator.clipboard?.writeText(roomCode);
+    setCopiedCode(true);
+    showToast(`Room code ${roomCode} copied!`, 'success');
+    window.setTimeout(() => setCopiedCode(false), 1800);
+  }, [roomCode, showToast]);
 
   const handleCopyInvite = useCallback(() => {
     const param = isSpectator ? `watch=${roomCode}` : `live=${roomCode}`;
     const url = buildAppShareUrl(`${gameRoute}?${param}`);
     void navigator.clipboard?.writeText(url);
-    setCopied(true);
+    setCopiedLink(true);
     showToast('Room invite link copied!', 'success');
-    window.setTimeout(() => setCopied(false), 1800);
+    window.setTimeout(() => setCopiedLink(false), 1800);
   }, [gameRoute, isSpectator, roomCode, showToast]);
 
   const handleRematch = useCallback(() => {
     setRematchPingFrom(null);
+    setIsReady(false);
     void channelRef.current?.send({
       type: 'broadcast',
       event: 'room:rematch',
@@ -329,6 +454,12 @@ export function QuickLiveRoomBar({
                 onChange={(e) =>
                   setJoinInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))
                 }
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleJoin(false);
+                  }
+                }}
                 placeholder="ROOM CODE"
                 maxLength={6}
                 className="min-h-[44px] flex-1 rounded-xl border border-black/10 dark:border-white/12 bg-[#f6f6fa] dark:bg-[#0b0b12] px-3 text-center font-mono text-sm font-bold tracking-[0.2em] text-[#111118] dark:text-[#f5f5fa] focus:border-[#ec4899] focus:outline-none"
@@ -361,22 +492,42 @@ export function QuickLiveRoomBar({
     <div className="rounded-2xl border border-[#ec4899]/30 bg-white dark:bg-[#15151f] p-3.5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 min-w-0">
-          <span className="inline-flex items-center gap-1 font-mono text-xs font-extrabold tracking-[0.18em] text-[#ec4899]">
+          <button
+            type="button"
+            onClick={handleCopyCode}
+            title="Copy room code"
+            className="inline-flex items-center gap-1 rounded-lg bg-[#ec4899]/10 px-2 py-1 font-mono text-xs font-extrabold tracking-[0.18em] text-[#ec4899] hover:bg-[#ec4899]/15 cursor-pointer"
+          >
             {isSpectator ? <Eye size={13} /> : <Swords size={13} />}
-            {roomCode}
-          </span>
+            <span>{roomCode}</span>
+            {copiedCode ? <Check size={11} className="text-emerald-500" /> : <Copy size={11} />}
+          </button>
           <span className="text-[11px] font-medium text-[#76768c] dark:text-[#9898b0] tabular-nums">
-            · {players.length} playing
+            {players.length} playing
             {spectatorCount > 0 ? ` · ${spectatorCount} watching` : ''}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
+          {!isSpectator && (
+            <button
+              type="button"
+              onClick={() => setIsReady((r) => !r)}
+              className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-bold cursor-pointer ${
+                isReady
+                  ? 'border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-300'
+                  : 'border-black/10 dark:border-white/12 text-[#111118] dark:text-[#f5f5fa]'
+              }`}
+            >
+              <Check size={12} />
+              <span>{isReady ? 'Ready' : 'Ready?'}</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopyInvite}
             className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-black/10 dark:border-white/12 px-2.5 text-[11px] font-bold text-[#111118] dark:text-[#f5f5fa] cursor-pointer"
           >
-            {copied ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
+            {copiedLink ? <Check size={12} className="text-emerald-500" /> : <Copy size={12} />}
             <span>Link</span>
           </button>
           <button
@@ -398,6 +549,12 @@ export function QuickLiveRoomBar({
         </div>
       </div>
 
+      {players.length <= 1 && (
+        <p className="text-[11px] text-[#76768c] dark:text-[#9898b0]">
+          Share code <span className="font-mono font-bold text-[#ec4899]">{roomCode}</span> or tap Invite so friends can race live with you.
+        </p>
+      )}
+
       {players.length > 0 && (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
           {players.slice(0, 6).map((p) => {
@@ -414,6 +571,9 @@ export function QuickLiveRoomBar({
                 <span className="inline-flex items-center gap-1.5 min-w-0 font-semibold truncate">
                   {isLeader && <Crown size={12} className="text-amber-500 shrink-0" />}
                   <span className="truncate">{p.id === user?.id ? `${p.name} (You)` : p.name}</span>
+                  {p.ready && !p.finished && (
+                    <span className="text-[10px] font-bold text-emerald-500 shrink-0">Ready</span>
+                  )}
                 </span>
                 <span className="font-bold tabular-nums shrink-0">
                   {p.score.toLocaleString()}

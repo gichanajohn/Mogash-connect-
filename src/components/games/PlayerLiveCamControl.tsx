@@ -1,5 +1,6 @@
 import { Camera, CameraOff, Mic, MicOff, Radio } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { useGamesLiveStreamFlag } from '../../hooks/useGamesLiveStreamFlag';
 import type { TournamentLiveCamState } from '../../hooks/useTournamentLiveCam';
 
 interface PlayerLiveCamControlProps {
@@ -13,13 +14,16 @@ interface PlayerLiveCamControlProps {
  * live continuously across Lobby -> Countdown -> Round -> Spectator mode.
  */
 export function PlayerLiveCamControl({ cam, compact = false }: PlayerLiveCamControlProps) {
+  const { enabled: gamesLiveStreamEnabled } = useGamesLiveStreamFlag();
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     if (localVideoRef.current) {
-      localVideoRef.current.srcObject = cam.camActive ? cam.stream : null;
+      localVideoRef.current.srcObject = cam.camActive && gamesLiveStreamEnabled ? cam.stream : null;
     }
-  }, [cam.camActive, cam.stream]);
+  }, [cam.camActive, cam.stream, gamesLiveStreamEnabled]);
+
+  if (!gamesLiveStreamEnabled) return null;
 
   if (compact) {
     return (
