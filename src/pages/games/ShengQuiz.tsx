@@ -22,6 +22,8 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useAuth } from '../../hooks/useAuth';
 import {
   buildShengDistractors,
@@ -34,6 +36,23 @@ import {
   getAiUsedQuestions,
   recordAiUsedQuestions,
 } from '../../lib/aiEngine';
+import {
+  playComboSfx,
+  playCorrectSfx,
+  playTickSfx,
+  playVictorySfx,
+  playWrongSfx,
+  unlockDuelAudio,
+} from '../../lib/duelAudio';
+import {
+  getGameFreshnessStats,
+  getGamePersonalBest,
+  getStreakMultiplier,
+  recordGameUsedItem,
+  saveGamePersonalBest,
+  selectFreshDeck,
+  startGameFreshnessSession,
+} from '../../lib/gameFreshness';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { GameLeaderboardEntry, GamePromptItem } from '../../lib/types';
 
@@ -60,13 +79,13 @@ interface ShengRound {
 function buildRounds(all: GamePromptItem[], csvEntries: ShengEntry[]): ShengRound[] {
   if (all.length === 0) return [];
 
-  let pool = all.filter((item) => !sessionUsedShengKeys.has(item.prompt.trim().toLowerCase()));
-  if (pool.length < Math.min(QUESTION_COUNT, all.length)) {
-    sessionUsedShengKeys.clear();
-    pool = all;
-  }
-
-  const chosen = shuffle(pool).slice(0, Math.min(QUESTION_COUNT, pool.length));
+  startGameFreshnessSession('sheng');
+  const chosen = selectFreshDeck(
+    'sheng',
+    all,
+    Math.min(QUESTION_COUNT, all.length),
+    (item) => ({ question: item.prompt, answer: item.answer ?? undefined })
+  );
   chosen.forEach((item) => {
     sessionUsedShengKeys.add(item.prompt.trim().toLowerCase());
   });
@@ -105,9 +124,12 @@ export function ShengQuiz() {
   const [timedOut, setTimedOut] = useState(false);
   const [timeLeft, setTimeLeft] = useState(SECONDS_PER_QUESTION);
   const [score, setScore] = useState(0);
+  const [streak, setStreak] = useState(0);
+  const [peakStreak, setPeakStreak] = useState(0);
+  const [freshPercent, setFreshPercent] = useState(100);
   const [finished, setFinished] = useState(false);
 
-  const [personalBest, setPersonalBest] = useState(0);
+  const [personalBest, setPersonalBest] = useState(() => getGamePersonalBest('sheng').bestScore);
   const [isNewBest, setIsNewBest] = useState(false);
   const [topPlayers, setTopPlayers] = useState<GameLeaderboardEntry[]>([]);
 
@@ -197,17 +219,21 @@ export function ShengQuiz() {
 
         setAllPrompts(mergedList);
         setRounds(buildRounds(mergedList, loadedCsv));
-        setPersonalBest(maxPrev);
+        setFreshPercent(getGameFreshnessStats('sheng', mergedList.length).freshPercent);
+        setPersonalBest((prev) => Math.max(prev, maxPrev));
       } else {
         const loadedCsv = await csvPromise;
         setCsvEntries(loadedCsv);
         const csvPrompts = csvEntriesToGamePrompts(loadedCsv, resolvedId);
         setAllPrompts(csvPrompts);
         setRounds(buildRounds(csvPrompts, loadedCsv));
+        setFreshPercent(getGameFreshnessStats('sheng', csvPrompts.length).freshPercent);
       }
 
       setRoundIdx(0);
       setScore(0);
+      setStreak(0);
+      setPeakStreak(0);
       setSelectedOption(null);
       setTimedOut(false);
       setTimeLeft(SECONDS_PER_QUESTION);
@@ -235,7 +261,12 @@ export function ShengQuiz() {
         if (prev <= 1) {
           window.clearInterval(timer);
           setTimedOut(true);
+          setStreak(0);
+          playWrongSfx();
           return 0;
+        }
+        if (prev <= 5) {
+          playTickSfx(true);
         }
         return prev - 1;
       });
@@ -260,18 +291,36 @@ export function ShengQuiz() {
 
   const handleSelectOption = (opt: string) => {
     if (revealed || !currentRound) return;
+    unlockDuelAudio();
     setSelectedOption(opt);
+    recordGameUsedItem('sheng', currentRound.prompt.prompt, correctAnswer);
+    setFreshPercent(getGameFreshnessStats('sheng', allPrompts.length).freshPercent);
+
     if (opt.trim().toLowerCase() === correctAnswer.toLowerCase()) {
-      setScore((prev) => prev + 20);
+      const nextStreak = streak + 1;
+      const pts = Math.round(20 * getStreakMultiplier(nextStreak));
+      setStreak(nextStreak);
+      setPeakStreak((p) => Math.max(p, nextStreak));
+      setScore((prev) => prev + pts);
+      if (nextStreak >= 3) {
+        playComboSfx(nextStreak);
+      } else {
+        playCorrectSfx();
+      }
+    } else {
+      setStreak(0);
+      playWrongSfx();
     }
   };
 
   const finishGame = async (finalScore: number) => {
     setFinished(true);
     const beatBest = finalScore > personalBest && finalScore > 0;
-    setPersonalBest(Math.max(personalBest, finalScore));
+    const saved = saveGamePersonalBest('sheng', finalScore, peakStreak);
+    setPersonalBest(Math.max(personalBest, saved.best.bestScore, finalScore));
     setIsNewBest(beatBest);
 
+    playVictorySfx();
     if (beatBest) {
       confetti({
         particleCount: 95,
@@ -305,10 +354,14 @@ export function ShengQuiz() {
   };
 
   const handlePlayAgain = () => {
+    unlockDuelAudio();
     setAiRoundActive(false);
     setRounds(buildRounds(allPrompts, csvEntries));
+    setFreshPercent(getGameFreshnessStats('sheng', allPrompts.length).freshPercent);
     setRoundIdx(0);
     setScore(0);
+    setStreak(0);
+    setPeakStreak(0);
     setSelectedOption(null);
     setTimedOut(false);
     setTimeLeft(SECONDS_PER_QUESTION);
@@ -389,6 +442,16 @@ export function ShengQuiz() {
         </header>
 
         <main className="flex flex-1 flex-col px-5 py-5 space-y-4">
+          <QuickLiveRoomBar
+            gameId="sheng"
+            gameTitle="Sheng Quiz"
+            gameRoute="/games/sheng-quiz"
+            myScore={score}
+            myStreak={streak}
+            isFinished={finished}
+            onRematch={handlePlayAgain}
+            compact
+          />
           {!loading && !error && csvEntries.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-black/8 dark:border-white/10 bg-white/80 dark:bg-[#15151F]/80 px-3.5 py-2">
               <div className="min-w-0">
@@ -505,15 +568,20 @@ export function ShengQuiz() {
             <div className="flex flex-1 flex-col justify-between space-y-5">
               {/* Top Stats + 15s Countdown Bar */}
               <div className="space-y-2">
+                <ArcadeHudBar
+                  roundLabel={`Q ${roundIdx + 1} / ${rounds.length}`}
+                  score={score}
+                  streak={streak}
+                  bestScore={personalBest}
+                  freshPercent={freshPercent}
+                  compact
+                />
                 <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
-                  <span className="text-[#76768C] dark:text-[#9898B0]">
-                    Question {roundIdx + 1} / {rounds.length}
-                  </span>
-                  <span className="inline-flex items-center gap-1 text-[#EC4899]">
+                  <span className="text-[#76768C] dark:text-[#9898B0]">Time left</span>
+                  <span className={`inline-flex items-center gap-1 ${timeLeft <= 4 ? 'text-rose-500 animate-pulse' : 'text-[#EC4899]'}`}>
                     <Timer size={14} />
                     <span>{timeLeft}s</span>
                   </span>
-                  <span className="text-[#F59E0B] font-bold">Score: {score}</span>
                 </div>
 
                 <div className="h-2 w-full overflow-hidden rounded-full bg-black/8 dark:bg-white/10">

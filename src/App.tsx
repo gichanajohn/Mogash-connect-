@@ -93,6 +93,9 @@ const AdminPanel = lazyWithRetry(() =>
   import('./pages/admin/AdminPanel').then((m) => ({ default: m.AdminPanel }))
 );
 const Dating = lazyWithRetry(() => import('./pages/Dating').then((m) => ({ default: m.Dating })));
+const SecretRoom = lazyWithRetry(() =>
+  import('./pages/SecretRoom').then((m) => ({ default: m.SecretRoom }))
+);
 const StoryArchive = lazyWithRetry(() =>
   import('./pages/StoryArchive').then((m) => ({ default: m.StoryArchive }))
 );
@@ -692,6 +695,14 @@ function AppRoutes() {
             element={
               <RequireAuth>
                 <Dating />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/secret-room"
+            element={
+              <RequireAuth>
+                <SecretRoom />
               </RequireAuth>
             }
           />

@@ -2268,6 +2268,242 @@ async function handleAiDuelAssist(req: express.Request, res: express.Response): 
   }
 }
 
+function isPrivateOrBlockedHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal')) {
+    return true;
+  }
+  if (h === '::1' || h === '0.0.0.0') return true;
+  if (/^(fe80|fc00|fd00|::ffff:127\.|::ffff:10\.|::ffff:192\.168\.|::ffff:169\.254\.)/i.test(h)) {
+    return true;
+  }
+  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    if (a === 10 || a === 127 || a === 0) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, num) => String.fromCharCode(Number(num) || 32))
+    .trim();
+}
+
+function extractMetaTag(html: string, keys: string[]): string {
+  for (const key of keys) {
+    const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const patterns = [
+      new RegExp(`<meta[^>]+(?:property|name)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, 'i'),
+      new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${escaped}["']`, 'i'),
+    ];
+    for (const re of patterns) {
+      const m = html.match(re);
+      if (m?.[1]) return decodeHtmlEntities(m[1]);
+    }
+  }
+  return '';
+}
+
+async function handleLinkPreviewRequest(
+  req: express.Request,
+  res: express.Response
+): Promise<void> {
+  res.setHeader('Cache-Control', 'private, max-age=600');
+  const authHeader = String(req.headers.authorization || '');
+  const user = await verifySupabaseUser(authHeader);
+  if (!user) {
+    res.status(401).json({ error: 'unauthorized' });
+    return;
+  }
+
+  const rawUrl = String(req.query.url ?? '').trim();
+  if (!rawUrl || rawUrl.length > 1500) {
+    res.status(400).json({ error: 'invalid_url' });
+    return;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    res.status(400).json({ error: 'invalid_url' });
+    return;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    res.status(400).json({ error: 'unsupported_protocol' });
+    return;
+  }
+  if (isPrivateOrBlockedHost(parsed.hostname)) {
+    res.status(403).json({ error: 'blocked_host' });
+    return;
+  }
+
+  try {
+    const resolved = await dns.promises.lookup(parsed.hostname, { all: true }).catch(() => []);
+    if (resolved.some((r) => isPrivateOrBlockedHost(r.address))) {
+      res.status(403).json({ error: 'blocked_host' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5500);
+    const upstream = await fetch(parsed.toString(), {
+      method: 'GET',
+      redirect: 'follow',
+      signal: controller.signal,
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; TheophiluxLinkPreview/1.0)',
+        Accept: 'text/html,application/xhtml+xml,*/*;q=0.8',
+      },
+    }).finally(() => clearTimeout(timer));
+
+    const finalUrl = upstream.url || parsed.toString();
+    const finalParsed = new URL(finalUrl);
+    if (isPrivateOrBlockedHost(finalParsed.hostname)) {
+      res.status(403).json({ error: 'blocked_host' });
+      return;
+    }
+
+    const xfo = (upstream.headers.get('x-frame-options') || '').toLowerCase();
+    const csp = (upstream.headers.get('content-security-policy') || '').toLowerCase();
+    const frameBlocked =
+      xfo.includes('deny') ||
+      xfo.includes('sameorigin') ||
+      /frame-ancestors\s+[^;]*(?:'none'|'self')/i.test(csp);
+
+    const contentType = (upstream.headers.get('content-type') || '').toLowerCase();
+    if (contentType.startsWith('video/')) {
+      res.json({
+        url: finalUrl,
+        title: decodeURIComponent(finalParsed.pathname.split('/').pop() || finalParsed.hostname),
+        description: 'Direct video stream',
+        siteName: finalParsed.hostname.replace(/^www\./, ''),
+        image: '',
+        videoUrl: finalUrl,
+        contentKind: 'video',
+        frameable: true,
+      });
+      return;
+    }
+    if (contentType.startsWith('audio/')) {
+      res.json({
+        url: finalUrl,
+        title: decodeURIComponent(finalParsed.pathname.split('/').pop() || finalParsed.hostname),
+        description: 'Direct audio stream',
+        siteName: finalParsed.hostname.replace(/^www\./, ''),
+        image: '',
+        contentKind: 'audio',
+        frameable: true,
+      });
+      return;
+    }
+    if (contentType.startsWith('image/')) {
+      res.json({
+        url: finalUrl,
+        title: decodeURIComponent(finalParsed.pathname.split('/').pop() || finalParsed.hostname),
+        description: 'Image link',
+        siteName: finalParsed.hostname.replace(/^www\./, ''),
+        image: finalUrl,
+        contentKind: 'image',
+        frameable: true,
+      });
+      return;
+    }
+
+    if (!contentType.includes('text/html') && !contentType.includes('xhtml')) {
+      res.json({
+        url: finalUrl,
+        title: finalParsed.hostname.replace(/^www\./, ''),
+        description: finalParsed.pathname || 'Web link',
+        siteName: finalParsed.hostname.replace(/^www\./, ''),
+        image: '',
+        contentKind: 'webpage',
+        frameable: !frameBlocked,
+      });
+      return;
+    }
+
+    const reader = upstream.body?.getReader();
+    let html = '';
+    if (reader) {
+      const decoder = new TextDecoder('utf-8', { fatal: false });
+      while (html.length < 140_000) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        html += decoder.decode(value, { stream: true });
+        if (html.includes('</head>')) break;
+      }
+      await reader.cancel().catch(() => {});
+    }
+
+    const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+    const title =
+      extractMetaTag(html, ['og:title', 'twitter:title']) ||
+      (titleMatch?.[1] ? decodeHtmlEntities(titleMatch[1].replace(/\s+/g, ' ')) : '') ||
+      finalParsed.hostname.replace(/^www\./, '');
+    const description = extractMetaTag(html, [
+      'og:description',
+      'twitter:description',
+      'description',
+    ]);
+    const rawImage = extractMetaTag(html, ['og:image', 'og:image:secure_url', 'twitter:image']);
+    const rawVideo = extractMetaTag(html, ['og:video:secure_url', 'og:video:url', 'og:video']);
+    const siteName =
+      extractMetaTag(html, ['og:site_name']) || finalParsed.hostname.replace(/^www\./, '');
+
+    let resolvedImage = '';
+    if (rawImage) {
+      try {
+        resolvedImage = new URL(rawImage, finalUrl).toString();
+      } catch {
+        resolvedImage = '';
+      }
+    }
+    let resolvedVideo = '';
+    if (rawVideo) {
+      try {
+        resolvedVideo = new URL(rawVideo, finalUrl).toString();
+      } catch {
+        resolvedVideo = '';
+      }
+    }
+
+    res.json({
+      url: finalUrl,
+      title: title.slice(0, 180),
+      description: description.slice(0, 320),
+      siteName: siteName.slice(0, 80),
+      image: resolvedImage,
+      videoUrl: resolvedVideo,
+      contentKind: resolvedVideo ? 'video' : 'webpage',
+      frameable: !frameBlocked,
+    });
+  } catch {
+    res.json({
+      url: parsed.toString(),
+      title: parsed.hostname.replace(/^www\./, ''),
+      description: parsed.pathname && parsed.pathname !== '/' ? parsed.pathname : 'Open link inside room',
+      siteName: parsed.hostname.replace(/^www\./, ''),
+      image: '',
+      contentKind: 'webpage',
+      frameable: true,
+    });
+  }
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
@@ -2304,6 +2540,10 @@ async function startServer(): Promise<void> {
 
   app.get('/api/music/lookup', (req, res) => {
     void handleMusicLookupRequest(req, res);
+  });
+
+  app.get('/api/link-preview', (req, res) => {
+    void handleLinkPreviewRequest(req, res);
   });
 
   app.post('/api/ai/enhance-caption', (req, res) => {

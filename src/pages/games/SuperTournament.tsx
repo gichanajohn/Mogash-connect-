@@ -33,12 +33,16 @@ import { Avatar } from '../../components/Avatar';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { LiveHypeBar } from '../../components/games/LiveHypeBar';
 import { LogoMaskOverlay } from '../../components/games/LogoMaskOverlay';
 import { DualFaceStreamStrip } from '../../components/games/DualFaceStreamStrip';
 import { KnockoutBracketView } from '../../components/super/KnockoutBracketView';
 import { LiveSpectatorBar } from '../../components/super/LiveSpectatorBar';
 import { SuperVaultTab } from '../../components/super/SuperVaultTab';
 import { TournamentScorecardPanel } from '../../components/super/TournamentScorecardPanel';
+import { playRoundClearSfx, playVictorySfx } from '../../lib/duelAudio';
+import { preloadGameImage } from '../../lib/gameMediaPreload';
 import { AdminTournamentLive } from '../admin/TournamentLive';
 import { useAuth } from '../../hooks/useAuth';
 import { useTournamentLiveCam } from '../../hooks/useTournamentLiveCam';
@@ -551,6 +555,7 @@ export function SuperTournament() {
       if (mappedRoom.status === 'finished' && mappedRoom.winner_id && user?.id) {
         if (celebratedRef.current !== mappedRoom.id && mappedRoom.winner_id === user.id) {
           celebratedRef.current = mappedRoom.id;
+          playVictorySfx();
           confetti({
             particleCount: 140,
             spread: 90,
@@ -918,17 +923,14 @@ export function SuperTournament() {
         // ignore quota
       }
 
-      const playedKeys = deck.map((q) =>
-        q.badgeLabel === 'Sheng Slang'
-          ? `sheng:${q.emojiDisplay ?? ''}`
-          : q.playKind === 'trivia-mcq' ||
-              q.playKind === 'confession-pick' ||
-              q.playKind === 'truth-dare'
-            ? q.prompt
-            : q.answer
-      );
-      recordTournamentUsedKeys(playedKeys);
-      recordAiUsedQuestions(playedKeys);
+      if (catId !== 'game-tap-battle') {
+        const playedPairs = deck.map((q) => extractAntiRepeatPair(q));
+        const playedKeys = playedPairs.flatMap((p) =>
+          [p.questionKey, p.answerKey].filter(Boolean)
+        );
+        recordTournamentUsedKeys(playedKeys);
+        recordAiUsedQuestions(playedKeys);
+      }
 
       setRoundDeck(deck);
       setQIdx(0);
@@ -1199,6 +1201,7 @@ export function SuperTournament() {
         const results = Object.values(slotResultsRef.current);
         const finalScore = results.reduce((sum, r) => sum + r.pts, 0);
         const finalCorrect = results.reduce((sum, r) => sum + (r.correct ? 1 : 0), 0);
+        playRoundClearSfx();
         void submitRoundToServer(finalScore, finalCorrect);
       }
       return;
@@ -1211,6 +1214,8 @@ export function SuperTournament() {
       : Math.max(0, effectiveQuestionSeconds - inSlotSec);
 
     if (rawSlotIdx !== qIdx) {
+      const upcomingImg = roundDeck[rawSlotIdx + 1]?.imageUrl;
+      if (upcomingImg) preloadGameImage(upcomingImg);
       setQIdx(rawSlotIdx);
       setQFeedback(null);
       setLockedChoice(null);
@@ -1558,35 +1563,36 @@ export function SuperTournament() {
   };
 
   const toggleHostCategory = (catId: TournamentGameId) => {
-    setSelectedCats((prev) => {
-      const idx = prev.lastIndexOf(catId);
-      if (idx !== -1 && prev.length === hostRoundCount) {
+    const idx = selectedCats.lastIndexOf(catId);
+    if (idx !== -1 && selectedCats.length === hostRoundCount) {
+      setSelectedCats((prev) => {
+        const prevIdx = prev.lastIndexOf(catId);
+        if (prevIdx === -1) return prev;
         const copy = [...prev];
-        copy.splice(idx, 1);
+        copy.splice(prevIdx, 1);
         return copy;
-      }
-      if (prev.length >= hostRoundCount) {
-        showToast(
-          `Already picked ${hostRoundCount} round${hostRoundCount === 1 ? '' : 's'}. Remove one or raise rounds up to ${TOURNAMENT_MAX_ROUNDS}.`,
-          'info'
-        );
-        return prev;
-      }
-      return [...prev, catId];
-    });
+      });
+      return;
+    }
+    if (selectedCats.length >= hostRoundCount) {
+      showToast(
+        `Already picked ${hostRoundCount} round${hostRoundCount === 1 ? '' : 's'}. Remove one or raise rounds up to ${TOURNAMENT_MAX_ROUNDS}.`,
+        'info'
+      );
+      return;
+    }
+    setSelectedCats((prev) => [...prev, catId]);
   };
 
   const addRepeatCategory = (catId: TournamentGameId) => {
-    setSelectedCats((prev) => {
-      if (prev.length >= hostRoundCount) {
-        showToast(
-          `All ${hostRoundCount} round slot${hostRoundCount === 1 ? '' : 's'} are filled.`,
-          'info'
-        );
-        return prev;
-      }
-      return [...prev, catId];
-    });
+    if (selectedCats.length >= hostRoundCount) {
+      showToast(
+        `All ${hostRoundCount} round slot${hostRoundCount === 1 ? '' : 's'} are filled.`,
+        'info'
+      );
+      return;
+    }
+    setSelectedCats((prev) => [...prev, catId]);
   };
 
   const removeCategoryAt = (slotIdx: number) => {
@@ -2371,6 +2377,13 @@ export function SuperTournament() {
                   />
                 )}
 
+                <LiveHypeBar
+                  roomKey={`tournament-${room.id}`}
+                  userId={user?.id}
+                  senderName={myLiveDisplayName}
+                  matchPhase="active"
+                />
+
                 {(() => {
                   const isVisualCard =
                     currentQ.playKind === 'visual-mcq' || currentQ.playKind === 'caption-mcq';
@@ -2561,6 +2574,23 @@ export function SuperTournament() {
           ) : activeId && room ? (
             /* ---------------- ACTIVE TOURNAMENT ROOM / BRACKET ---------------- */
             <div className="space-y-4 pb-6">
+              <ArcadeHudBar
+                roundLabel={`Room ${room.code}`}
+                score={myPlayer?.total_points ?? 0}
+                compact
+              />
+              <LiveHypeBar
+                roomKey={`tournament-${room.id}`}
+                userId={user?.id}
+                senderName={myLiveDisplayName}
+                matchPhase={
+                  room.status === 'finished'
+                    ? 'post'
+                    : room.status === 'lobby' || room.status === 'countdown'
+                      ? 'pre'
+                      : 'active'
+                }
+              />
               {/* Status Hero */}
               <div
                 className={`rounded-3xl p-5 text-white shadow-xl space-y-3 ${
@@ -3217,7 +3247,7 @@ export function SuperTournament() {
                     const upcoming = room.status === 'intermission' && room.current_round === roundNo;
                     return (
                       <div
-                        key={cid}
+                        key={`${cid}-${idx}`}
                         className={`rounded-2xl border p-2.5 text-center space-y-0.5 ${
                           active
                             ? 'border-[#EC4899] bg-[#EC4899]/12'

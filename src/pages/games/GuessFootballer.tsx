@@ -23,8 +23,24 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useAuth } from '../../hooks/useAuth';
 import { getAiFootballerHint } from '../../lib/aiEngine';
+import {
+  playComboSfx,
+  playCorrectSfx,
+  playVictorySfx,
+  playWrongSfx,
+  unlockDuelAudio,
+} from '../../lib/duelAudio';
+import {
+  getGameFreshnessStats,
+  getGamePersonalBest,
+  recordGameUsedItem,
+  saveGamePersonalBest,
+  startGameFreshnessSession,
+} from '../../lib/gameFreshness';
 import {
   ALL_POSITION_CODES,
   loadCsvFootballers,
@@ -223,7 +239,8 @@ export function GuessFootballer() {
 
   const [gameId, setGameId] = useState(paramGameId);
   const [gameName, setGameName] = useState('Guess the Footballer');
-  const [personalBest, setPersonalBest] = useState(0);
+  const [personalBest, setPersonalBest] = useState(() => getGamePersonalBest('footballer').bestScore);
+  const [freshPercent, setFreshPercent] = useState(100);
 
   const [allPlayers, setAllPlayers] = useState<CsvFootballer[]>([]);
   const [loading, setLoading] = useState(true);
@@ -312,7 +329,7 @@ export function GuessFootballer() {
               (max, r) => Math.max(max, Number(r.score ?? 0)),
               0
             );
-            setPersonalBest(maxPrev);
+            setPersonalBest((prev) => Math.max(prev, maxPrev));
           }
         })();
 
@@ -381,9 +398,11 @@ export function GuessFootballer() {
       setStage('finished');
 
       const beatBest = clampedScore > personalBest && clampedScore > 0;
-      setPersonalBest((prev) => Math.max(prev, clampedScore));
+      const saved = saveGamePersonalBest('footballer', clampedScore, bestStreak);
+      setPersonalBest((prev) => Math.max(prev, saved.best.bestScore, clampedScore));
       setIsNewBest(beatBest);
 
+      playVictorySfx();
       if (beatBest) {
         confetti({
           particleCount: 100,
@@ -425,10 +444,13 @@ export function GuessFootballer() {
   );
 
   const startRound = () => {
+    unlockDuelAudio();
+    startGameFreshnessSession('footballer');
     clearAutoNextTimer();
     const usedSet = getUsedSet(`${guessType}:${poolFilter}`);
     const roundSize = Math.min(PLAYERS_PER_ROUND, activePool.length);
     const nextDeck = drawSessionDeck(activePool, usedSet, roundSize);
+    setFreshPercent(getGameFreshnessStats('footballer', activePool.length).freshPercent);
 
     setDeck(nextDeck);
     setRoundIdx(0);
@@ -464,6 +486,9 @@ export function GuessFootballer() {
       selectedOption?: string
     ) => {
       if (!currentPlayer || feedback !== null) return;
+      unlockDuelAudio();
+      recordGameUsedItem('footballer', `${guessType}:${currentPlayer.name}`, currentPlayer.name);
+      setFreshPercent(getGameFreshnessStats('footballer', activePool.length).freshPercent);
 
       let nextScore = scoreRef.current;
       const answerLabel = getCorrectAnswerLabel(currentPlayer);
@@ -484,6 +509,12 @@ export function GuessFootballer() {
         setStreak(nextStreak);
         setBestStreak((prev) => Math.max(prev, nextStreak));
 
+        if (nextStreak >= 3) {
+          playComboSfx(nextStreak);
+        } else {
+          playCorrectSfx();
+        }
+
         const praise =
           nextStreak >= 4
             ? `Fire! 🔥 ${nextStreak} in a row!`
@@ -500,6 +531,7 @@ export function GuessFootballer() {
         });
       } else {
         setStreak(0);
+        playWrongSfx();
         const msg =
           outcome === 'timeout'
             ? "Time's up! Pole, next one!"
@@ -649,6 +681,16 @@ export function GuessFootballer() {
         </header>
 
         <main className="flex flex-1 flex-col px-4 py-4 space-y-4">
+          <QuickLiveRoomBar
+            gameId="footballer"
+            gameTitle="Guess Footballer"
+            gameRoute="/games/guess-footballer"
+            myScore={score}
+            myStreak={streak}
+            isFinished={stage === 'finished'}
+            onRematch={() => setStage('start')}
+            compact
+          />
           {loading ? (
             <div className="space-y-4 pt-4 animate-pulse">
               <div className="h-40 rounded-3xl bg-black/8 dark:bg-white/10" />
@@ -912,6 +954,14 @@ export function GuessFootballer() {
             </div>
           ) : currentPlayer ? (
             <div className="flex flex-1 flex-col justify-between space-y-3.5">
+              <ArcadeHudBar
+                roundLabel={`${roundIdx + 1}/${deck.length}`}
+                score={score}
+                streak={streak}
+                bestScore={personalBest}
+                freshPercent={freshPercent}
+                compact
+              />
               {/* Progress, Streak & Score Row */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs font-bold tabular-nums">

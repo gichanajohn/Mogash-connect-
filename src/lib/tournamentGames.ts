@@ -29,6 +29,7 @@ import {
 } from './tournamentDifficulty';
 import {
   dedupeQuestionOptions,
+  isPoisonedGenericKey,
   normalizeAntiRepeatKey,
 } from './tournamentAntiRepeat';
 import { WYR_200_LIST } from './wyr200';
@@ -329,7 +330,9 @@ export function readTournamentUsedKeys(): Set<string> {
     const raw = localStorage.getItem(TOURNAMENT_USED_STORAGE_KEY);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     if (Array.isArray(parsed)) {
-      return new Set(parsed.filter((x): x is string => typeof x === 'string'));
+      return new Set(
+        parsed.filter((x): x is string => typeof x === 'string' && !isPoisonedGenericKey(x))
+      );
     }
   } catch {
     // ignore storage errors
@@ -342,11 +345,13 @@ export function recordTournamentUsedKeys(keys: string[]): void {
   try {
     const existingRaw = localStorage.getItem(TOURNAMENT_USED_STORAGE_KEY);
     const list = existingRaw ? (JSON.parse(existingRaw) as unknown) : [];
-    const base = Array.isArray(list) ? list.filter((x): x is string => typeof x === 'string') : [];
+    const base = Array.isArray(list)
+      ? list.filter((x): x is string => typeof x === 'string' && !isPoisonedGenericKey(x))
+      : [];
     const set = new Set(base);
     for (const k of keys) {
       const clean = normalizeText(k);
-      if (clean && !set.has(clean)) {
+      if (clean && !isPoisonedGenericKey(clean) && !set.has(clean)) {
         base.push(clean);
         set.add(clean);
       }
@@ -732,12 +737,30 @@ async function buildTriviaTournamentQuestions(
     (q) => !soloTrivia.has(normalizeText(q.question))
   );
 
+  // Overflow from TRIVIA_LIST only when unseen tournament-exclusive questions run dry
+  const overflowPool = seededShuffle(
+    TRIVIA_LIST.filter((t) => t.options.length >= 4).map((t) => ({
+      id: `tr-solo-${t.id}`,
+      tag: 'Trivia',
+      question: t.question,
+      answer: t.answer,
+      options: [t.options[0], t.options[1], t.options[2], t.options[3]] as [
+        string,
+        string,
+        string,
+        string,
+      ],
+    })),
+    `${seed}-tr-overflow`
+  );
+
   // Deduplicate by normalized question AND normalized answer so neither repeats
   const primaryPool = seededShuffle(tieredBank, `${seed}-tier-${difficulty}`);
   const secondaryPool = seededShuffle(generalCleanBank, `${seed}-btr`);
 
   const unseenPrimary = primaryPool.filter((q) => !isBlocked(q));
   const unseenSecondary = secondaryPool.filter((q) => !isBlocked(q));
+  const unseenOverflow = overflowPool.filter((q) => !isBlocked(q));
   const seenPrimary = primaryPool.filter((q) => isBlocked(q));
   const seenSecondary = secondaryPool.filter((q) => isBlocked(q));
 
@@ -746,7 +769,13 @@ async function buildTriviaTournamentQuestions(
     { id: string; tag: string; question: string; answer: string; options: [string, string, string, string] }
   >();
   const usedAnswers = new Set<string>();
-  for (const q of [...unseenPrimary, ...unseenSecondary, ...seenPrimary, ...seenSecondary]) {
+  for (const q of [
+    ...unseenPrimary,
+    ...unseenSecondary,
+    ...unseenOverflow,
+    ...seenPrimary,
+    ...seenSecondary,
+  ]) {
     const k = normalizeText(q.question);
     const ak = normalizeAntiRepeatKey(q.answer);
     if (orderedMap.has(k) || (ak && usedAnswers.has(ak))) continue;
@@ -876,24 +905,39 @@ function buildEmojiTournamentQuestions(
   const extQ = excludedQuestionKeys ?? new Set<string>();
   const extA = excludedAnswerKeys ?? new Set<string>();
 
-  const cleanBank = TOURNAMENT_EMOJI_BANK.filter(
+  const exclusiveBank = TOURNAMENT_EMOJI_BANK.filter(
     (e) => !soloEmojiAnswers.has(normalizeText(e.answer))
   );
+  const overflowEmojiBank = EMOJI_200_LIST.map((e) => ({
+    id: `em200-${e.id}`,
+    emojis: e.prompt,
+    answer: e.answer,
+    categoryHint: 'Emoji Puzzle',
+  }));
+  const cleanBank = [...exclusiveBank, ...overflowEmojiBank];
   const sortedByClarity =
     difficulty === 'amateur' || difficulty === 'pro'
-      ? [...cleanBank].sort((a, b) => a.answer.length - b.answer.length)
-      : cleanBank;
+      ? [...exclusiveBank].sort((a, b) => a.answer.length - b.answer.length)
+      : exclusiveBank;
 
   const primaryPool =
     difficulty === 'amateur'
       ? seededShuffle(sortedByClarity.slice(0, Math.max(targetCount + 12, 32)), `${seed}-em-easy`)
-      : seededShuffle(cleanBank, `${seed}-emoji-${difficulty}`);
-  const backupPool = seededShuffle(cleanBank, `${seed}-emoji-all`);
+      : seededShuffle(exclusiveBank, `${seed}-emoji-${difficulty}`);
+  const backupPool = [
+    ...seededShuffle(exclusiveBank, `${seed}-emoji-all`),
+    ...seededShuffle(overflowEmojiBank, `${seed}-emoji-overflow`),
+  ];
 
-  const isBlocked = (e: { answer: string }) =>
-    prevUsed.has(normalizeText(e.answer)) ||
-    extA.has(normalizeAntiRepeatKey(e.answer)) ||
-    extQ.has(normalizeAntiRepeatKey(e.answer));
+  const isBlocked = (e: { answer: string }) => {
+    const ak = normalizeAntiRepeatKey(e.answer);
+    return (
+      prevUsed.has(normalizeText(e.answer)) ||
+      extA.has(ak) ||
+      extQ.has(ak) ||
+      extQ.has(normalizeAntiRepeatKey(`emoji:${e.answer}`))
+    );
+  };
 
   const seenAns = new Set<string>();
   const unseen: typeof cleanBank = [];
@@ -957,7 +1001,8 @@ async function buildCaptionTournamentQuestions(
   const isBlocked = (c: { winningCaption: string; sceneHint: string }) =>
     prevUsed.has(normalizeText(c.winningCaption)) ||
     extA.has(normalizeAntiRepeatKey(c.winningCaption)) ||
-    extQ.has(normalizeAntiRepeatKey(c.sceneHint));
+    extQ.has(normalizeAntiRepeatKey(c.sceneHint)) ||
+    extQ.has(normalizeAntiRepeatKey(`caption:${c.sceneHint}`));
   const unseen = shuffled.filter((c) => !isBlocked(c));
   const seen = shuffled.filter((c) => isBlocked(c));
   const picked = [...unseen, ...seen].slice(0, targetCount);
@@ -1033,16 +1078,25 @@ function buildWyrTournamentQuestions(
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
   const extQ = excludedQuestionKeys ?? new Set<string>();
   const extA = excludedAnswerKeys ?? new Set<string>();
-  const clean = TOURNAMENT_WYR_BANK.filter(
+  const exclusive = TOURNAMENT_WYR_BANK.filter(
     (w) => !soloWyr.has(normalizeText(`${w.optionA} ${w.optionB}`))
   );
-  const shuffled = seededShuffle(clean, `${seed}-wyr`);
+  const overflow = WYR_200_LIST.map((w, i) => ({
+    id: `wyr200-${w.id ?? i}`,
+    optionA: w.options[0],
+    optionB: w.options[1],
+    crowdPctA: 50,
+  }));
   const isBlocked = (w: { optionA: string; optionB: string }) =>
     prevUsed.has(normalizeText(w.optionA)) ||
     extA.has(normalizeAntiRepeatKey(w.optionA)) ||
     extQ.has(normalizeAntiRepeatKey(`${w.optionA} OR ${w.optionB}`));
-  const unseen = shuffled.filter((w) => !isBlocked(w));
-  const seen = shuffled.filter((w) => isBlocked(w));
+  const combined = [
+    ...seededShuffle(exclusive, `${seed}-wyr`),
+    ...seededShuffle(overflow, `${seed}-wyr-overflow`),
+  ];
+  const unseen = combined.filter((w) => !isBlocked(w));
+  const seen = combined.filter((w) => isBlocked(w));
   const picked = [...unseen, ...seen].slice(0, targetCount);
 
   onProgress?.(picked.length, targetCount);
@@ -1068,12 +1122,19 @@ function buildNhieTournamentQuestions(
   const soloNhie = getSoloNhieSet();
   const prevUsed = useLocalHistory ? readTournamentUsedKeys() : new Set<string>();
   const extQ = excludedQuestionKeys ?? new Set<string>();
-  const clean = TOURNAMENT_NHIE_BANK.filter((n) => !soloNhie.has(normalizeText(n.statement)));
-  const shuffled = seededShuffle(clean, `${seed}-nhie`);
+  const exclusive = TOURNAMENT_NHIE_BANK.filter((n) => !soloNhie.has(normalizeText(n.statement)));
+  const overflow = NEVER_HAVE_I_EVER_LIST.map((statement, i) => ({
+    id: `nhie-s-${i}`,
+    statement,
+  }));
+  const combined = [
+    ...seededShuffle(exclusive, `${seed}-nhie`),
+    ...seededShuffle(overflow, `${seed}-nhie-overflow`),
+  ];
   const isBlocked = (n: { statement: string }) =>
     prevUsed.has(normalizeText(n.statement)) || extQ.has(normalizeAntiRepeatKey(n.statement));
-  const unseen = shuffled.filter((n) => !isBlocked(n));
-  const seen = shuffled.filter((n) => isBlocked(n));
+  const unseen = combined.filter((n) => !isBlocked(n));
+  const seen = combined.filter((n) => isBlocked(n));
   const picked = [...unseen, ...seen].slice(0, targetCount);
 
   onProgress?.(picked.length, targetCount);

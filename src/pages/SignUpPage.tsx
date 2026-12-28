@@ -34,6 +34,7 @@ import {
   getFriendlyAuthError,
   isValidEmail,
   normalizePhoneNumber,
+  validateStrongPassword,
   validateUsername,
 } from '../lib/validators';
 
@@ -141,8 +142,12 @@ export function SignUpPage() {
     if (!form.email.trim() || !isValidEmail(form.email)) {
       nextErrors.email = 'Enter a valid email address';
     }
-    if (form.password.length < 8) {
-      nextErrors.password = 'Password must be at least 8 characters';
+    const pwCheck = validateStrongPassword(form.password, {
+      email: form.email,
+      username: form.username,
+    });
+    if (!pwCheck.valid) {
+      nextErrors.password = pwCheck.error ?? 'Choose a stronger password';
     }
     if (form.confirmPassword !== form.password) {
       nextErrors.confirmPassword = 'Passwords do not match';
@@ -168,7 +173,7 @@ export function SignUpPage() {
 
     const age = calculateAgeFromDob(form.dateOfBirth);
     if (!age.valid) {
-      nextErrors.dateOfBirth = 'Enter a valid date of birth';
+      nextErrors.dateOfBirth = age.reason ?? 'Enter a valid date of birth';
     } else if (age.isUnder13) {
       nextErrors.dateOfBirth = 'You must be at least 13 years old to join';
     }
@@ -233,6 +238,27 @@ export function SignUpPage() {
 
   const handleSubmit = async () => {
     if (!validateStep5()) return;
+
+    const finalPwCheck = validateStrongPassword(form.password, {
+      email: form.email,
+      username: form.username,
+    });
+    if (!finalPwCheck.valid) {
+      setStep(1);
+      setErrors({ password: finalPwCheck.error ?? 'Choose a stronger password' });
+      return;
+    }
+
+    const finalAgeCheck = calculateAgeFromDob(form.dateOfBirth);
+    if (!finalAgeCheck.valid || finalAgeCheck.isUnder13) {
+      setStep(2);
+      setErrors({
+        dateOfBirth: !finalAgeCheck.valid
+          ? finalAgeCheck.reason ?? 'Enter a valid date of birth'
+          : 'You must be at least 13 years old to join',
+      });
+      return;
+    }
 
     if (!isSupabaseConfigured) {
       setSubmitError('Paste your Supabase Project URL and anon key into src/lib/supabase.ts first.');

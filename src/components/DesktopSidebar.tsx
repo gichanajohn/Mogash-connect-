@@ -6,6 +6,7 @@ import {
   GraduationCap,
   Heart,
   Home,
+  Lock,
   Menu,
   MessageCircle,
   Moon,
@@ -188,6 +189,12 @@ export function DesktopSidebar() {
             label: 'Dating',
             icon: <Heart size={20} strokeWidth={p.startsWith('/dating') ? 2.4 : 1.9} />,
             active: p.startsWith('/dating'),
+          } satisfies SidebarNavItem,
+          {
+            to: '/secret-room',
+            label: 'Secret Room',
+            icon: <Lock size={20} strokeWidth={p.startsWith('/secret-room') ? 2.4 : 1.9} />,
+            active: p.startsWith('/secret-room'),
           } satisfies SidebarNavItem,
         ]
       : []),

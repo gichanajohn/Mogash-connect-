@@ -245,6 +245,16 @@ export const FEATURE_LIST: FeatureTileDefinition[] = [
     adultOnly: true,
     keywords: ['matches', 'swipe', 'love', '18+'],
   },
+  {
+    id: 'secret_room',
+    label: 'Secret Room',
+    emoji: '🕯️',
+    group: 'Love',
+    route: '/secret-room',
+    exists: true,
+    adultOnly: true,
+    keywords: ['secret', 'lounge', 'chill', '18+', 'private', 'videos', 'links'],
+  },
 
   // Account
   {

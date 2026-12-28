@@ -29,6 +29,7 @@ import { Avatar } from '../components/Avatar';
 import { BottomNav } from '../components/BottomNav';
 import { GradientButton } from '../components/GradientButton';
 import { MobileShell } from '../components/MobileShell';
+import { PasswordInput } from '../components/PasswordInput';
 import { PushPermissionCard } from '../components/PushPermissionCard';
 import { StorageCard } from '../components/admin/StorageCard';
 import { CloseFriendsManager } from '../components/stories/CloseFriendsManager';
@@ -44,6 +45,7 @@ import { APP_VERSION } from '../lib/config';
 import { exportMyData } from '../lib/exportMyData';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { BlockedUserItem, ThemePreference, UserSettings, WhatsappVisibility } from '../lib/types';
+import { validateStrongPassword } from '../lib/validators';
 
 export function Settings() {
   const navigate = useNavigate();
@@ -338,8 +340,12 @@ export function Settings() {
   };
 
   const handleUpdatePassword = async () => {
-    if (newPassword.length < 8) {
-      showToast('Password must be at least 8 characters.', 'warning');
+    const check = validateStrongPassword(newPassword, {
+      email: user?.email,
+      username: profile?.username,
+    });
+    if (!check.valid) {
+      showToast(check.error || 'Choose a stronger password.', 'warning');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -968,21 +974,25 @@ export function Settings() {
             </div>
 
             <div className="space-y-3">
-              <input
-                type="password"
-                minLength={8}
-                placeholder="New password (min 8 characters)"
+              <PasswordInput
+                label="New password"
+                autoComplete="new-password"
+                placeholder="10+ chars: A-Z, a-z, 0-9 & symbol"
+                showStrengthMeter
+                personalContext={{ email: user?.email, username: profile?.username }}
+                onGeneratePassword={(pw) => {
+                  setNewPassword(pw);
+                  setConfirmPassword(pw);
+                }}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                className="w-full min-h-[46px] rounded-2xl border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] px-4 text-sm focus:border-[#EC4899] focus:outline-none"
               />
-              <input
-                type="password"
-                minLength={8}
+              <PasswordInput
+                label="Confirm new password"
+                autoComplete="new-password"
                 placeholder="Confirm new password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="w-full min-h-[46px] rounded-2xl border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] px-4 text-sm focus:border-[#EC4899] focus:outline-none"
               />
             </div>
 

@@ -8,7 +8,18 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useAuth } from '../../hooks/useAuth';
+import {
+  playCountdownBeepSfx,
+  playRoundClearSfx,
+  playTapSfx,
+  playTickSfx,
+  playVictorySfx,
+  unlockDuelAudio,
+} from '../../lib/duelAudio';
+import { getGamePersonalBest, saveGamePersonalBest } from '../../lib/gameFreshness';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { GameLeaderboardEntry } from '../../lib/types';
 
@@ -30,7 +41,7 @@ export function TapBattle() {
   const [taps, setTaps] = useState(0);
 
   const tapsRef = useRef(0);
-  const [personalBest, setPersonalBest] = useState(0);
+  const [personalBest, setPersonalBest] = useState(() => getGamePersonalBest('tap_battle').bestScore);
   const [isNewBest, setIsNewBest] = useState(false);
   const [topPlayers, setTopPlayers] = useState<GameLeaderboardEntry[]>([]);
 
@@ -66,7 +77,7 @@ export function TapBattle() {
         (max, r) => Math.max(max, Number(r.score ?? 0)),
         0
       );
-      setPersonalBest(maxPrev);
+      setPersonalBest((prev) => Math.max(prev, maxPrev));
     }
   }, [paramGameId, user]);
 
@@ -80,16 +91,20 @@ export function TapBattle() {
       setPhase('finished');
 
       const beatBest = finalScore > personalBest && finalScore > 0;
-      setPersonalBest(Math.max(personalBest, finalScore));
+      const saved = saveGamePersonalBest('tap_battle', finalScore, Math.round(finalScore / 10));
+      setPersonalBest(Math.max(personalBest, saved.best.bestScore, finalScore));
       setIsNewBest(beatBest);
 
       if (beatBest) {
+        playVictorySfx();
         confetti({
           particleCount: 100,
           spread: 75,
           origin: { y: 0.6 },
           colors: ['#7C3AED', '#EC4899', '#F59E0B', '#10B981'],
         });
+      } else {
+        playRoundClearSfx();
       }
 
       if (user && gameId && isSupabaseConfigured) {
@@ -110,14 +125,17 @@ export function TapBattle() {
   useEffect(() => {
     if (phase !== 'countdown') return;
 
+    playCountdownBeepSfx(false);
     const timer = window.setInterval(() => {
       setCountdown((prev) => {
         if (prev <= 1) {
           window.clearInterval(timer);
+          playCountdownBeepSfx(true);
           setTimeLeft(BATTLE_SECONDS);
           setPhase('playing');
           return 0;
         }
+        playCountdownBeepSfx(false);
         return prev - 1;
       });
     }, 1000);
@@ -136,6 +154,9 @@ export function TapBattle() {
           void finishBattle(tapsRef.current);
           return 0;
         }
+        if (prev <= 4) {
+          playTickSfx(true);
+        }
         return prev - 1;
       });
     }, 1000);
@@ -144,6 +165,7 @@ export function TapBattle() {
   }, [finishBattle, phase]);
 
   const handleStart = () => {
+    unlockDuelAudio();
     tapsRef.current = 0;
     setTaps(0);
     setCountdown(3);
@@ -157,6 +179,7 @@ export function TapBattle() {
     const next = Math.min(MAX_TAPS, tapsRef.current + 1);
     tapsRef.current = next;
     setTaps(next);
+    playTapSfx(Math.min(18, Math.floor(next / 4)));
   };
 
   return (
@@ -183,7 +206,21 @@ export function TapBattle() {
           </button>
         </header>
 
-        <main className="flex flex-1 flex-col justify-between px-5 py-6">
+        <main className="flex flex-1 flex-col justify-between px-5 py-4 space-y-4">
+          <ArcadeHudBar
+            bestScore={personalBest}
+            roundLabel={phase === 'playing' ? `${timeLeft}s left` : '10s sprint'}
+            compact
+          />
+          <QuickLiveRoomBar
+            gameId="tap-battle"
+            gameTitle="Tap Battle"
+            gameRoute="/games/tap-battle"
+            myScore={taps}
+            isFinished={phase === 'finished'}
+            onRematch={handleStart}
+            compact
+          />
           {phase === 'ready' && (
             <div className="my-auto rounded-3xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#15151F] p-7 text-center space-y-5">
               <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-full bg-brand-gradient text-white shadow-brand-glow">

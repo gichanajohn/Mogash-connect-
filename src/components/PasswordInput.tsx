@@ -1,17 +1,26 @@
-import { Eye, EyeOff } from 'lucide-react';
+import { Check, Circle, Eye, EyeOff, Wand2 } from 'lucide-react';
 import { forwardRef, useState } from 'react';
-import { evaluatePasswordStrength } from '../lib/validators';
+import {
+  evaluatePasswordStrength,
+  generateStrongPassword,
+  validateStrongPassword,
+} from '../lib/validators';
 import { TextInput, type TextInputProps } from './TextInput';
 
 interface PasswordInputProps extends Omit<TextInputProps, 'type' | 'rightElement'> {
   showStrengthMeter?: boolean;
+  personalContext?: { email?: string; username?: string };
+  onGeneratePassword?: (password: string) => void;
 }
 
 export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
-  ({ showStrengthMeter = false, value = '', ...props }, ref) => {
+  ({ showStrengthMeter = false, personalContext, onGeneratePassword, value = '', ...props }, ref) => {
     const [visible, setVisible] = useState(false);
     const stringValue = typeof value === 'string' ? value : String(value ?? '');
     const strength = showStrengthMeter ? evaluatePasswordStrength(stringValue) : null;
+    const validation = showStrengthMeter
+      ? validateStrongPassword(stringValue, personalContext)
+      : null;
 
     const barColors = [
       'bg-black/10 dark:bg-white/10',
@@ -48,8 +57,25 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
           {...props}
         />
 
-        {showStrengthMeter && strength && stringValue.length > 0 && (
-          <div className="space-y-1.5 px-0.5">
+        {showStrengthMeter && onGeneratePassword && (
+          <div className="flex justify-end px-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                const next = generateStrongPassword(16);
+                setVisible(true);
+                onGeneratePassword(next);
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#EC4899] hover:text-amber-500 transition-colors cursor-pointer"
+            >
+              <Wand2 size={13} />
+              <span>Generate strong password</span>
+            </button>
+          </div>
+        )}
+
+        {showStrengthMeter && strength && validation && stringValue.length > 0 && (
+          <div className="space-y-2 px-0.5">
             <div className="grid grid-cols-4 gap-1.5" aria-hidden="true">
               {[1, 2, 3, 4].map((level) => (
                 <div
@@ -62,12 +88,32 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
                 />
               ))}
             </div>
-            <div className="flex items-center justify-between text-xs">
-              <span className={`font-semibold ${labelColors[strength.score]}`}>
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className={`font-semibold shrink-0 ${labelColors[strength.score]}`}>
                 {strength.label}
               </span>
-              <span className="text-[#76768C] dark:text-[#9898B0]">{strength.hint}</span>
+              <span className="truncate text-[#76768C] dark:text-[#9898B0]">{strength.hint}</span>
             </div>
+
+            <ul className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 pt-0.5 text-[11px]">
+              {validation.checks.map((rule) => (
+                <li
+                  key={rule.id}
+                  className={`flex items-center gap-1.5 ${
+                    rule.met
+                      ? 'text-emerald-600 dark:text-emerald-400 font-medium'
+                      : 'text-[#76768C] dark:text-[#9898B0]'
+                  }`}
+                >
+                  {rule.met ? (
+                    <Check size={12} className="shrink-0" />
+                  ) : (
+                    <Circle size={10} className="shrink-0 opacity-60" />
+                  )}
+                  <span>{rule.label}</span>
+                </li>
+              ))}
+            </ul>
           </div>
         )}
       </div>
@@ -76,3 +122,4 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
 );
 
 PasswordInput.displayName = 'PasswordInput';
+

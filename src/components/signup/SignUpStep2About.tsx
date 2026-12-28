@@ -175,23 +175,29 @@ export function SignUpStep2About({
           <TextInput
             label="Date of birth"
             type="date"
+            min="1905-01-01"
             max={todayIso}
             value={form.dateOfBirth}
             onChange={(e) => handleDobChange(e.target.value)}
             error={errors.dateOfBirth}
           />
+          {form.dateOfBirth && !ageInfo.valid && !errors.dateOfBirth && (
+            <p className="text-xs font-medium text-rose-500 dark:text-rose-400">
+              {ageInfo.reason ?? 'Enter a valid calendar birth date'}
+            </p>
+          )}
           {ageInfo.valid && ageInfo.isUnder13 && (
             <div
               role="alert"
               className="rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-xs leading-relaxed text-amber-800 dark:text-amber-200"
             >
               Hey! You need to be at least 13 years old to join Theophilux Connect. Come back when
-              you turn 13 — we&apos;ll keep a spot ready for you! 💛
+              you turn 13 — we&apos;ll keep a spot ready for you!
             </div>
           )}
           {ageInfo.valid && !ageInfo.isUnder13 && (
             <p className="text-xs text-[#76768C] dark:text-[#9898B0] tabular-nums">
-              Age {ageInfo.age} · {ageInfo.isAdult ? '18+ verified' : 'Under 18 safety mode active'}
+              Age {ageInfo.age} · {ageInfo.isAdult ? '18+ eligible (cannot be changed freely later)' : 'Under 18 safety mode active'}
             </p>
           )}
         </div>

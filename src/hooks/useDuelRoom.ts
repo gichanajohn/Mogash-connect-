@@ -14,12 +14,15 @@ import {
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 export interface DuelBroadcastEvent {
-  type: 'clue:drop' | 'move:locked' | 'round:sync' | 'wrong:buzz' | 'rematch:invite';
+  type: 'clue:drop' | 'move:locked' | 'round:sync' | 'wrong:buzz' | 'rematch:invite' | 'game:hop';
   round?: number;
   userId?: string;
   clue?: string;
   rematchCode?: string;
   rematchRoomId?: string;
+  hopLabel?: string;
+  hopRoute?: string;
+  fromName?: string;
 }
 
 export function useDuelRoom(
@@ -39,6 +42,8 @@ export function useDuelRoom(
   const [opponentDisconnectedAt, setOpponentDisconnectedAt] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [rematchOffer, setRematchOffer] = useState<{ code: string; id: string } | null>(null);
+  const [incomingHop, setIncomingHop] = useState<{ label: string; route: string; fromName?: string } | null>(null);
+  const [spectatorCount, setSpectatorCount] = useState(0);
 
   const channelRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
   const onBroadcastRef = useRef(onBroadcast);
@@ -169,7 +174,10 @@ export function useDuelRoom(
 
     const syncPresence = () => {
       const state = ch.presenceState();
-      const onlineIds = new Set(Object.keys(state));
+      const onlineKeys = Object.keys(state);
+      const onlineIds = new Set(onlineKeys.filter((k) => !k.startsWith('spec_')));
+      const specTotal = Math.min(25, onlineKeys.filter((k) => k.startsWith('spec_')).length);
+      setSpectatorCount(specTotal);
       const oppKey = room.host_id === user.id ? room.guest_id : room.host_id;
       const isOppHere = Boolean(oppKey && onlineIds.has(oppKey));
       setOpponentOnline(isOppHere);
@@ -188,6 +196,13 @@ export function useDuelRoom(
         if (!evt) return;
         if (evt.type === 'rematch:invite' && evt.rematchCode && evt.rematchRoomId) {
           setRematchOffer({ code: evt.rematchCode, id: evt.rematchRoomId });
+        }
+        if (evt.type === 'game:hop' && evt.hopLabel && evt.hopRoute) {
+          setIncomingHop({
+            label: evt.hopLabel,
+            route: evt.hopRoute,
+            fromName: evt.fromName,
+          });
         }
         onBroadcastRef.current?.(evt);
         void refreshRoom(roomId);
@@ -454,6 +469,8 @@ export function useDuelRoom(
     setOpponentOnline(false);
     setOpponentDisconnectedAt(null);
     setRematchOffer(null);
+    setIncomingHop(null);
+    setSpectatorCount(0);
     setError('');
   }, []);
 
@@ -494,8 +511,11 @@ export function useDuelRoom(
     error,
     setError,
     opponentOnline,
+    spectatorCount,
     disconnectSec,
     rematchOffer,
+    incomingHop,
+    setIncomingHop,
     nowMs,
     countdownSec,
     roundSecLeft,

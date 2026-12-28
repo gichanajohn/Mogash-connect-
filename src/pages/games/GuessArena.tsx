@@ -21,8 +21,25 @@ import { Avatar } from '../../components/Avatar';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { LogoMaskOverlay } from '../../components/games/LogoMaskOverlay';
 import { useAuth } from '../../hooks/useAuth';
+import {
+  playComboSfx,
+  playCorrectSfx,
+  playVictorySfx,
+  playWrongSfx,
+  unlockDuelAudio,
+} from '../../lib/duelAudio';
+import {
+  getGameFreshnessStats,
+  getGamePersonalBest,
+  recordGameUsedItem,
+  saveGamePersonalBest,
+  startGameFreshnessSession,
+} from '../../lib/gameFreshness';
+import { preloadGameImage } from '../../lib/gameMediaPreload';
 import {
   getBrandSubcategories,
   isBrandCsvCategoryId,
@@ -171,6 +188,7 @@ export function GuessArena() {
   const [correctCount, setCorrectCount] = useState(0);
   const [streak, setStreak] = useState(0);
   const [bestStreak, setBestStreak] = useState(0);
+  const [freshPercent, setFreshPercent] = useState(100);
   const [isNewBest, setIsNewBest] = useState(false);
 
   // Modals
@@ -227,6 +245,13 @@ export function GuessArena() {
   );
 
   const currentItem = deck[roundIdx] ?? null;
+
+  // Preload next round's photo in the background so transitions are instant
+  useEffect(() => {
+    const nextUrl = deck[roundIdx + 1]?.imageUrl;
+    if (nextUrl) preloadGameImage(nextUrl);
+  }, [deck, roundIdx]);
+
   const easyChoices = useMemo(() => {
     if (!currentItem || mode !== 'easy') return [];
     const pool = categoryPool.length >= 4 ? categoryPool : deck;
@@ -296,6 +321,8 @@ export function GuessArena() {
         }
 
         setDeck(verified);
+        startGameFreshnessSession('arena');
+        setFreshPercent(getGameFreshnessStats('arena', pool.length).freshPercent);
         setRoundIdx(0);
         setScore(0);
         setCorrectCount(0);
@@ -324,7 +351,9 @@ export function GuessArena() {
       scoreSavedRef.current = true;
 
       const isRecord = savePersonalBest(categoryId, finalScore);
+      saveGamePersonalBest('arena', finalScore, bestStreak);
       setPersonalBests(getPersonalBests());
+      playVictorySfx();
       if (isRecord && finalScore > 0) {
         setIsNewBest(true);
         confetti({
@@ -386,6 +415,9 @@ export function GuessArena() {
   const resolveAnswer = useCallback(
     (status: 'correct' | 'wrong' | 'skipped' | 'timeout', selectedOption?: string) => {
       if (!currentItem || feedback) return;
+      unlockDuelAudio();
+      recordGameUsedItem('arena', `${selectedCategory}:${currentItem.answer}`, currentItem.answer);
+      setFreshPercent(getGameFreshnessStats('arena', Math.max(categoryPool.length, deck.length)).freshPercent);
 
       let points = 0;
       let nextScore = score;
@@ -406,8 +438,14 @@ export function GuessArena() {
         setCorrectCount(nextCorrect);
         setStreak(nextStreak);
         setBestStreak((prev) => Math.max(prev, nextStreak));
+        if (nextStreak >= 3) {
+          playComboSfx(nextStreak);
+        } else {
+          playCorrectSfx();
+        }
       } else {
         setStreak(0);
+        playWrongSfx();
       }
 
       setFeedback({
@@ -604,6 +642,16 @@ export function GuessArena() {
         </header>
 
         <main className="flex flex-1 flex-col px-4 py-4 space-y-4">
+          <QuickLiveRoomBar
+            gameId="arena"
+            gameTitle="Guess Arena"
+            gameRoute="/games/guess-arena"
+            myScore={score}
+            myStreak={streak}
+            isFinished={stage === 'finished'}
+            onRematch={handleExitToHome}
+            compact
+          />
           {stage === 'home' && (
             <div className="flex flex-1 flex-col space-y-4">
               {/* Hero */}
@@ -826,6 +874,14 @@ export function GuessArena() {
 
           {stage === 'playing' && currentItem && (
             <div className="flex flex-1 flex-col space-y-3.5 pb-4">
+              <ArcadeHudBar
+                roundLabel={`${roundIdx + 1} / ${deck.length}`}
+                score={score}
+                streak={streak}
+                bestScore={personalBests[selectedCategory] ?? getGamePersonalBest('arena').bestScore}
+                freshPercent={freshPercent}
+                compact
+              />
               {/* Top Stats Strip */}
               <div className="flex items-center justify-between text-xs font-bold tabular-nums">
                 <span className="rounded-full border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 py-1">

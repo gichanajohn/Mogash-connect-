@@ -37,8 +37,10 @@ export function SignUpStep1Account({ form, errors, onChange }: Props) {
         <PasswordInput
           label="Password"
           autoComplete="new-password"
-          placeholder="At least 8 characters"
+          placeholder="10+ chars: A-Z, a-z, 0-9 & symbol"
           showStrengthMeter
+          personalContext={{ email: form.email, username: form.username }}
+          onGeneratePassword={(pw) => onChange({ password: pw, confirmPassword: pw })}
           value={form.password}
           onChange={(e) => onChange({ password: e.target.value })}
           error={errors.password}

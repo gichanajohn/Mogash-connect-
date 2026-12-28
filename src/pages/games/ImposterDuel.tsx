@@ -15,11 +15,15 @@ import { AnimatePresence } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../../components/Avatar';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
 import {
   DuelEntryLobby,
   DuelWaitingRoom,
   DuelWinnerSummary,
 } from '../../components/games/DuelLobbyShell';
+import { DuelSpectateCard } from '../../components/games/DuelSpectateCard';
+import type { HopGameTarget } from '../../components/games/LobbyGameHopBar';
+import { LiveHypeBar } from '../../components/games/LiveHypeBar';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { useDuelRoom } from '../../hooks/useDuelRoom';
@@ -68,7 +72,9 @@ export function ImposterDuel() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
   const urlRoomCode = searchParams.get('room');
+  const urlWatchCode = searchParams.get('watch');
 
+  const [watchCode, setWatchCode] = useState((urlWatchCode ?? '').toUpperCase().slice(0, 6));
   const [selectedPack, setSelectedPack] = useState('mixed');
   const [creatingDeck, setCreatingDeck] = useState(false);
   const [inviteOpen, setInviteOpen] = useState(false);
@@ -366,7 +372,17 @@ export function ImposterDuel() {
         </header>
 
         <main className="flex flex-1 flex-col px-4 sm:px-6 py-5 pb-10">
-          {!duel.room ? (
+          {watchCode && !duel.room ? (
+            <DuelSpectateCard
+              code={watchCode}
+              onClose={() => {
+                setWatchCode('');
+                const next = new URLSearchParams(searchParams);
+                next.delete('watch');
+                setSearchParams(next, { replace: true });
+              }}
+            />
+          ) : !duel.room ? (
             <DuelEntryLobby
               title="Read the Clues. Catch the Spy."
               tagline="A strictly 1v1 live role-swapping bluff duel across Football, Movies, Kenya, Music, Food, Tech, Animals, Brands & more. Drop fast clues and deduce each other before the clock hits zero."
@@ -376,6 +392,11 @@ export function ImposterDuel() {
               onSelectPack={setSelectedPack}
               onCreate={() => void handleCreate()}
               onJoin={(code) => void duel.joinRoomByCode(code)}
+              onWatch={(code) => {
+                const clean = code.trim().toUpperCase().slice(0, 6);
+                setWatchCode(clean);
+                setSearchParams({ watch: clean }, { replace: true });
+              }}
               loading={duel.loading}
               creatingDeck={creatingDeck}
               error={duel.error}
@@ -395,6 +416,7 @@ export function ImposterDuel() {
               myReady={duel.myReady}
               oppReady={duel.oppReady}
               opponentOnline={duel.opponentOnline}
+              spectatorCount={duel.spectatorCount}
               h2h={duel.h2h}
               onToggleReady={(r) => void duel.setReady(r)}
               onOpenInvite={() => setInviteOpen(true)}
@@ -406,6 +428,18 @@ export function ImposterDuel() {
               }}
               countdownSec={duel.countdownSec}
               error={duel.error}
+              incomingHop={duel.incomingHop}
+              onDismissIncomingHop={() => duel.setIncomingHop(null)}
+              onHopGame={(target: HopGameTarget) => {
+                const route = `${target.route}?live=${encodeURIComponent(duel.room!.code)}`;
+                duel.broadcastEvent({
+                  type: 'game:hop',
+                  hopLabel: target.label,
+                  hopRoute: route,
+                  fromName: duel.myProfile.display_name,
+                });
+                navigate(route);
+              }}
             />
           ) : duel.room.status === 'finished' ? (
             <DuelWinnerSummary
@@ -428,6 +462,18 @@ export function ImposterDuel() {
                 setSearchParams({});
               }}
               rematchBusy={rematchBusy}
+              incomingHop={duel.incomingHop}
+              onDismissIncomingHop={() => duel.setIncomingHop(null)}
+              onHopGame={(target: HopGameTarget) => {
+                const route = `${target.route}?live=${encodeURIComponent(duel.room!.code)}`;
+                duel.broadcastEvent({
+                  type: 'game:hop',
+                  hopLabel: target.label,
+                  hopRoute: route,
+                  fromName: duel.myProfile.display_name,
+                });
+                navigate(route);
+              }}
             />
           ) : currentRoundData ? (
             <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-between gap-4">
@@ -456,6 +502,18 @@ export function ImposterDuel() {
                   </div>
                 )}
               </div>
+
+              <ArcadeHudBar
+                roundLabel={`R${duel.room.current_round}/${duel.room.total_rounds}`}
+                score={duel.myTotalPts}
+                compact
+              />
+              <LiveHypeBar
+                roomKey={`duel-${duel.room.code}`}
+                userId={duel.user?.id}
+                senderName={duel.myProfile.display_name}
+                matchPhase="active"
+              />
 
               {!duel.opponentOnline && duel.disconnectSec >= 3 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-200">

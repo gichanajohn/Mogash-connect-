@@ -1,3 +1,9 @@
+import {
+  getGameFreshnessExclusionSets,
+  recordGameUsedItem,
+  startGameFreshnessSession,
+  type ArcadeGameId,
+} from './gameFreshness';
 import { isSupabaseConfigured, supabase } from './supabase';
 
 export const TOURNAMENT_NO_REPEAT_WINDOW = 30;
@@ -45,26 +51,69 @@ const GENERIC_NON_UNIQUE_ANSWERS = new Set([
   'tap fever completed',
 ]);
 
+export function isPoisonedGenericKey(rawKey: string | null | undefined): boolean {
+  const k = normalizeAntiRepeatKey(rawKey);
+  if (!k) return true;
+  return (
+    k.startsWith('decode this ') ||
+    k.startsWith('pick the punchline ') ||
+    k.startsWith('identify this ')
+  );
+}
+
+const TOURNAMENT_TO_GAME_ID: Partial<Record<string, ArcadeGameId>> = {
+  'game-trivia': 'trivia',
+  'game-sheng': 'sheng',
+  'game-emoji': 'emoji',
+  'game-caption': 'caption',
+  'game-wyr': 'wyr',
+  'game-nhie': 'nhie',
+  'game-truth-dare': 'truth_or_dare',
+  'game-tap-battle': 'tap_battle',
+  'tour-faces-football': 'footballer',
+  'tour-faces-world': 'arena',
+  'tour-logos-brands': 'arena',
+  'tour-world-places': 'arena',
+  'tour-wild-earth': 'arena',
+  'tour-flags-territories': 'arena',
+};
+
 export function extractAntiRepeatPair(item: {
   playKind?: string;
   badgeLabel?: string;
   emojiDisplay?: string;
   prompt?: string;
+  clue?: string;
   answer?: string;
 }): UsedItemPair {
-  const isSheng = (item.badgeLabel ?? '').toLowerCase().includes('sheng');
+  const badge = (item.badgeLabel ?? '').toLowerCase();
+  const promptText = String(item.prompt ?? '');
+  const isSheng = badge.includes('sheng') || /^what does the sheng word/i.test(promptText);
+  const isCaption = item.playKind === 'caption-mcq' || badge.includes('caption');
+  const isEmoji =
+    (Boolean(item.emojiDisplay) && !isSheng) ||
+    badge.includes('emoji') ||
+    /^decode this\b/i.test(promptText);
+
   const rawQuestion = isSheng && item.emojiDisplay
     ? `sheng:${item.emojiDisplay}`
-    : item.playKind === 'visual-mcq'
-      ? `visual:${item.answer ?? ''}`
-      : item.prompt || item.emojiDisplay || '';
+    : isCaption
+      ? `caption:${item.clue || item.answer || ''}`
+      : isEmoji
+        ? `emoji:${item.answer || item.emojiDisplay || ''}`
+        : item.playKind === 'visual-mcq' || /^identify this\b/i.test(promptText)
+          ? `visual:${item.answer ?? ''}`
+          : promptText || item.clue || item.emojiDisplay || '';
 
   const rawAnswer = String(item.answer ?? '');
   const qKey = normalizeAntiRepeatKey(rawQuestion);
   const normAns = normalizeAntiRepeatKey(rawAnswer);
   const aKey = GENERIC_NON_UNIQUE_ANSWERS.has(normAns) ? '' : normAns;
 
-  return { questionKey: qKey, answerKey: aKey };
+  return {
+    questionKey: isPoisonedGenericKey(qKey) ? '' : qKey,
+    answerKey: isPoisonedGenericKey(aKey) ? '' : aKey,
+  };
 }
 
 function readLocalBuckets(): LocalTournamentBucket[] {
@@ -107,11 +156,11 @@ export function readLocalTournamentExclusions(): {
   for (const b of buckets) {
     for (const q of b.questionKeys) {
       const k = normalizeAntiRepeatKey(q);
-      if (k) questionKeys.add(k);
+      if (k && !isPoisonedGenericKey(k)) questionKeys.add(k);
     }
     for (const a of b.answerKeys) {
       const k = normalizeAntiRepeatKey(a);
-      if (k) answerKeys.add(k);
+      if (k && !isPoisonedGenericKey(k)) answerKeys.add(k);
     }
   }
   return { questionKeys, answerKeys, tournamentCount: buckets.length };
@@ -151,6 +200,18 @@ export async function fetchTournamentExclusions(options?: {
   let tournamentCount = local.tournamentCount;
   let isGlobal = false;
 
+  // Also exclude items already played in the matching solo game over its last 30 sessions
+  const mappedGameId = options?.categoryId ? TOURNAMENT_TO_GAME_ID[options.categoryId] : undefined;
+  if (mappedGameId) {
+    const soloExcl = getGameFreshnessExclusionSets(mappedGameId);
+    for (const k of soloExcl.questionKeys) {
+      if (!isPoisonedGenericKey(k)) questionKeys.add(k);
+    }
+    for (const k of soloExcl.answerKeys) {
+      if (!isPoisonedGenericKey(k)) answerKeys.add(k);
+    }
+  }
+
   if (isSupabaseConfigured) {
     try {
       const { data, error } = await supabase.rpc('get_tournament_excluded_items', {
@@ -171,13 +232,13 @@ export async function fetchTournamentExclusions(options?: {
         if (Array.isArray(res.question_keys)) {
           for (const raw of res.question_keys) {
             const k = normalizeAntiRepeatKey(String(raw ?? ''));
-            if (k) questionKeys.add(k);
+            if (k && !isPoisonedGenericKey(k)) questionKeys.add(k);
           }
         }
         if (Array.isArray(res.answer_keys)) {
           for (const raw of res.answer_keys) {
             const k = normalizeAntiRepeatKey(String(raw ?? ''));
-            if (k) answerKeys.add(k);
+            if (k && !isPoisonedGenericKey(k)) answerKeys.add(k);
           }
         }
       }
@@ -200,14 +261,25 @@ export async function recordTournamentUsedRoundItems(params: {
 }): Promise<void> {
   const cleanItems = params.items
     .map((p) => ({
-      questionKey: normalizeAntiRepeatKey(p.questionKey),
-      answerKey: normalizeAntiRepeatKey(p.answerKey),
+      questionKey: isPoisonedGenericKey(p.questionKey) ? '' : normalizeAntiRepeatKey(p.questionKey),
+      answerKey: isPoisonedGenericKey(p.answerKey) ? '' : normalizeAntiRepeatKey(p.answerKey),
     }))
     .filter((p) => Boolean(p.questionKey || p.answerKey));
 
   if (cleanItems.length === 0) return;
 
   recordLocalTournamentUsedItems(params.tournamentId, cleanItems);
+
+  // Mirror into matching solo game's 30-session ledger so solo games don't repeat tournament questions either
+  const mappedGameId = TOURNAMENT_TO_GAME_ID[params.categoryId];
+  if (mappedGameId) {
+    startGameFreshnessSession(mappedGameId);
+    for (const item of cleanItems) {
+      if (item.questionKey) {
+        recordGameUsedItem(mappedGameId, item.questionKey, item.answerKey || undefined);
+      }
+    }
+  }
 
   if (isSupabaseConfigured) {
     try {

@@ -2,6 +2,7 @@ import {
   Check,
   Copy,
   Crown,
+  Eye,
   Loader2,
   RotateCcw,
   Send,
@@ -13,6 +14,9 @@ import {
 } from 'lucide-react';
 import { useState } from 'react';
 import { Avatar } from '../Avatar';
+import { ArcadeHudBar } from './ArcadeHudBar';
+import { LiveHypeBar } from './LiveHypeBar';
+import { LobbyGameHopBar, type HopGameTarget } from './LobbyGameHopBar';
 import { unlockDuelAudio } from '../../lib/duelAudio';
 import {
   formatMsAsSeconds,
@@ -32,6 +36,7 @@ interface DuelEntryLobbyProps {
   onSelectPack: (packId: string) => void;
   onCreate: () => void;
   onJoin: (code: string) => void;
+  onWatch?: (code: string) => void;
   loading: boolean;
   creatingDeck: boolean;
   error: string;
@@ -49,6 +54,7 @@ export function DuelEntryLobby({
   onSelectPack,
   onCreate,
   onJoin,
+  onWatch,
   loading,
   creatingDeck,
   error,
@@ -171,14 +177,27 @@ export function DuelEntryLobby({
               maxLength={6}
               className="min-h-[48px] w-full rounded-2xl border border-black/10 dark:border-white/12 bg-[#f6f6fa] dark:bg-[#0b0b12] px-4 text-center font-mono text-lg font-bold tracking-[0.28em] text-[#111118] dark:text-[#f5f5fa] placeholder:tracking-normal placeholder:font-sans placeholder:text-sm focus:border-[#ec4899] focus:outline-none"
             />
-            <button
-              type="submit"
-              disabled={loading || joinCode.length < 4}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-black/12 dark:border-white/15 bg-transparent px-4 text-sm font-bold text-[#111118] dark:text-[#f5f5fa] hover:bg-black/4 dark:hover:bg-white/6 cursor-pointer disabled:opacity-45"
-            >
-              <Users size={16} />
-              <span>Join Duel</span>
-            </button>
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={loading || joinCode.length < 4}
+                className="flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-2xl border border-black/12 dark:border-white/15 bg-transparent px-4 text-sm font-bold text-[#111118] dark:text-[#f5f5fa] hover:bg-black/4 dark:hover:bg-white/6 cursor-pointer disabled:opacity-45"
+              >
+                <Users size={16} />
+                <span>Join Duel</span>
+              </button>
+              {onWatch && (
+                <button
+                  type="button"
+                  disabled={joinCode.length < 4}
+                  onClick={() => onWatch(joinCode)}
+                  className="flex min-h-[48px] items-center justify-center gap-1.5 rounded-2xl border border-black/12 dark:border-white/15 bg-transparent px-3.5 text-sm font-bold text-[#525266] dark:text-[#b4b4c7] hover:text-[#111118] dark:hover:text-white cursor-pointer disabled:opacity-45"
+                >
+                  <Eye size={15} />
+                  <span>Watch</span>
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="border-t border-black/8 dark:border-white/8 pt-4 space-y-2">
@@ -210,6 +229,10 @@ interface DuelWaitingRoomProps {
   onLeave: () => void;
   countdownSec: number;
   error: string;
+  spectatorCount?: number;
+  onHopGame?: (target: HopGameTarget) => void;
+  incomingHop?: { label: string; route: string; fromName?: string } | null;
+  onDismissIncomingHop?: () => void;
 }
 
 export function DuelWaitingRoom({
@@ -227,6 +250,10 @@ export function DuelWaitingRoom({
   onLeave,
   countdownSec,
   error,
+  spectatorCount = 0,
+  onHopGame,
+  incomingHop,
+  onDismissIncomingHop,
 }: DuelWaitingRoomProps) {
   const isCountdown = room.status === 'countdown';
 
@@ -361,8 +388,26 @@ export function DuelWaitingRoom({
           </div>
         )}
 
+        <ArcadeHudBar roundLabel={`Room ${room.code}`} compact />
+        <LiveHypeBar
+          roomKey={`duel-${room.code}`}
+          userId={myProfile.id}
+          senderName={myProfile.display_name}
+          matchPhase="pre"
+        />
+        <LobbyGameHopBar
+          currentGameId={room.game_kind}
+          roomCode={room.code}
+          onHop={onHopGame}
+          incomingHop={incomingHop}
+          onDismissIncomingHop={onDismissIncomingHop}
+        />
+
         <div className="flex items-center justify-between border-t border-black/8 dark:border-white/8 pt-3 text-xs text-[#76768c] dark:text-[#b4b4c7]">
-          <span>{opponentProfile ? 'Seat 2 of 2 filled' : 'Share code or DM link'}</span>
+          <span>
+            {opponentProfile ? 'Seat 2 of 2 filled' : 'Share code or DM link'}
+            {spectatorCount > 0 ? ` · ${spectatorCount} watching` : ''}
+          </span>
           <button
             type="button"
             onClick={onLeave}
@@ -393,6 +438,9 @@ interface DuelWinnerSummaryProps {
   onShareResult: () => void;
   onBackToLobby: () => void;
   rematchBusy: boolean;
+  onHopGame?: (target: HopGameTarget) => void;
+  incomingHop?: { label: string; route: string; fromName?: string } | null;
+  onDismissIncomingHop?: () => void;
 }
 
 export function DuelWinnerSummary({
@@ -412,6 +460,9 @@ export function DuelWinnerSummary({
   onShareResult,
   onBackToLobby,
   rematchBusy,
+  onHopGame,
+  incomingHop,
+  onDismissIncomingHop,
 }: DuelWinnerSummaryProps) {
   const iWon = room.winner_id === myId;
   const oppName = opponentProfile?.display_name ?? 'Opponent';
@@ -568,6 +619,21 @@ export function DuelWinnerSummary({
             New Duel
           </button>
         </div>
+
+        <LiveHypeBar
+          roomKey={`duel-${room.code}`}
+          userId={myId}
+          senderName={myProfile.display_name}
+          matchPhase="post"
+        />
+
+        <LobbyGameHopBar
+          currentGameId={room.game_kind}
+          roomCode={room.code}
+          onHop={onHopGame}
+          incomingHop={incomingHop}
+          onDismissIncomingHop={onDismissIncomingHop}
+        />
       </div>
     </div>
   );

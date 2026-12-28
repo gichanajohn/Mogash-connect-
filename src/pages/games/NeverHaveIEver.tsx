@@ -6,28 +6,37 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { PartyToolkitPanel } from '../../components/games/PartyToolkitPanel';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useToast } from '../../hooks/useToast';
 import { getAiPartyPrompt } from '../../lib/aiEngine';
+import { playLockSfx, playTapSfx, unlockDuelAudio } from '../../lib/duelAudio';
+import {
+  getGameFreshnessStats,
+  recordGameUsedItem,
+  selectFreshDeck,
+  startGameFreshnessSession,
+} from '../../lib/gameFreshness';
 import { NEVER_HAVE_I_EVER_LIST } from '../../lib/neverHaveIEverList';
-
-function shuffle<T>(arr: T[]): T[] {
-  const copy = [...arr];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy;
-}
 
 export function NeverHaveIEver() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const paramGameId = searchParams.get('gameId') ?? '';
 
-  const [cards, setCards] = useState<string[]>(() => shuffle(NEVER_HAVE_I_EVER_LIST));
+  const [cards, setCards] = useState<string[]>(() => {
+    startGameFreshnessSession('nhie');
+    return selectFreshDeck('nhie', NEVER_HAVE_I_EVER_LIST, NEVER_HAVE_I_EVER_LIST.length, (c) => ({
+      question: c,
+    }));
+  });
   const [index, setIndex] = useState(0);
   const [didIt, setDidIt] = useState<boolean | null>(null);
   const [score, setScore] = useState(0);
+  const [freshPercent, setFreshPercent] = useState(
+    () => getGameFreshnessStats('nhie', NEVER_HAVE_I_EVER_LIST.length).freshPercent
+  );
   const [sendOpen, setSendOpen] = useState(false);
   const [topPlayersOpen, setTopPlayersOpen] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
@@ -36,14 +45,25 @@ export function NeverHaveIEver() {
   const currentCard = cards[index] ?? 'Never have I ever...';
 
   const handleChoice = (yes: boolean) => {
+    unlockDuelAudio();
+    playLockSfx();
+    recordGameUsedItem('nhie', currentCard);
+    setFreshPercent(getGameFreshnessStats('nhie', NEVER_HAVE_I_EVER_LIST.length).freshPercent);
     setDidIt(yes);
     if (yes) setScore((s) => s + 10);
   };
 
   const handleNext = () => {
+    unlockDuelAudio();
+    playTapSfx(1);
     setDidIt(null);
     if (index + 1 >= cards.length) {
-      setCards(shuffle(NEVER_HAVE_I_EVER_LIST));
+      startGameFreshnessSession('nhie');
+      setCards(
+        selectFreshDeck('nhie', NEVER_HAVE_I_EVER_LIST, NEVER_HAVE_I_EVER_LIST.length, (c) => ({
+          question: c,
+        }))
+      );
       setIndex(0);
     } else {
       setIndex((i) => i + 1);
@@ -100,13 +120,25 @@ export function NeverHaveIEver() {
           </button>
         </header>
 
-        <main className="flex flex-1 flex-col justify-between px-5 py-6 space-y-5">
-          <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
-            <span className="text-[#76768C] dark:text-[#9898B0]">
-              Card {index + 1} of {cards.length}
-            </span>
-            <span className="text-[#F59E0B] font-bold">Guilty Score: {score} pts</span>
-          </div>
+        <main className="flex flex-1 flex-col justify-between px-5 py-4 space-y-5">
+          <ArcadeHudBar
+            roundLabel={`Card ${index + 1} / ${cards.length}`}
+            score={score}
+            freshPercent={freshPercent}
+            compact
+          />
+          <PartyToolkitPanel
+            gameTitle="Never Have I Ever"
+            gameRoute="/games/never-have-i-ever"
+            cardsPlayed={index + (didIt !== null ? 1 : 0)}
+          />
+          <QuickLiveRoomBar
+            gameId="nhie"
+            gameTitle="Never Have I Ever"
+            gameRoute="/games/never-have-i-ever"
+            myScore={score}
+            compact
+          />
 
           <motion.div
             key={index}

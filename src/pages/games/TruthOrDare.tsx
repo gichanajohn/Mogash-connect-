@@ -6,10 +6,30 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { PartyToolkitPanel } from '../../components/games/PartyToolkitPanel';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useToast } from '../../hooks/useToast';
 import { getAiPartyPrompt } from '../../lib/aiEngine';
+import { playSpinSfx, playTapSfx, unlockDuelAudio } from '../../lib/duelAudio';
+import {
+  getGameFreshnessStats,
+  recordGameUsedItem,
+  selectFreshDeck,
+  startGameFreshnessSession,
+} from '../../lib/gameFreshness';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
+import { TOURNAMENT_TRUTH_DARE_BANK } from '../../lib/tournamentBanks';
 import type { GamePromptItem } from '../../lib/types';
+
+const FALLBACK_TD_ITEMS: GamePromptItem[] = TOURNAMENT_TRUTH_DARE_BANK.map((t) => ({
+  id: t.id,
+  game_id: 'local',
+  kind: t.cardKind,
+  prompt: t.text,
+  options: null,
+  answer: null,
+}));
 
 export function TruthOrDare() {
   const navigate = useNavigate();
@@ -34,10 +54,20 @@ export function TruthOrDare() {
   const [sendOpen, setSendOpen] = useState(false);
   const [topPlayersOpen, setTopPlayersOpen] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
+  const [freshPercent, setFreshPercent] = useState(100);
   const { showToast } = useToast();
 
   const loadPrompts = useCallback(async () => {
+    const applyPool = (rows: GamePromptItem[]) => {
+      const merged = rows.length > 0 ? [...rows, ...FALLBACK_TD_ITEMS] : FALLBACK_TD_ITEMS;
+      startGameFreshnessSession('truth_or_dare');
+      setTruths(merged.filter((r) => r.kind === 'truth'));
+      setDares(merged.filter((r) => r.kind === 'dare'));
+      setFreshPercent(getGameFreshnessStats('truth_or_dare', merged.length).freshPercent);
+    };
+
     if (!isSupabaseConfigured) {
+      applyPool([]);
       setLoading(false);
       return;
     }
@@ -73,11 +103,10 @@ export function TruthOrDare() {
       const { data, error: pErr } = await query;
       if (pErr) throw pErr;
 
-      const rows = (data ?? []) as GamePromptItem[];
-      setTruths(rows.filter((r) => r.kind === 'truth'));
-      setDares(rows.filter((r) => r.kind === 'dare'));
+      applyPool((data ?? []) as GamePromptItem[]);
     } catch {
-      setError('Could not load Truth or Dare prompts right now.');
+      applyPool([]);
+      setError(null);
     } finally {
       setLoading(false);
     }
@@ -90,22 +119,24 @@ export function TruthOrDare() {
   const pickPrompt = (kind: 'truth' | 'dare') => {
     const pool = kind === 'truth' ? truths : dares;
     if (pool.length === 0) return;
+    unlockDuelAudio();
+    playSpinSfx();
 
-    const usedSet = kind === 'truth' ? usedTruthIdsRef.current : usedDareIdsRef.current;
-    let available = pool.filter((p) => !usedSet.has(p.id));
-    if (available.length === 0) {
-      usedSet.clear();
-      available = pool;
-    }
-
-    const chosen = available[Math.floor(Math.random() * available.length)];
-    usedSet.add(chosen.id);
+    const freshPicked = selectFreshDeck('truth_or_dare', pool, 1, (p) => ({
+      question: p.prompt,
+    }));
+    const chosen = freshPicked[0] ?? pool[Math.floor(Math.random() * pool.length)];
+    usedTruthIdsRef.current.add(chosen.id);
+    if (kind === 'dare') usedDareIdsRef.current.add(chosen.id);
+    recordGameUsedItem('truth_or_dare', chosen.prompt);
+    setFreshPercent(getGameFreshnessStats('truth_or_dare', truths.length + dares.length).freshPercent);
 
     setSpinning(true);
     setRotation((prev) => prev + 720 + Math.floor(Math.random() * 360));
     setCurrentKind(kind);
 
     window.setTimeout(() => {
+      playTapSfx(4);
       setCurrentPrompt(chosen);
       setSpinning(false);
     }, 420);
@@ -180,7 +211,24 @@ export function TruthOrDare() {
           </button>
         </header>
 
-        <main className="flex flex-1 flex-col justify-between px-5 py-6 space-y-6">
+        <main className="flex flex-1 flex-col justify-between px-5 py-4 space-y-5">
+          <ArcadeHudBar
+            roundLabel={currentKind ? currentKind.toUpperCase() : 'Spin the bottle'}
+            freshPercent={freshPercent}
+            compact
+          />
+          <PartyToolkitPanel
+            gameTitle="Truth or Dare"
+            gameRoute="/games/truth-or-dare"
+            cardsPlayed={usedTruthIdsRef.current.size}
+          />
+          <QuickLiveRoomBar
+            gameId="truth-or-dare"
+            gameTitle="Truth or Dare"
+            gameRoute="/games/truth-or-dare"
+            myScore={usedTruthIdsRef.current.size}
+            compact
+          />
           {loading ? (
             <div className="space-y-4 animate-pulse pt-4">
               <div className="mx-auto h-40 w-40 rounded-full bg-black/8 dark:bg-white/10" />

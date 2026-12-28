@@ -23,6 +23,7 @@ import { useNavigate } from 'react-router-dom';
 import gamesArenaHero from '../assets/images/games_arena_hero_1798373294859.jpg';
 import { SendToFriendSheet } from '../components/SendToFriendSheet';
 import { useXP } from '../hooks/useXP';
+import { ArcadeHubExtras } from '../components/games/ArcadeHubExtras';
 import { buildAppShareUrl } from '../lib/cache';
 
 type GameFilter =
@@ -267,6 +268,9 @@ export function Games() {
           <span>Challenge a Friend</span>
         </button>
       </section>
+
+      {/* Daily Challenge & Global Arcade Leaderboard */}
+      {isDefaultView && <ArcadeHubExtras />}
 
       {/* Search & Category Filters */}
       <div className="space-y-3">

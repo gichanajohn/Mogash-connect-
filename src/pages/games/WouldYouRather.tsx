@@ -6,8 +6,18 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { PartyToolkitPanel } from '../../components/games/PartyToolkitPanel';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useToast } from '../../hooks/useToast';
 import { getAiPartyPrompt } from '../../lib/aiEngine';
+import { playLockSfx, playTapSfx, unlockDuelAudio } from '../../lib/duelAudio';
+import {
+  getGameFreshnessStats,
+  recordGameUsedItem,
+  selectFreshDeck,
+  startGameFreshnessSession,
+} from '../../lib/gameFreshness';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { WYR_200_LIST, type WyrItem } from '../../lib/wyr200';
 
@@ -45,6 +55,7 @@ export function WouldYouRather() {
   const [sendOpen, setSendOpen] = useState(false);
   const [topPlayersOpen, setTopPlayersOpen] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
+  const [freshPercent, setFreshPercent] = useState(100);
   const { showToast } = useToast();
 
   const loadPrompts = useCallback(async () => {
@@ -80,13 +91,21 @@ export function WouldYouRather() {
             options: [String(r.options[0]), String(r.options[1])] as [string, string],
           }));
 
-        if (dbList.length > 0) {
-          setPrompts(shuffleArray([...WYR_200_LIST, ...dbList]));
-        } else {
-          setPrompts(shuffleArray(WYR_200_LIST));
-        }
+        const mergedPool = dbList.length > 0 ? [...WYR_200_LIST, ...dbList] : WYR_200_LIST;
+        startGameFreshnessSession('wyr');
+        const deck = selectFreshDeck('wyr', mergedPool, mergedPool.length, (item) => ({
+          question: item.options.join(' vs '),
+        }));
+        setPrompts(deck);
+        setFreshPercent(getGameFreshnessStats('wyr', mergedPool.length).freshPercent);
       } else {
-        setPrompts(shuffleArray(WYR_200_LIST));
+        startGameFreshnessSession('wyr');
+        setPrompts(
+          selectFreshDeck('wyr', WYR_200_LIST, WYR_200_LIST.length, (item) => ({
+            question: item.options.join(' vs '),
+          }))
+        );
+        setFreshPercent(getGameFreshnessStats('wyr', WYR_200_LIST.length).freshPercent);
       }
 
       setGameId(resolvedId);
@@ -110,12 +129,20 @@ export function WouldYouRather() {
   const optionB = current?.options?.[1] || 'Option B';
 
   const handlePick = (side: 0 | 1) => {
+    unlockDuelAudio();
+    playLockSfx();
+    if (current) {
+      recordGameUsedItem('wyr', current.options.join(' vs '));
+      setFreshPercent(getGameFreshnessStats('wyr', prompts.length).freshPercent);
+    }
     setSelectedSide(side);
     setReactionText(REACTIONS[Math.floor(Math.random() * REACTIONS.length)]);
   };
 
   const handleNext = () => {
     if (prompts.length === 0) return;
+    unlockDuelAudio();
+    playTapSfx(1);
     setSelectedSide(null);
     setReactionText('');
     setIndex((prev) => (prev + 1 >= prompts.length ? 0 : prev + 1));
@@ -196,12 +223,26 @@ export function WouldYouRather() {
             </div>
           ) : (
             <>
-              <div className="space-y-2 text-center">
-                <p className="text-xs font-bold uppercase tracking-widest text-[#EC4899]">
+              <div className="space-y-2">
+                <ArcadeHudBar
+                  roundLabel={`Card ${index + 1} / ${prompts.length}`}
+                  freshPercent={freshPercent}
+                  compact
+                />
+                <PartyToolkitPanel
+                  gameTitle="Would You Rather"
+                  gameRoute="/games/would-you-rather"
+                  cardsPlayed={index + (selectedSide !== null ? 1 : 0)}
+                />
+                <QuickLiveRoomBar
+                  gameId="wyr"
+                  gameTitle="Would You Rather"
+                  gameRoute="/games/would-you-rather"
+                  myScore={index + (selectedSide !== null ? 1 : 0)}
+                  compact
+                />
+                <p className="text-center text-xs font-bold uppercase tracking-widest text-[#EC4899]">
                   {current.prompt || 'Would you rather...'}
-                </p>
-                <p className="text-xs text-[#76768C] dark:text-[#9898B0] tabular-nums">
-                  Card {index + 1} of {prompts.length} (200+ Unique Dilemmas)
                 </p>
               </div>
 

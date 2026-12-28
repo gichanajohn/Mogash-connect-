@@ -15,11 +15,15 @@ import {
 import { AnimatePresence } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
 import {
   DuelEntryLobby,
   DuelWaitingRoom,
   DuelWinnerSummary,
 } from '../../components/games/DuelLobbyShell';
+import { DuelSpectateCard } from '../../components/games/DuelSpectateCard';
+import type { HopGameTarget } from '../../components/games/LobbyGameHopBar';
+import { LiveHypeBar } from '../../components/games/LiveHypeBar';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { useDuelRoom } from '../../hooks/useDuelRoom';
@@ -37,6 +41,7 @@ import {
   SONG_CLIP_PACKS,
   type SongClipRoundPayload,
 } from '../../lib/duelEngine';
+import { preloadGameAudio, preloadGameImage } from '../../lib/gameMediaPreload';
 
 const SONG_ROUND_DURATION_SEC = 20;
 
@@ -45,7 +50,9 @@ export function SongClipDuel() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
   const urlRoomCode = searchParams.get('room');
+  const urlWatchCode = searchParams.get('watch');
 
+  const [watchCode, setWatchCode] = useState((urlWatchCode ?? '').toUpperCase().slice(0, 6));
   const [selectedPack, setSelectedPack] = useState('kenya');
   const [customQuery, setCustomQuery] = useState('');
   const [previewCount, setPreviewCount] = useState<number | null>(null);
@@ -158,16 +165,24 @@ export function SongClipDuel() {
     }
   }, [duel]);
 
-  // Preload next track during active/reveal phase for instant zero-lag transitions
+  // Preload next track + artwork during active/reveal phase for instant zero-lag transitions
   useEffect(() => {
     if (!duel.room) return;
     const arr = duel.room.payload_json as SongClipRoundPayload[];
     const nextTrack = arr?.[duel.room.current_round];
     if (nextTrack?.previewUrl) {
+      preloadGameAudio(nextTrack.previewUrl);
       const p = new Audio();
       p.preload = 'auto';
       p.src = nextTrack.previewUrl;
       prefetchAudioRef.current = p;
+    }
+    if (nextTrack?.artworkUrl) {
+      preloadGameImage(nextTrack.artworkUrl);
+    }
+    const followingTrack = arr?.[duel.room.current_round + 1];
+    if (followingTrack?.artworkUrl) {
+      preloadGameImage(followingTrack.artworkUrl);
     }
   }, [duel.room]);
 
@@ -455,7 +470,17 @@ export function SongClipDuel() {
         </header>
 
         <main className="flex flex-1 flex-col px-4 sm:px-6 py-5 pb-10">
-          {!duel.room ? (
+          {watchCode && !duel.room ? (
+            <DuelSpectateCard
+              code={watchCode}
+              onClose={() => {
+                setWatchCode('');
+                const next = new URLSearchParams(searchParams);
+                next.delete('watch');
+                setSearchParams(next, { replace: true });
+              }}
+            />
+          ) : !duel.room ? (
             <DuelEntryLobby
               title="Hear the Beat. Buzz First."
               tagline="A strictly 1v1 live music race using the full worldwide song catalog — the exact same global library you attach to posts. Pick a vibe or search any artist, genre, or song in the world."
@@ -523,6 +548,11 @@ export function SongClipDuel() {
               }
               onCreate={() => void handleCreate()}
               onJoin={(code) => void duel.joinRoomByCode(code)}
+              onWatch={(code) => {
+                const clean = code.trim().toUpperCase().slice(0, 6);
+                setWatchCode(clean);
+                setSearchParams({ watch: clean }, { replace: true });
+              }}
               loading={duel.loading}
               creatingDeck={creatingDeck}
               error={duel.error}
@@ -542,6 +572,7 @@ export function SongClipDuel() {
               myReady={duel.myReady}
               oppReady={duel.oppReady}
               opponentOnline={duel.opponentOnline}
+              spectatorCount={duel.spectatorCount}
               h2h={duel.h2h}
               onToggleReady={(r) => void duel.setReady(r)}
               onOpenInvite={() => setInviteOpen(true)}
@@ -554,6 +585,18 @@ export function SongClipDuel() {
               }}
               countdownSec={duel.countdownSec}
               error={duel.error}
+              incomingHop={duel.incomingHop}
+              onDismissIncomingHop={() => duel.setIncomingHop(null)}
+              onHopGame={(target: HopGameTarget) => {
+                const route = `${target.route}?live=${encodeURIComponent(duel.room!.code)}`;
+                duel.broadcastEvent({
+                  type: 'game:hop',
+                  hopLabel: target.label,
+                  hopRoute: route,
+                  fromName: duel.myProfile.display_name,
+                });
+                navigate(route);
+              }}
             />
           ) : duel.room.status === 'finished' ? (
             <DuelWinnerSummary
@@ -577,9 +620,32 @@ export function SongClipDuel() {
                 setSearchParams({});
               }}
               rematchBusy={rematchBusy}
+              incomingHop={duel.incomingHop}
+              onDismissIncomingHop={() => duel.setIncomingHop(null)}
+              onHopGame={(target: HopGameTarget) => {
+                const route = `${target.route}?live=${encodeURIComponent(duel.room!.code)}`;
+                duel.broadcastEvent({
+                  type: 'game:hop',
+                  hopLabel: target.label,
+                  hopRoute: route,
+                  fromName: duel.myProfile.display_name,
+                });
+                navigate(route);
+              }}
             />
           ) : currentRoundData ? (
             <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-between gap-4">
+              <ArcadeHudBar
+                roundLabel={`R${duel.room.current_round}/${duel.room.total_rounds}`}
+                score={duel.myTotalPts}
+                compact
+              />
+              <LiveHypeBar
+                roomKey={`duel-${duel.room.code}`}
+                userId={duel.user?.id}
+                senderName={duel.myProfile.display_name}
+                matchPhase="active"
+              />
               {/* Top Duel HUD */}
               <div className="flex items-center justify-between gap-3 rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151f] px-4 py-3 tabular-nums">
                 <div className="min-w-0">

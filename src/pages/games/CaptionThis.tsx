@@ -22,9 +22,13 @@ import { CaptionLeaderboards } from '../../components/caption-this/CaptionLeader
 import { CaptionShareModal } from '../../components/caption-this/CaptionShareModal';
 import { CaptionSubmitAndVote } from '../../components/caption-this/CaptionSubmitAndVote';
 import { CaptionTrendingStudio } from '../../components/caption-this/CaptionTrendingStudio';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
 import type { ShareCardPayload } from '../../lib/captionShareCard';
+import { playTapSfx, unlockDuelAudio } from '../../lib/duelAudio';
+import { preloadGameImages } from '../../lib/gameMediaPreload';
 import {
   CAPTION_MODE_LABELS,
   fetchCaptionChallenges,
@@ -131,6 +135,7 @@ export function CaptionThis() {
       setPermissions(permRes);
       setChallenges(listRes);
       setLeaderboards(lbRes);
+      preloadGameImages(listRes.map((c) => c.image_url));
 
       // Select requested challenge, or today's active daily challenge, or first current challenge
       setSelectedChallengeId((prev) => {
@@ -340,7 +345,11 @@ export function CaptionThis() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  unlockDuelAudio();
+                  playTapSfx(1);
+                  setTab(item.id);
+                }}
                 className={`min-h-[40px] flex-1 rounded-lg px-3 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer ${
                   active
                     ? 'bg-[#F59E0B] text-[#061024]'
@@ -355,6 +364,14 @@ export function CaptionThis() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+        <ArcadeHudBar roundLabel="Caption This" compact />
+        <QuickLiveRoomBar
+          gameId="caption"
+          gameTitle="Caption This"
+          gameRoute="/games/caption-this"
+          myScore={0}
+          compact
+        />
         {!isSupabaseConfigured ? (
           <div className="rounded-3xl border border-amber-400/35 bg-[#0D1B38] p-8 text-center space-y-3">
             <h2 className="font-display text-xl font-bold text-[#FBBF24]">

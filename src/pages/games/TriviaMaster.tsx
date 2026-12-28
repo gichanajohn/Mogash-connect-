@@ -17,6 +17,8 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import {
   generateAiGameQuiz,
   getAiUsedQuestions,
@@ -24,6 +26,22 @@ import {
   recordAiUsedQuestions,
   type AiGamePredictResult,
 } from '../../lib/aiEngine';
+import {
+  playComboSfx,
+  playCorrectSfx,
+  playVictorySfx,
+  playWrongSfx,
+  unlockDuelAudio,
+} from '../../lib/duelAudio';
+import {
+  getGameFreshnessStats,
+  getGamePersonalBest,
+  getStreakMultiplier,
+  recordGameUsedItem,
+  saveGamePersonalBest,
+  selectFreshDeck,
+  startGameFreshnessSession,
+} from '../../lib/gameFreshness';
 import {
   getTieredTriviaForDifficulty,
   getTournamentDifficultyMeta,
@@ -88,16 +106,14 @@ function buildFallbackQuestions(
   }));
 
   const all = [...tiered, ...legacy];
-  const fresh = shuffle(
-    all.filter((q) => !excludeSet.has(q.question.toLowerCase().replace(/\s+/g, ' ').trim()))
+  const filteredPool = all.filter(
+    (q) => !excludeSet.has(q.question.toLowerCase().replace(/\s+/g, ' ').trim())
   );
-  const picked = fresh.slice(0, targetCount);
-  if (picked.length < targetCount) {
-    const usedIds = new Set(picked.map((p) => p.id));
-    const extras = shuffle(all.filter((q) => !usedIds.has(q.id))).slice(0, targetCount - picked.length);
-    return [...picked, ...extras];
-  }
-  return picked;
+  const basePool = filteredPool.length >= targetCount ? filteredPool : all;
+  return selectFreshDeck('trivia', basePool, Math.min(targetCount, basePool.length), (q) => ({
+    question: q.question,
+    answer: q.answer,
+  }));
 }
 
 export function TriviaMaster() {
@@ -114,6 +130,10 @@ export function TriviaMaster() {
   const [index, setIndex] = useState(0);
   const [selectedOption, setSelectedOption] = useState<string | null>(null);
   const [score, setScore] = useState(0);
+  const [streak, setStreak] = useState(0);
+  const [peakStreak, setPeakStreak] = useState(0);
+  const [bestScore, setBestScore] = useState(() => getGamePersonalBest('trivia').bestScore);
+  const [freshPercent, setFreshPercent] = useState(100);
   const [correctCount, setCorrectCount] = useState(0);
   const [totalTimeSec, setTotalTimeSec] = useState(0);
   const questionStartRef = useRef<number>(Date.now());
@@ -134,6 +154,8 @@ export function TriviaMaster() {
   );
 
   const handleStartLevel = async (diff: TournamentDifficulty) => {
+    unlockDuelAudio();
+    startGameFreshnessSession('trivia');
     const targetCount = 10;
     setSelectedDifficulty(diff);
     setLoadingQuiz(true);
@@ -142,9 +164,15 @@ export function TriviaMaster() {
     setIndex(0);
     setSelectedOption(null);
     setScore(0);
+    setStreak(0);
+    setPeakStreak(0);
     setCorrectCount(0);
     setTotalTimeSec(0);
     setFinished(false);
+    setFreshPercent(
+      getGameFreshnessStats('trivia', getTieredTriviaForDifficulty(diff).length + TRIVIA_LIST.length)
+        .freshPercent
+    );
 
     const usedList = getAiUsedQuestions();
     const excludeSet = new Set(usedList.map((s) => s.toLowerCase().replace(/\s+/g, ' ').trim()));
@@ -194,17 +222,36 @@ export function TriviaMaster() {
 
   const handleSelectOption = (opt: string) => {
     if (selectedOption !== null || !current || !selectedDifficulty) return;
+    unlockDuelAudio();
     setSelectedOption(opt);
     const elapsedSec = Math.max(0.4, (Date.now() - questionStartRef.current) / 1000);
     setTotalTimeSec((t) => t + elapsedSec);
     recordAiUsedQuestions([current.question]);
+    recordGameUsedItem('trivia', current.question, current.answer);
+    setFreshPercent(
+      getGameFreshnessStats(
+        'trivia',
+        getTieredTriviaForDifficulty(selectedDifficulty).length + TRIVIA_LIST.length
+      ).freshPercent
+    );
 
     const isCorrect = opt === current.answer;
     if (isCorrect) {
+      const nextStreak = streak + 1;
+      setStreak(nextStreak);
+      setPeakStreak((p) => Math.max(p, nextStreak));
       const meta = getTournamentDifficultyMeta(selectedDifficulty);
-      const points = Math.round(10 * meta.pointsMultiplier);
+      const points = Math.round(10 * meta.pointsMultiplier * getStreakMultiplier(nextStreak));
       setScore((s) => s + points);
       setCorrectCount((c) => c + 1);
+      if (nextStreak >= 3) {
+        playComboSfx(nextStreak);
+      } else {
+        playCorrectSfx();
+      }
+    } else {
+      setStreak(0);
+      playWrongSfx();
     }
   };
 
@@ -244,6 +291,9 @@ export function TriviaMaster() {
   const handleNext = () => {
     if (index + 1 >= questions.length) {
       setFinished(true);
+      const saved = saveGamePersonalBest('trivia', score, peakStreak);
+      setBestScore(saved.best.bestScore);
+      playVictorySfx();
       confetti({ particleCount: 90, spread: 70, origin: { y: 0.6 } });
       void fetchFinishPrediction(score, correctCount, totalTimeSec);
     } else {
@@ -296,6 +346,16 @@ export function TriviaMaster() {
         </header>
 
         <main className="flex flex-1 flex-col justify-between px-4 sm:px-5 py-5 space-y-4">
+          <QuickLiveRoomBar
+            gameId="trivia"
+            gameTitle="Trivia Master"
+            gameRoute="/games/trivia-master"
+            myScore={score}
+            myStreak={streak}
+            isFinished={finished}
+            onRematch={handleResetLevel}
+            compact
+          />
           {selectedDifficulty === null ? (
             <div className="my-auto space-y-4">
               <div className="text-center space-y-1.5">
@@ -480,23 +540,21 @@ export function TriviaMaster() {
             </div>
           ) : current ? (
             <>
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="rounded-full bg-brand-gradient px-2.5 py-0.5 text-[10px] font-bold uppercase text-white shrink-0">
-                      {selectedMeta?.label}
-                    </span>
-                    <span className="text-[#76768C] dark:text-[#9898B0]">
-                      {index + 1} / {questions.length}
-                    </span>
-                    {aiGeneratedCount > 0 && current.isAi && (
-                      <span className="inline-flex items-center gap-0.5 rounded-full bg-violet-500/15 px-2 py-0.5 text-[10px] font-bold text-violet-600 dark:text-violet-300">
-                        <Sparkles size={10} /> Fresh
-                      </span>
-                    )}
+              <div className="space-y-2">
+                <ArcadeHudBar
+                  roundLabel={`${selectedMeta?.label ?? 'Trivia'} · ${index + 1}/${questions.length}`}
+                  score={score}
+                  streak={streak}
+                  bestScore={bestScore}
+                  freshPercent={freshPercent}
+                  compact
+                />
+                {aiGeneratedCount > 0 && current.isAi && (
+                  <div className="flex items-center gap-1 text-[10px] font-bold text-violet-600 dark:text-violet-300">
+                    <Sparkles size={10} />
+                    <span>Fresh AI question</span>
                   </div>
-                  <span className="text-[#F59E0B] font-bold shrink-0">Score: {score} pts</span>
-                </div>
+                )}
                 {quizNotice && (
                   <p className="rounded-xl bg-amber-500/10 px-3 py-1.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                     {quizNotice}

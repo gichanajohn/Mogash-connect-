@@ -4,11 +4,24 @@ export interface PasswordStrength {
   hint: string;
 }
 
+export interface PasswordRuleCheck {
+  id: 'length' | 'upper' | 'lower' | 'number' | 'symbol' | 'pattern';
+  label: string;
+  met: boolean;
+}
+
+export interface PasswordValidationResult {
+  valid: boolean;
+  error: string | null;
+  checks: PasswordRuleCheck[];
+}
+
 export interface AgeCheckResult {
   valid: boolean;
   age: number;
   isUnder13: boolean;
   isAdult: boolean;
+  reason?: string;
 }
 
 export interface CountryPrefix {
@@ -17,6 +30,54 @@ export interface CountryPrefix {
   flag: string;
   example: string;
 }
+
+const COMMON_WEAK_PASSWORDS = new Set([
+  'password',
+  'password1',
+  'password123',
+  'passw0rd',
+  'p@ssword',
+  'p@ssw0rd',
+  'qwerty',
+  'qwerty123',
+  'qwertyuiop',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'abcdefgh',
+  'admin123',
+  'letmein1',
+  'welcome1',
+  'iloveyou',
+  'sunshine',
+  'football',
+  'monkey123',
+  'kenya123',
+  'nairobi1',
+  'theophilux',
+  'changeme',
+  'secret123',
+]);
+
+const SEQUENTIAL_PATTERNS = [
+  '01234',
+  '12345',
+  '23456',
+  '34567',
+  '45678',
+  '56789',
+  '98765',
+  '87654',
+  '76543',
+  '65432',
+  '54321',
+  'abcde',
+  'bcdef',
+  'cdefg',
+  'qwerty',
+  'asdfgh',
+  'zxcvbn',
+];
 
 export const COUNTRY_PREFIXES: CountryPrefix[] = [
   { code: '+254', name: 'Kenya', flag: '🇰🇪', example: '0712 345 678' },
@@ -31,28 +92,117 @@ export function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
 }
 
+export function validateStrongPassword(
+  password: string,
+  context?: { email?: string; username?: string }
+): PasswordValidationResult {
+  const lower = password.toLowerCase();
+  const hasLength = password.length >= 10;
+  const hasUpper = /[A-Z]/.test(password);
+  const hasLower = /[a-z]/.test(password);
+  const hasNumber = /\d/.test(password);
+  const hasSymbol = /[^A-Za-z0-9\s]/.test(password);
+
+  const hasRepeat = /(.)\1{3,}/.test(password);
+  const hasSequence = SEQUENTIAL_PATTERNS.some((seq) => lower.includes(seq));
+  const isCommon = COMMON_WEAK_PASSWORDS.has(lower.replace(/[^a-z0-9@]/g, '')) || COMMON_WEAK_PASSWORDS.has(lower);
+
+  const emailLocal = context?.email?.split('@')[0]?.trim().toLowerCase() ?? '';
+  const usernameClean = context?.username?.trim().toLowerCase() ?? '';
+  const containsPersonal =
+    (emailLocal.length >= 3 && lower.includes(emailLocal)) ||
+    (usernameClean.length >= 3 && lower.includes(usernameClean));
+
+  const noWeakPattern =
+    password.length > 0 && !hasRepeat && !hasSequence && !isCommon && !containsPersonal;
+
+  const checks: PasswordRuleCheck[] = [
+    { id: 'length', label: '10+ characters', met: hasLength },
+    { id: 'upper', label: 'Uppercase letter (A-Z)', met: hasUpper },
+    { id: 'lower', label: 'Lowercase letter (a-z)', met: hasLower },
+    { id: 'number', label: 'Number (0-9)', met: hasNumber },
+    { id: 'symbol', label: 'Symbol (!@#$...)', met: hasSymbol },
+    { id: 'pattern', label: 'No common words, repeats, or username', met: noWeakPattern },
+  ];
+
+  let error: string | null = null;
+  if (!hasLength) {
+    error = 'Password must be at least 10 characters long';
+  } else if (!hasUpper) {
+    error = 'Add at least one uppercase letter (A-Z)';
+  } else if (!hasLower) {
+    error = 'Add at least one lowercase letter (a-z)';
+  } else if (!hasNumber) {
+    error = 'Add at least one number (0-9)';
+  } else if (!hasSymbol) {
+    error = 'Add at least one special symbol (e.g. ! @ # $ % & *)';
+  } else if (isCommon) {
+    error = 'That password is too common — pick something more unique';
+  } else if (hasRepeat) {
+    error = 'Avoid repeating the same character 4 or more times in a row';
+  } else if (hasSequence) {
+    error = 'Avoid easy sequences like 12345, abcde, or qwerty';
+  } else if (containsPersonal) {
+    error = 'Do not include your email name or username inside your password';
+  }
+
+  return {
+    valid: error === null,
+    error,
+    checks,
+  };
+}
+
+export function generateStrongPassword(length = 16): string {
+  const uppers = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lowers = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%^&*?-_+=';
+  const all = `${uppers}${lowers}${digits}${symbols}`;
+
+  const randomIndex = (max: number) => {
+    const arr = new Uint32Array(1);
+    crypto.getRandomValues(arr);
+    return arr[0] % max;
+  };
+
+  const chars: string[] = [
+    uppers[randomIndex(uppers.length)],
+    lowers[randomIndex(lowers.length)],
+    digits[randomIndex(digits.length)],
+    symbols[randomIndex(symbols.length)],
+  ];
+
+  const targetLen = Math.max(12, length);
+  while (chars.length < targetLen) {
+    chars.push(all[randomIndex(all.length)]);
+  }
+
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = randomIndex(i + 1);
+    [chars[i], chars[j]] = [chars[j], chars[i]];
+  }
+  return chars.join('');
+}
+
 export function evaluatePasswordStrength(password: string): PasswordStrength {
   if (!password) {
-    return { score: 0, label: 'Too short', hint: 'Use at least 8 characters' };
+    return { score: 0, label: 'Too short', hint: 'Use 10+ chars with Aa, 0-9 & symbol' };
   }
 
-  let points = 0;
-  if (password.length >= 8) points += 1;
-  if (password.length >= 12) points += 1;
-  if (/[a-z]/.test(password) && /[A-Z]/.test(password)) points += 1;
-  if (/\d/.test(password)) points += 1;
-  if (/[^A-Za-z0-9]/.test(password)) points += 1;
+  const check = validateStrongPassword(password);
+  const metCount = check.checks.filter((c) => c.met).length;
 
-  if (password.length < 8) {
-    return { score: 1, label: 'Weak', hint: 'Needs at least 8 characters' };
+  if (password.length < 10 || metCount <= 2) {
+    return { score: 1, label: 'Weak', hint: check.error || 'Add more length and variety' };
   }
-  if (points <= 2) {
-    return { score: 2, label: 'Fair', hint: 'Add numbers or symbols to level up' };
+  if (!check.valid) {
+    return { score: 2, label: 'Almost strong', hint: check.error || 'Meet all rules below' };
   }
-  if (points <= 3) {
-    return { score: 3, label: 'Strong', hint: 'Solid password!' };
+  if (password.length >= 14) {
+    return { score: 4, label: 'Unbreakable', hint: 'Top-tier security' };
   }
-  return { score: 4, label: 'Unbreakable', hint: 'Top-tier security 🔥' };
+  return { score: 3, label: 'Strong', hint: 'Meets all security rules' };
 }
 
 export function validateUsername(username: string): string | null {
@@ -67,27 +217,52 @@ export function validateUsername(username: string): string | null {
 }
 
 export function calculateAgeFromDob(dobString: string): AgeCheckResult {
-  if (!dobString) {
-    return { valid: false, age: 0, isUnder13: false, isAdult: false };
+  const trimmed = dobString.trim();
+  if (!trimmed || !/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return { valid: false, age: 0, isUnder13: false, isAdult: false, reason: 'Enter a valid date (YYYY-MM-DD)' };
   }
 
-  const parts = dobString.split('-').map(Number);
-  if (parts.length !== 3 || parts.some(Number.isNaN)) {
-    return { valid: false, age: 0, isUnder13: false, isAdult: false };
+  const [year, month, day] = trimmed.split('-').map(Number);
+  if (
+    !Number.isInteger(year) ||
+    !Number.isInteger(month) ||
+    !Number.isInteger(day) ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return { valid: false, age: 0, isUnder13: false, isAdult: false, reason: 'Enter a real calendar date' };
   }
 
-  const [year, month, day] = parts;
   const birthDate = new Date(year, month - 1, day);
-  const today = new Date();
-
-  if (birthDate > today || year < 1900) {
-    return { valid: false, age: 0, isUnder13: false, isAdult: false };
+  // Reject rolled calendar dates like Feb 30 -> Mar 2
+  if (
+    birthDate.getFullYear() !== year ||
+    birthDate.getMonth() !== month - 1 ||
+    birthDate.getDate() !== day
+  ) {
+    return { valid: false, age: 0, isUnder13: false, isAdult: false, reason: 'That calendar date does not exist' };
   }
 
-  let age = today.getFullYear() - birthDate.getFullYear();
-  const monthDiff = today.getMonth() - birthDate.getMonth();
-  if (monthDiff < 0 || (monthDiff === 0 && today.getDate() < birthDate.getDate())) {
+  const today = new Date();
+  const todayLocal = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+
+  if (birthDate > todayLocal) {
+    return { valid: false, age: 0, isUnder13: false, isAdult: false, reason: 'Birth date cannot be in the future' };
+  }
+  if (year < 1905) {
+    return { valid: false, age: 0, isUnder13: false, isAdult: false, reason: 'Enter a realistic birth year' };
+  }
+
+  let age = todayLocal.getFullYear() - birthDate.getFullYear();
+  const monthDiff = todayLocal.getMonth() - birthDate.getMonth();
+  if (monthDiff < 0 || (monthDiff === 0 && todayLocal.getDate() < birthDate.getDate())) {
     age -= 1;
+  }
+
+  if (age > 120) {
+    return { valid: false, age: 0, isUnder13: false, isAdult: false, reason: 'Enter a realistic birth date' };
   }
 
   return {

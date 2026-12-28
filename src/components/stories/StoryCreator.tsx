@@ -143,6 +143,7 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
   const [musicPreviewPlaying, setMusicPreviewPlaying] = useState(false);
 
   const [publishing, setPublishing] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploadErrorDetails, setUploadErrorDetails] = useState<{
     message: string;
@@ -352,8 +353,6 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
 
     return compressCanvasToBudget(canvas);
   };
-
-  const [uploadProgress, setUploadProgress] = useState(0);
 
   const handlePublish = async (retry = false) => {
     if (!user || !isSupabaseConfigured || publishing) return;

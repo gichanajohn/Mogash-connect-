@@ -8,6 +8,8 @@ import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
+import { ArcadeHudBar } from '../../components/games/ArcadeHudBar';
+import { QuickLiveRoomBar } from '../../components/games/QuickLiveRoomBar';
 import { useAuth } from '../../hooks/useAuth';
 import {
   generateAiGameQuiz,
@@ -15,19 +17,34 @@ import {
   getAiUsedQuestions,
   recordAiUsedQuestions,
 } from '../../lib/aiEngine';
+import {
+  playComboSfx,
+  playCorrectSfx,
+  playVictorySfx,
+  playWrongSfx,
+  unlockDuelAudio,
+} from '../../lib/duelAudio';
 import { EMOJI_200_LIST, type EmojiPrompt } from '../../lib/emoji200';
+import {
+  getGameFreshnessStats,
+  getGamePersonalBest,
+  getStreakMultiplier,
+  recordGameUsedItem,
+  saveGamePersonalBest,
+  selectFreshDeck,
+  startGameFreshnessSession,
+} from '../../lib/gameFreshness';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { GameLeaderboardEntry } from '../../lib/types';
 
 const ROUND_COUNT = 10;
 
-function pickRandomRounds(all: EmojiPrompt[], count: number): EmojiPrompt[] {
-  const copy = [...all];
-  for (let i = copy.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  return copy.slice(0, Math.min(count, copy.length));
+function pickFreshEmojiRounds(all: EmojiPrompt[], count: number): EmojiPrompt[] {
+  startGameFreshnessSession('emoji');
+  return selectFreshDeck('emoji', all, Math.min(count, all.length), (item) => ({
+    question: item.prompt,
+    answer: item.answer,
+  }));
 }
 
 export function EmojiGuess() {
@@ -49,9 +66,13 @@ export function EmojiGuess() {
   const [aiFreshLoading, setAiFreshLoading] = useState(false);
   const [roundResult, setRoundResult] = useState<'correct' | 'wrong' | null>(null);
   const [rawScore, setRawScore] = useState(0);
+  const [streak, setStreak] = useState(0);
+  const [peakStreak, setPeakStreak] = useState(0);
+  const [lastPoints, setLastPoints] = useState(0);
+  const [freshPercent, setFreshPercent] = useState(100);
   const [finished, setFinished] = useState(false);
 
-  const [personalBest, setPersonalBest] = useState<number>(0);
+  const [personalBest, setPersonalBest] = useState<number>(() => getGamePersonalBest('emoji').bestScore);
   const [isNewBest, setIsNewBest] = useState(false);
   const [topPlayers, setTopPlayers] = useState<GameLeaderboardEntry[]>([]);
 
@@ -112,20 +133,25 @@ export function EmojiGuess() {
             (max, r) => Math.max(max, Number(r.score ?? 0)),
             0
           );
-          setPersonalBest(maxPrev);
+          setPersonalBest((prev) => Math.max(prev, maxPrev));
         }
 
         setGameId(resolvedId);
         setGameName(resolvedName);
-        setRounds(pickRandomRounds(pool, ROUND_COUNT));
+        setRounds(pickFreshEmojiRounds(pool, ROUND_COUNT));
+        setFreshPercent(getGameFreshnessStats('emoji', pool.length).freshPercent);
       } else {
         setGameId(resolvedId);
         setGameName(resolvedName);
-        setRounds(pickRandomRounds(EMOJI_200_LIST, ROUND_COUNT));
+        setRounds(pickFreshEmojiRounds(EMOJI_200_LIST, ROUND_COUNT));
+        setFreshPercent(getGameFreshnessStats('emoji', EMOJI_200_LIST.length).freshPercent);
       }
 
       setRoundIdx(0);
       setRawScore(0);
+      setStreak(0);
+      setPeakStreak(0);
+      setLastPoints(0);
       setGuess('');
       setHintUsed(false);
       setAiHintText('');
@@ -170,26 +196,45 @@ export function EmojiGuess() {
   const handleSubmitGuess = (e: FormEvent) => {
     e.preventDefault();
     if (!current || roundResult !== null) return;
+    unlockDuelAudio();
 
     const cleanGuess = guess.trim().toLowerCase();
     const cleanAnswer = String(current.answer ?? '').trim().toLowerCase();
     const isRight = cleanGuess.length > 0 && cleanGuess === cleanAnswer;
 
+    recordGameUsedItem('emoji', current.prompt, current.answer);
+    setFreshPercent(getGameFreshnessStats('emoji', allPrompts.length).freshPercent);
+
     if (isRight) {
-      setRawScore((prev) => prev + 20);
+      const nextStreak = streak + 1;
+      const pts = Math.round(20 * getStreakMultiplier(nextStreak));
+      setStreak(nextStreak);
+      setPeakStreak((p) => Math.max(p, nextStreak));
+      setLastPoints(pts);
+      setRawScore((prev) => prev + pts);
       setRoundResult('correct');
+      if (nextStreak >= 3) {
+        playComboSfx(nextStreak);
+      } else {
+        playCorrectSfx();
+      }
     } else {
+      setStreak(0);
+      setLastPoints(0);
       setRoundResult('wrong');
+      playWrongSfx();
     }
   };
 
   const finishGame = async (finalScore: number) => {
     setFinished(true);
     const beatBest = finalScore > personalBest && finalScore > 0;
-    const nextBest = Math.max(personalBest, finalScore);
+    const saved = saveGamePersonalBest('emoji', finalScore, peakStreak);
+    const nextBest = Math.max(personalBest, saved.best.bestScore, finalScore);
     setPersonalBest(nextBest);
     setIsNewBest(beatBest);
 
+    playVictorySfx();
     if (beatBest) {
       confetti({
         particleCount: 90,
@@ -224,9 +269,14 @@ export function EmojiGuess() {
   };
 
   const handlePlayAgain = () => {
-    setRounds(pickRandomRounds(allPrompts, ROUND_COUNT));
+    unlockDuelAudio();
+    setRounds(pickFreshEmojiRounds(allPrompts, ROUND_COUNT));
+    setFreshPercent(getGameFreshnessStats('emoji', allPrompts.length).freshPercent);
     setRoundIdx(0);
     setRawScore(0);
+    setStreak(0);
+    setPeakStreak(0);
+    setLastPoints(0);
     setGuess('');
     setHintUsed(false);
     setAiHintText('');
@@ -255,6 +305,9 @@ export function EmojiGuess() {
         setRounds(mapped);
         setRoundIdx(0);
         setRawScore(0);
+        setStreak(0);
+        setPeakStreak(0);
+        setLastPoints(0);
         setGuess('');
         setHintUsed(false);
         setAiHintText('');
@@ -296,6 +349,16 @@ export function EmojiGuess() {
         </header>
 
         <main className="flex flex-1 flex-col px-5 py-6 space-y-5">
+          <QuickLiveRoomBar
+            gameId="emoji"
+            gameTitle="Emoji Guess"
+            gameRoute="/games/emoji-guess"
+            myScore={displayScore}
+            myStreak={streak}
+            isFinished={finished}
+            onRematch={handlePlayAgain}
+            compact
+          />
           {loading ? (
             <div className="space-y-4 animate-pulse pt-6">
               <div className="h-44 rounded-3xl bg-black/8 dark:bg-white/10" />
@@ -371,12 +434,17 @@ export function EmojiGuess() {
             </div>
           ) : current ? (
             <div className="flex flex-1 flex-col justify-between space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold tabular-nums">
-                <span className="text-[#76768C] dark:text-[#9898B0]">
-                  Round {roundIdx + 1} / {rounds.length}
-                </span>
-                <div className="flex items-center gap-2">
-                  {user && isSupabaseConfigured && (
+              <div className="space-y-2">
+                <ArcadeHudBar
+                  roundLabel={`Round ${roundIdx + 1} / ${rounds.length}`}
+                  score={displayScore}
+                  streak={streak}
+                  bestScore={personalBest}
+                  freshPercent={freshPercent}
+                  compact
+                />
+                {user && isSupabaseConfigured && (
+                  <div className="flex justify-end">
                     <button
                       type="button"
                       disabled={aiFreshLoading}
@@ -386,9 +454,8 @@ export function EmojiGuess() {
                       {aiFreshLoading ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />}
                       <span>AI Fresh</span>
                     </button>
-                  )}
-                  <span className="text-[#F59E0B] font-bold">Score: {displayScore}</span>
-                </div>
+                  </div>
+                )}
               </div>
 
               <div className="rounded-3xl border border-black/8 dark:border-white/12 bg-white dark:bg-[#15151F] p-8 text-center space-y-4">
@@ -452,7 +519,9 @@ export function EmojiGuess() {
                     )}
                     <div className="min-w-0">
                       <p className="font-display text-sm font-bold">
-                        {roundResult === 'correct' ? 'Umeweza! +20 pts 🔥' : 'Close! Not quite'}
+                        {roundResult === 'correct'
+                          ? `Umeweza! +${lastPoints || 20} pts${streak >= 3 ? ` (${streak} streak!)` : ' 🔥'}`
+                          : 'Close! Not quite'}
                       </p>
                       <p className="text-xs text-[#111118] dark:text-[#F5F5FA]">
                         Answer: <strong>{current.answer}</strong>
