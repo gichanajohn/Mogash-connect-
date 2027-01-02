@@ -23,6 +23,7 @@ import {
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useIsAdmin } from '../hooks/useIsAdmin';
 import { useMediaStatus } from '../hooks/useMediaStatus';
 import { useMusicStatus } from '../hooks/useMusicStatus';
@@ -177,6 +178,8 @@ export function CreatePost() {
   const [tagQuery, setTagQuery] = useState('');
   const [tagResults, setTagResults] = useState<PersonSummary[]>([]);
   const [searchingTags, setSearchingTags] = useState(false);
+
+  useEscapeKey(tagModalOpen, () => setTagModalOpen(false));
 
   const [commentsOff, setCommentsOff] = useState(false);
   const [hideLikes, setHideLikes] = useState(false);
@@ -1046,9 +1049,14 @@ export function CreatePost() {
           liked_by_me: false,
           saved_by_me: false,
         };
-        const raw = localStorage.getItem('theophilux_user_posts');
-        const existing = raw ? JSON.parse(raw) : [];
-        localStorage.setItem('theophilux_user_posts', JSON.stringify([localPost, ...existing]));
+        try {
+          const raw = localStorage.getItem('theophilux_user_posts');
+          const parsed = raw ? JSON.parse(raw) : [];
+          const existing = Array.isArray(parsed) ? parsed : [];
+          localStorage.setItem('theophilux_user_posts', JSON.stringify([localPost, ...existing]));
+        } catch {
+          // ignore storage quota or corrupted local cache errors
+        }
       }
 
       try {
@@ -2253,7 +2261,8 @@ export function CreatePost() {
               <button
                 type="button"
                 onClick={() => setTagModalOpen(false)}
-                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                aria-label="Close tag people"
+                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X size={18} />
               </button>

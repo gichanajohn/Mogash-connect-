@@ -2,6 +2,7 @@ import { Camera, Clapperboard, GraduationCap, Radio, Sparkles, X } from 'lucide-
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useRef, useState, type TouchEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 interface CreateSheetProps {
   open: boolean;
@@ -37,6 +38,8 @@ export function CreateSheet({ open, onClose, onOpenStoryCreator }: CreateSheetPr
     }
     onCloseRef.current();
   }, []);
+
+  useEscapeKey(open, () => dismiss(true));
 
   const navigateFromSheet = useCallback(
     (to: string) => {

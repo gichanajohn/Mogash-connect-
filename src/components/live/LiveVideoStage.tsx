@@ -93,6 +93,7 @@ export function LiveVideoTile({
   const [boxSize, setBoxSize] = useState({ w: 0, h: 0 });
 
   useEffect(() => {
+    let cleanupUnlock: (() => void) | null = null;
     const el = videoRef.current;
     if (el) {
       if (el.srcObject !== stream) el.srcObject = stream;
@@ -110,9 +111,14 @@ export function LiveVideoTile({
               }
               window.removeEventListener('pointerdown', unlockAudio);
               window.removeEventListener('keydown', unlockAudio);
+              cleanupUnlock = null;
             };
             window.addEventListener('pointerdown', unlockAudio, { once: true });
             window.addEventListener('keydown', unlockAudio, { once: true });
+            cleanupUnlock = () => {
+              window.removeEventListener('pointerdown', unlockAudio);
+              window.removeEventListener('keydown', unlockAudio);
+            };
           }
         });
       }
@@ -125,6 +131,9 @@ export function LiveVideoTile({
     if (!stream) {
       setVideoSize({ w: 0, h: 0 });
     }
+    return () => {
+      cleanupUnlock?.();
+    };
   }, [isLocal, mutedAudio, stream]);
 
   useEffect(() => {

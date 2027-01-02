@@ -1,16 +1,19 @@
-import { ArrowLeft, Lock, MessageCircle, Plus, Shield, Users } from 'lucide-react';
+import { ArrowLeft, Copy, Lock, MessageCircle, Plus, Search, Send, Shield, Users, X } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { BottomNav } from '../components/BottomNav';
 import { CommentsSheet } from '../components/CommentsSheet';
 import { GradientButton } from '../components/GradientButton';
 import { MobileShell } from '../components/MobileShell';
 import { PostCard } from '../components/PostCard';
+import { SendToFriendSheet } from '../components/SendToFriendSheet';
 import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
 import { useToast } from '../hooks/useToast';
+import { buildAppShareUrl } from '../lib/cache';
+import { copyTextSafe } from '../lib/clipboard';
 import { deleteMedia } from '../lib/mediaDelete';
 import { getSeedClasses, getSeedClassMembers, getSeedClassPosts } from '../lib/seedUsers200';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -21,20 +24,59 @@ type ClassTab = 'posts' | 'members' | 'chat';
 export function ClassPage() {
   const { classId = '' } = useParams<{ classId: string }>();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const { showToast } = useToast();
 
+  const rawTab = searchParams.get('tab');
   const [cls, setCls] = useState<ClassItem | null>(null);
   const [posts, setPosts] = useState<FeedPost[]>([]);
   const [members, setMembers] = useState<ClassMemberItem[]>([]);
-  const [tab, setTab] = useState<ClassTab>('posts');
+  const [tab, setTab] = useState<ClassTab>(
+    rawTab === 'members' || rawTab === 'chat' ? rawTab : 'posts'
+  );
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [membershipBusy, setMembershipBusy] = useState(false);
   const [activeCommentsPost, setActiveCommentsPost] = useState<FeedPost | null>(null);
+  const [memberSearch, setMemberSearch] = useState('');
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
   const classPostIds = useMemo(() => posts.map((p) => p.id), [posts]);
   const { musicMap, refreshPostMusic, removePostMusicLocal } = usePostMusicMap(classPostIds);
+
+  useEffect(() => {
+    if (!confirmLeaveOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !membershipBusy) setConfirmLeaveOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmLeaveOpen, membershipBusy]);
+
+  const sortedFilteredMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    const isAdminMember = (m: ClassMemberItem) =>
+      m.role.toLowerCase() === 'admin' ||
+      m.role.toLowerCase() === 'creator' ||
+      Boolean(cls && m.user_id === cls.created_by);
+
+    return members
+      .filter((m) => {
+        if (!q) return true;
+        return (
+          m.display_name.toLowerCase().includes(q) ||
+          m.username.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const aAdmin = isAdminMember(a) ? 0 : 1;
+        const bAdmin = isAdminMember(b) ? 0 : 1;
+        if (aAdmin !== bAdmin) return aAdmin - bAdmin;
+        return a.display_name.localeCompare(b.display_name);
+      });
+  }, [cls, memberSearch, members]);
 
   const loadClassData = useCallback(async () => {
     const loadSeedClass = () => {
@@ -126,7 +168,7 @@ export function ClassPage() {
     loadClassData();
   }, [loadClassData]);
 
-  const handleToggleMembership = async () => {
+  const executeToggleMembership = async () => {
     if (!cls || !user || !isSupabaseConfigured || membershipBusy) return;
     const joining = !cls.is_member;
 
@@ -137,6 +179,7 @@ export function ClassPage() {
       });
       if (rpcErr) throw rpcErr;
 
+      setConfirmLeaveOpen(false);
       showToast(joining ? `Joined ${cls.name} 🎓` : `Left ${cls.name}`, 'info');
       await loadClassData();
     } catch {
@@ -146,12 +189,32 @@ export function ClassPage() {
     }
   };
 
+  const handleToggleMembership = () => {
+    if (!cls || membershipBusy) return;
+    if (cls.is_member) {
+      setConfirmLeaveOpen(true);
+      return;
+    }
+    void executeToggleMembership();
+  };
+
+  const handleCopyInviteLink = async () => {
+    if (!cls) return;
+    const url = buildAppShareUrl(`/classes/${cls.id}`);
+    const ok = await copyTextSafe(url);
+    showToast(ok ? 'Class link copied!' : 'Could not copy link automatically.', ok ? 'success' : 'info');
+  };
+
   const handleTabClick = (nextTab: ClassTab) => {
     if (nextTab === 'chat' && cls?.is_member && cls.conversation_id) {
       navigate(`/chats/${cls.conversation_id}`);
       return;
     }
     setTab(nextTab);
+    const updated = new URLSearchParams(searchParams);
+    if (nextTab === 'posts') updated.delete('tab');
+    else updated.set('tab', nextTab);
+    setSearchParams(updated, { replace: true });
   };
 
   const handlePostToggleLike = async (postId: string) => {
@@ -229,7 +292,7 @@ export function ClassPage() {
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/92 dark:bg-[#0B0B12]/92 px-4 backdrop-blur-md">
           <button
             type="button"
-            onClick={() => navigate('/chats?tab=classes')}
+            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/classes'))}
             aria-label="Back to classes"
             className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >
@@ -238,7 +301,19 @@ export function ClassPage() {
           <h1 className="font-display text-base font-bold truncate px-2">
             {cls ? cls.name : 'Class'}
           </h1>
-          <div className="w-11" aria-hidden="true" />
+          {cls ? (
+            <button
+              type="button"
+              onClick={() => void handleCopyInviteLink()}
+              aria-label="Copy class link"
+              title="Copy class link"
+              className="flex h-10 w-10 -mr-1 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <Copy size={17} />
+            </button>
+          ) : (
+            <div className="w-11" aria-hidden="true" />
+          )}
         </header>
 
         {loading ? (
@@ -289,14 +364,24 @@ export function ClassPage() {
                   </p>
                 </div>
 
-                <GradientButton
-                  fullWidth={false}
-                  variant={cls.is_member ? 'secondary' : 'primary'}
-                  loading={membershipBusy}
-                  onClick={handleToggleMembership}
-                >
-                  {cls.is_member ? 'Leave' : 'Join'}
-                </GradientButton>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setInviteOpen(true)}
+                    aria-label="Invite friends to class"
+                    className="flex h-11 w-11 items-center justify-center rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] text-[#EC4899] hover:border-[#EC4899]/50 cursor-pointer"
+                  >
+                    <Send size={16} />
+                  </button>
+                  <GradientButton
+                    fullWidth={false}
+                    variant={cls.is_member ? 'secondary' : 'primary'}
+                    loading={membershipBusy}
+                    onClick={handleToggleMembership}
+                  >
+                    {cls.is_member ? 'Leave' : 'Join'}
+                  </GradientButton>
+                </div>
               </div>
             </section>
 
@@ -307,8 +392,11 @@ export function ClassPage() {
             >
               {(
                 [
-                  { id: 'posts', label: 'Posts' },
-                  { id: 'members', label: 'Members' },
+                  { id: 'posts', label: posts.length > 0 ? `Posts (${posts.length})` : 'Posts' },
+                  {
+                    id: 'members',
+                    label: members.length > 0 ? `Members (${members.length})` : 'Members',
+                  },
                   { id: 'chat', label: 'Chat' },
                 ] as const
               ).map((t) => {
@@ -381,36 +469,75 @@ export function ClassPage() {
             )}
 
             {tab === 'members' && (
-              <div className="p-4 space-y-2">
-                {members.map((m) => {
-                  const isAdmin =
-                    m.role.toLowerCase() === 'admin' ||
-                    m.role.toLowerCase() === 'creator' ||
-                    m.user_id === cls.created_by;
+              <div className="p-4 space-y-3">
+                {members.length > 4 && (
+                  <div className="flex items-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
+                    <Search size={15} className="shrink-0 text-[#76768C]" />
+                    <input
+                      type="search"
+                      placeholder="Search members..."
+                      value={memberSearch}
+                      onChange={(e) => setMemberSearch(e.target.value)}
+                      className="min-h-[40px] flex-1 bg-transparent px-2 text-xs text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
+                    />
+                    {memberSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setMemberSearch('')}
+                        aria-label="Clear member search"
+                        className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                )}
 
-                  return (
-                    <button
-                      key={m.user_id}
-                      type="button"
-                      onClick={() => navigate(`/profile/${m.user_id}`)}
-                      className="flex min-h-[58px] w-full items-center gap-3 rounded-2xl border border-black/6 dark:border-white/8 bg-white dark:bg-[#15151F] px-3.5 py-2 text-left cursor-pointer hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
-                    >
-                      <Avatar src={m.avatar_url} name={m.display_name} size="md" />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-bold">{m.display_name}</p>
-                        <p className="truncate text-xs text-[#76768C] dark:text-[#9898B0]">
-                          @{m.username}
-                        </p>
-                      </div>
-                      {isAdmin && (
-                        <span className="inline-flex items-center gap-1 text-xs font-bold text-[#F59E0B]">
-                          <Shield size={13} />
-                          <span>Admin</span>
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+                {sortedFilteredMembers.length === 0 ? (
+                  <p className="py-8 text-center text-xs text-[#76768C] dark:text-[#9898B0]">
+                    No members match &ldquo;{memberSearch.trim()}&rdquo;.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {sortedFilteredMembers.map((m) => {
+                      const isAdmin =
+                        m.role.toLowerCase() === 'admin' ||
+                        m.role.toLowerCase() === 'creator' ||
+                        m.user_id === cls.created_by;
+                      const isMe = Boolean(user && m.user_id === user.id);
+
+                      return (
+                        <button
+                          key={m.user_id}
+                          type="button"
+                          onClick={() => navigate(`/profile/${m.user_id}`)}
+                          className={`flex min-h-[58px] w-full items-center gap-3 rounded-2xl border px-3.5 py-2 text-left cursor-pointer hover:bg-black/[0.02] dark:hover:bg-white/[0.03] ${
+                            isMe
+                              ? 'border-[#EC4899]/35 bg-[#EC4899]/6'
+                              : 'border-black/6 dark:border-white/8 bg-white dark:bg-[#15151F]'
+                          }`}
+                        >
+                          <Avatar src={m.avatar_url} name={m.display_name} size="md" />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm font-bold">
+                              {m.display_name}
+                              {isMe ? ' (You)' : ''}
+                            </p>
+                            <p className="truncate text-xs text-[#76768C] dark:text-[#9898B0]">
+                              @{m.username}
+                            </p>
+                          </div>
+                          {isAdmin && (
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-[#F59E0B]">
+                              <Shield size={13} />
+                              <span>Admin</span>
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             )}
 
@@ -487,6 +614,53 @@ export function ClassPage() {
           />
         )}
       </AnimatePresence>
+
+      <AnimatePresence>
+        {inviteOpen && cls && (
+          <SendToFriendSheet
+            title={`Invite to ${cls.name}`}
+            messageText={`🎓 Join ${cls.name} on Theophilux Connect!\n${buildAppShareUrl(`/classes/${cls.id}`)}`}
+            onClose={() => setInviteOpen(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      {confirmLeaveOpen && cls && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Leave class"
+          onClick={() => !membershipBusy && setConfirmLeaveOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[340px] rounded-3xl border border-white/12 bg-white dark:bg-[#15151F] p-5 space-y-4 text-center shadow-2xl"
+          >
+            <h3 className="font-display text-base font-bold">Leave &ldquo;{cls.name}&rdquo;?</h3>
+            <p className="text-xs text-[#525266] dark:text-[#B4B4C7]">
+              You can rejoin anytime from the Classes page, but you&apos;ll lose access to the class chat until you do.
+            </p>
+            <div className="flex gap-2.5">
+              <GradientButton
+                variant="secondary"
+                disabled={membershipBusy}
+                onClick={() => setConfirmLeaveOpen(false)}
+              >
+                Cancel
+              </GradientButton>
+              <button
+                type="button"
+                disabled={membershipBusy}
+                onClick={() => void executeToggleMembership()}
+                className="min-h-[48px] flex-1 rounded-full bg-rose-600 px-4 text-sm font-bold text-white cursor-pointer disabled:opacity-60"
+              >
+                {membershipBusy ? 'Leaving...' : 'Leave'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </MobileShell>
   );
 }

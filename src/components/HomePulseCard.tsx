@@ -88,20 +88,34 @@ export function HomePulseCard() {
           className="flex w-full items-center justify-between gap-3 rounded-2xl border border-rose-500/35 bg-gradient-to-r from-rose-500/15 via-[#EC4899]/12 to-[#F59E0B]/10 p-2.5 text-left hover:brightness-105 transition-all cursor-pointer"
         >
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="relative shrink-0">
-              <Avatar src={topLive.hostAvatarUrl} name={topLive.hostDisplayName} size="sm" ring />
-              <span className="absolute -bottom-0.5 left-1/2 -translate-x-1/2 rounded bg-rose-500 px-1 text-[8px] font-black leading-tight text-white">
-                LIVE
-              </span>
+            <div className="relative flex shrink-0 items-center">
+              <div className="relative z-10">
+                <Avatar src={topLive.hostAvatarUrl} name={topLive.hostDisplayName} size="sm" ring />
+                <span className="absolute -bottom-0.5 left-1/2 -translate-x-1/2 rounded bg-rose-500 px-1 text-[8px] font-black leading-tight text-white">
+                  LIVE
+                </span>
+              </div>
+              {activeLives.length > 1 && (
+                <div className="-ml-2.5 opacity-95 ring-2 ring-[#F6F6FA] dark:ring-[#0B0B12] rounded-full">
+                  <Avatar
+                    src={activeLives[1].hostAvatarUrl}
+                    name={activeLives[1].hostDisplayName}
+                    size="sm"
+                  />
+                </div>
+              )}
             </div>
             <div className="min-w-0">
               <p className="flex items-center gap-1.5 text-xs font-extrabold text-[#111118] dark:text-white truncate">
                 <Radio size={12} className="shrink-0 text-rose-500 animate-pulse" />
-                <span className="truncate">{topLive.hostDisplayName} is live</span>
+                <span className="truncate">
+                  {activeLives.length > 1
+                    ? `${topLive.hostDisplayName} & ${activeLives.length - 1} more live`
+                    : `${topLive.hostDisplayName} is live`}
+                </span>
               </p>
-              <p className="truncate text-[11px] text-[#525266] dark:text-[#B4B4C7]">
+              <p className="truncate text-[11px] text-[#525266] dark:text-[#B4B4C7] tabular-nums">
                 {topLive.title} · {topLive.viewerCount} watching
-                {activeLives.length > 1 ? ` · +${activeLives.length - 1} more` : ''}
               </p>
             </div>
           </div>

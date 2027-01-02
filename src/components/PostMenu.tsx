@@ -18,9 +18,11 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useMusicStatus } from '../hooks/useMusicStatus';
 import { useToast } from '../hooks/useToast';
 import { buildAppShareUrl, removeCachedByPrefix } from '../lib/cache';
+import { copyTextSafe } from '../lib/clipboard';
 import {
   deletePostMusic,
   resolveSongs,
@@ -117,14 +119,18 @@ export function PostMenu({
 
   const handleCopyLink = async () => {
     const url = buildAppShareUrl(`/post/${post.id}`);
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyTextSafe(url);
+    if (ok) {
       showToast('Post link copied! 🔗', 'success');
       onClose();
-    } catch {
+    } else {
       showToast('Could not copy link.', 'error');
     }
   };
+
+  useEscapeKey(true, () => {
+    if (!busy) onClose();
+  });
 
   const handleTogglePin = async () => {
     if (!user || !isSupabaseConfigured || busy) return;

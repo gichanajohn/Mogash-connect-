@@ -26,12 +26,14 @@ import { useNavigate } from 'react-router-dom';
 import { GamesLiveStreamSwitch } from '../../components/admin/GamesLiveStreamSwitch';
 import { StorageCard } from '../../components/admin/StorageCard';
 import { useToast } from '../../hooks/useToast';
+import { copyTextSafe } from '../../lib/clipboard';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { AdminStats } from '../../lib/types';
 
 export type AdminDashboardTabJump =
   | 'dashboard'
   | 'live'
+  | 'mtaa'
   | 'content'
   | 'users'
   | 'community'
@@ -55,6 +57,7 @@ export function AdminDashboard({
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [sqlBusy, setSqlBusy] = useState<'rls-copy' | 'rls-download' | null>(null);
   const [pullOffset, setPullOffset] = useState(0);
   const startYRef = useRef<number | null>(null);
@@ -114,6 +117,9 @@ export function AdminDashboard({
       } finally {
         setLoading(false);
         setRefreshing(false);
+        setLastUpdated(
+          new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        );
       }
     },
     [showToast]
@@ -130,7 +136,8 @@ export function AdminDashboard({
       const res = await fetch(UPLOAD_RLS_FIX_SQL_ASSET);
       if (!res.ok) throw new Error('missing');
       const text = await res.text();
-      await navigator.clipboard.writeText(text);
+      const copied = await copyTextSafe(text);
+      if (!copied) throw new Error('clipboard_blocked');
       showToast('Upload & Comments RLS Fix SQL copied! Run in Supabase SQL Editor.', 'success');
     } catch {
       showToast('Could not copy SQL — use Download instead.', 'error');
@@ -197,6 +204,7 @@ export function AdminDashboard({
       value: stats?.active_today ?? 0,
       Icon: Activity,
       accent: 'text-emerald-500 bg-emerald-500/12',
+      onClick: () => onJumpTab('users'),
     },
     {
       label: 'Total posts',
@@ -245,6 +253,7 @@ export function AdminDashboard({
       value: stats?.new_signups_week ?? 0,
       Icon: UserPlus,
       accent: 'text-sky-500 bg-sky-500/12',
+      onClick: () => onJumpTab('users'),
     },
     {
       label: 'Dating profiles',
@@ -280,6 +289,11 @@ export function AdminDashboard({
             <Crown size={12} />
             <span>Theophilux Founder Only</span>
           </span>
+          {lastUpdated && (
+            <span className="hidden sm:inline text-[11px] text-[#76768C] dark:text-[#9898B0] tabular-nums">
+              Updated {lastUpdated}
+            </span>
+          )}
         </div>
         <button
           type="button"

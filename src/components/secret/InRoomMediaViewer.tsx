@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { copyTextSafe } from '../../lib/clipboard';
 import type { SecretSavedLinkItem } from '../../lib/secretRoom';
 import { getPlatformLabel, type SecretLinkAttachment } from '../../lib/secretRoomMedia';
 
@@ -144,12 +145,10 @@ export function InRoomMediaViewer({
     payload.kind === 'link' && savedLinks.some((item) => item.url === payload.link.url);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(targetUrl);
+    const ok = await copyTextSafe(targetUrl);
+    if (ok) {
       setCopied(true);
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
-      // ignore clipboard errors
     }
   };
 

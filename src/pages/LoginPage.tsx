@@ -1,6 +1,6 @@
 import { MailCheck } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import loginStudioImg from '../assets/images/auth_login_studio_1798091535145.jpg';
 import { AuthSplitShell } from '../components/AuthSplitShell';
@@ -31,6 +31,28 @@ export function LoginPage() {
   const [resetMode, setResetMode] = useState(false);
   const [resetSending, setResetSending] = useState(false);
   const [resetSent, setResetSent] = useState(false);
+
+  const exitResetMode = () => {
+    if (resetSending) return;
+    setResetMode(false);
+    setResetSent(false);
+    setFormError(null);
+    setEmailError(null);
+  };
+
+  useEffect(() => {
+    if (!resetMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !resetSending) {
+        setResetMode(false);
+        setResetSent(false);
+        setFormError(null);
+        setEmailError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [resetMode, resetSending]);
 
   const handleLogin = async (e: FormEvent) => {
     e.preventDefault();
@@ -130,7 +152,7 @@ export function LoginPage() {
       showcaseSubtitle="Messages, live streams, stories, and tonight's challenges are waiting for you."
       showcaseMeta={['Instant calls', 'Live notifications', 'Private chats']}
       showMobileBanner
-      onBack={() => (resetMode ? setResetMode(false) : navigate('/'))}
+      onBack={() => (resetMode ? exitResetMode() : navigate('/'))}
       backLabel={resetMode ? 'Back to log in' : 'Back to welcome'}
     >
       <motion.div

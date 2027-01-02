@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { copyTextSafe } from '../../lib/clipboard';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../../components/Avatar';
 import { GradientButton } from '../../components/GradientButton';
@@ -2633,8 +2634,11 @@ export function SuperTournament() {
                   <button
                     type="button"
                     onClick={async () => {
-                      await navigator.clipboard?.writeText(room.code);
-                      showToast(`Copied invite code: ${room.code}`, 'success');
+                      const ok = await copyTextSafe(room.code);
+                      showToast(
+                        ok ? `Copied invite code: ${room.code}` : `Invite code: ${room.code}`,
+                        ok ? 'success' : 'info'
+                      );
                     }}
                     className="inline-flex items-center gap-1.5 rounded-full bg-black/30 px-3 py-1 font-mono text-xs font-extrabold cursor-pointer"
                   >

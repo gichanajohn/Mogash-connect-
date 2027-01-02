@@ -2,8 +2,10 @@ import { Check, Copy, Loader2, MessageCircle, Search, Send, Share2, X } from 'lu
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { notifyInboxRefresh } from '../hooks/useConversations';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useToast } from '../hooks/useToast';
 import { buildAppShareUrl } from '../lib/cache';
+import { copyTextSafe } from '../lib/clipboard';
 import { stripEmbeddedAudioTag } from '../lib/music';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { ConversationInboxItem, FeedPost, PersonSummary } from '../lib/types';
@@ -28,6 +30,8 @@ interface ShareTarget {
 export function ShareSheet({ post, onClose }: ShareSheetProps) {
   const { user } = useAuth();
   const { showToast } = useToast();
+
+  useEscapeKey(true, onClose);
 
   const [targets, setTargets] = useState<ShareTarget[]>([]);
   const [loading, setLoading] = useState(true);
@@ -162,12 +166,12 @@ export function ShareSheet({ post, onClose }: ShareSheetProps) {
   };
 
   const handleCopyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(postUrl);
+    const ok = await copyTextSafe(postUrl);
+    if (ok) {
       setCopied(true);
       showToast('Link copied to clipboard! 🔗', 'success');
       window.setTimeout(() => setCopied(false), 2000);
-    } catch {
+    } else {
       showToast('Could not copy link.', 'error');
     }
   };

@@ -104,9 +104,11 @@ import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { formatTimeAgo } from '../lib/timeUtils';
 import { calculateAgeFromDob } from '../lib/validators';
 
+import secretLoungeHeroImg from '../assets/images/secret_lounge_hero_1798403141110.jpg';
+
 const UNDERAGE_LOCK_PREFIX = 'tc_secret_underage_lock_v1_';
 
-const HERO_IMAGE = '/src/assets/images/secret_lounge_hero_1798403141110.jpg';
+const HERO_IMAGE = secretLoungeHeroImg;
 
 interface TrackSearchItem {
   id: string;
@@ -233,6 +235,8 @@ export function SecretRoom() {
   const [commentDraft, setCommentDraft] = useState('');
   const [commentAnon, setCommentAnon] = useState(false);
   const [commentSending, setCommentSending] = useState(false);
+  const [deletePostId, setDeletePostId] = useState<string | null>(null);
+  const [deletingPost, setDeletingPost] = useState(false);
 
   // Live Chill Chat State
   const [chatMessages, setChatMessages] = useState<SecretRoomChatMessage[]>([]);
@@ -296,7 +300,7 @@ export function SecretRoom() {
     pollQuestion,
   ]);
 
-  // Stealth Hide keyboard shortcut: Shift+H or double Escape (outside inputs)
+  // Stealth Hide keyboard shortcut: Shift+H or double Escape (outside inputs), plus single-Escape modal dismissal
   useEffect(() => {
     if (!isAdult || pinLocked) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -315,20 +319,51 @@ export function SecretRoom() {
         return;
       }
 
-      if (e.key === 'Escape' && !viewerPayload && !composerOpen && !pinSetupOpen && !cameraOpen) {
-        const now = Date.now();
-        if (now - lastEscRef.current < 420) {
-          setMiniPayload(null);
-          setStealthOpen(true);
-          lastEscRef.current = 0;
-        } else {
-          lastEscRef.current = now;
+      if (e.key === 'Escape') {
+        if (deletePostId) {
+          if (!deletingPost) setDeletePostId(null);
+          return;
+        }
+        if (musicPickerOpen) {
+          setMusicPickerOpen(false);
+          return;
+        }
+        if (pinSetupOpen) {
+          setPinSetupOpen(false);
+          setNewPinDraft('');
+          return;
+        }
+        if (composerOpen) {
+          if (!publishing && !uploadingFiles) setComposerOpen(false);
+          return;
+        }
+        if (!viewerPayload && !cameraOpen) {
+          const now = Date.now();
+          if (now - lastEscRef.current < 420) {
+            setMiniPayload(null);
+            setStealthOpen(true);
+            lastEscRef.current = 0;
+          } else {
+            lastEscRef.current = now;
+          }
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cameraOpen, composerOpen, isAdult, pinLocked, pinSetupOpen, viewerPayload]);
+  }, [
+    cameraOpen,
+    composerOpen,
+    deletePostId,
+    deletingPost,
+    isAdult,
+    musicPickerOpen,
+    pinLocked,
+    pinSetupOpen,
+    publishing,
+    uploadingFiles,
+    viewerPayload,
+  ]);
 
   // Viewer helpers
   const pushRecentItem = useCallback((payload: InRoomViewerPayload) => {
@@ -798,18 +833,29 @@ export function SecretRoom() {
     showToast(next ? 'Saved in Secret Room' : 'Removed from Saved', 'success');
   };
 
-  const handleDeletePost = async (postId: string) => {
-    await deleteSecretPost(postId);
-    setPosts((prev) => prev.filter((p) => p.id !== postId));
-    showToast('Removed from Secret Room.', 'info');
+  const handleConfirmDeletePost = async () => {
+    if (!deletePostId || deletingPost) return;
+    setDeletingPost(true);
+    try {
+      await deleteSecretPost(deletePostId);
+      setPosts((prev) => prev.filter((p) => p.id !== deletePostId));
+      setDeletePostId(null);
+      showToast('Removed from Secret Room.', 'info');
+    } catch {
+      showToast('Could not remove post right now.', 'error');
+    } finally {
+      setDeletingPost(false);
+    }
   };
 
   const handleToggleComments = async (postId: string) => {
     if (expandedCommentsPostId === postId) {
       setExpandedCommentsPostId(null);
+      setCommentDraft('');
       return;
     }
     setExpandedCommentsPostId(postId);
+    setCommentDraft('');
     setCommentLoadingPostId(postId);
     try {
       const list = await fetchSecretComments(postId);
@@ -977,6 +1023,17 @@ export function SecretRoom() {
                 maxLength={6}
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (pinInput === roomPin) {
+                      setPinLocked(false);
+                      setPinInput('');
+                    } else {
+                      showToast('Incorrect room passcode.', 'error');
+                    }
+                  }
+                }}
                 placeholder="Enter passcode"
                 className="min-h-[46px] w-full rounded-2xl border border-white/15 bg-white/6 px-4 text-center text-base tracking-[0.35em] text-white"
               />
@@ -1164,8 +1221,18 @@ export function SecretRoom() {
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Search drops, links, YouTube, Spotify, aliases…"
-                      className="min-h-[42px] w-full rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#13131F] pl-10 pr-4 text-sm outline-none focus:border-amber-400"
+                      className="min-h-[42px] w-full rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#13131F] pl-10 pr-10 text-sm outline-none focus:border-amber-400"
                     />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Clear search"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 flex h-7 w-7 items-center justify-center rounded-full text-[#7C7C94] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
@@ -1218,19 +1285,36 @@ export function SecretRoom() {
                 ) : displayedPosts.length === 0 ? (
                   <div className="rounded-3xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#13131F] p-10 text-center space-y-3">
                     <p className="font-display text-base font-bold">
-                      No drops here yet
+                      {searchQuery.trim() || moodFilter !== 'all'
+                        ? 'No matching drops'
+                        : 'No drops here yet'}
                     </p>
                     <p className="text-xs text-[#6C6C84] dark:text-[#9898B0]">
-                      Be the first to share a video, confession, voice note, poll, or link in this vibe.
+                      {searchQuery.trim() || moodFilter !== 'all'
+                        ? 'Try a different keyword or reset your vibe filter.'
+                        : 'Be the first to share a video, confession, voice note, poll, or link in this vibe.'}
                     </p>
-                    <button
-                      type="button"
-                      onClick={() => setComposerOpen(true)}
-                      className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-amber-500 px-5 text-xs font-bold text-[#0D0D14] hover:bg-amber-400 cursor-pointer"
-                    >
-                      <Plus size={15} />
-                      <span>Create First Drop</span>
-                    </button>
+                    {searchQuery.trim() || moodFilter !== 'all' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSearchQuery('');
+                          setMoodFilter('all');
+                        }}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl border border-black/12 dark:border-white/15 px-5 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/6 cursor-pointer"
+                      >
+                        Clear filters
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setComposerOpen(true)}
+                        className="inline-flex min-h-[42px] items-center gap-2 rounded-xl bg-amber-500 px-5 text-xs font-bold text-[#0D0D14] hover:bg-amber-400 cursor-pointer"
+                      >
+                        <Plus size={15} />
+                        <span>Create First Drop</span>
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-4">
@@ -1301,7 +1385,7 @@ export function SecretRoom() {
                               {post.is_mine && (
                                 <button
                                   type="button"
-                                  onClick={() => void handleDeletePost(post.id)}
+                                  onClick={() => setDeletePostId(post.id)}
                                   aria-label="Delete post"
                                   className="flex h-9 w-9 items-center justify-center rounded-xl text-[#7C7C94] hover:bg-rose-500/12 hover:text-rose-400 cursor-pointer"
                                 >
@@ -1693,7 +1777,9 @@ export function SecretRoom() {
           role="dialog"
           aria-modal="true"
           aria-label="Create Secret Room drop"
-          onClick={() => setComposerOpen(false)}
+          onClick={() => {
+            if (!publishing && !uploadingFiles) setComposerOpen(false);
+          }}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
         >
           <div
@@ -1719,9 +1805,10 @@ export function SecretRoom() {
               </div>
               <button
                 type="button"
+                disabled={publishing || uploadingFiles}
                 onClick={() => setComposerOpen(false)}
                 aria-label="Close composer"
-                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/6 dark:hover:bg-white/10 cursor-pointer"
+                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/6 dark:hover:bg-white/10 disabled:opacity-50 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -2099,7 +2186,10 @@ export function SecretRoom() {
         <div
           role="dialog"
           aria-modal="true"
-          onClick={() => setPinSetupOpen(false)}
+          onClick={() => {
+            setPinSetupOpen(false);
+            setNewPinDraft('');
+          }}
           className="fixed inset-0 z-[65] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
         >
           <div
@@ -2110,7 +2200,11 @@ export function SecretRoom() {
               <h3 className="font-display text-base font-bold">Room Passcode Lock</h3>
               <button
                 type="button"
-                onClick={() => setPinSetupOpen(false)}
+                onClick={() => {
+                  setPinSetupOpen(false);
+                  setNewPinDraft('');
+                }}
+                aria-label="Close passcode settings"
                 className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
               >
                 <X size={16} />
@@ -2125,6 +2219,20 @@ export function SecretRoom() {
               maxLength={6}
               value={newPinDraft}
               onChange={(e) => setNewPinDraft(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (newPinDraft.length < 4) {
+                    showToast('Use at least 4 digits.', 'error');
+                    return;
+                  }
+                  if (user?.id) saveRoomPin(user.id, newPinDraft);
+                  setRoomPin(newPinDraft);
+                  setNewPinDraft('');
+                  setPinSetupOpen(false);
+                  showToast('Room PIN saved.', 'success');
+                }
+              }}
               placeholder="Enter 4–6 digits"
               className="w-full rounded-xl border border-white/15 bg-white/6 px-4 py-3 text-center text-lg tracking-[0.35em] text-white outline-none focus:border-amber-400"
             />
@@ -2215,6 +2323,44 @@ export function SecretRoom() {
         savedPin={roomPin}
         onUnlock={() => setStealthOpen(false)}
       />
+
+      {/* Delete Post Confirmation Modal */}
+      {deletePostId && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete drop"
+          onClick={() => !deletingPost && setDeletePostId(null)}
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[360px] space-y-4 rounded-3xl border border-white/12 bg-[#13131F] p-5 text-center text-white shadow-2xl"
+          >
+            <h3 className="font-display text-base font-bold">Delete this drop?</h3>
+            <p className="text-xs leading-relaxed text-[#9898B0]">
+              This removes the post and its media from the Secret Room permanently.
+            </p>
+            <div className="flex gap-2.5">
+              <GradientButton
+                variant="secondary"
+                disabled={deletingPost}
+                onClick={() => setDeletePostId(null)}
+              >
+                Cancel
+              </GradientButton>
+              <button
+                type="button"
+                disabled={deletingPost}
+                onClick={() => void handleConfirmDeletePost()}
+                className="min-h-[48px] w-full rounded-full bg-rose-600 px-5 text-sm font-semibold text-white hover:bg-rose-500 disabled:opacity-60 cursor-pointer"
+              >
+                {deletingPost ? 'Deleting…' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </MobileShell>
   );
 }

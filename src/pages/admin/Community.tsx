@@ -66,6 +66,8 @@ export function AdminCommunity() {
   const [newXp, setNewXp] = useState('50');
   const [newAdultOnly, setNewAdultOnly] = useState(false);
   const [creatingChallenge, setCreatingChallenge] = useState(false);
+  const [deletingChallenge, setDeletingChallenge] = useState<AdminChallengeItem | null>(null);
+  const [challengeBusy, setChallengeBusy] = useState(false);
 
   const loadClasses = useCallback(async (q: string) => {
     if (!isSupabaseConfigured) return;
@@ -174,6 +176,26 @@ export function AdminCommunity() {
     }
   }, [classQuery, loadChallenges, loadClasses, section]);
 
+  useEffect(() => {
+    if (!editingClass && !deletingClass && !deletingChallenge) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (deletingChallenge) {
+        if (!challengeBusy) setDeletingChallenge(null);
+        return;
+      }
+      if (deletingClass) {
+        if (!classBusy) setDeletingClass(null);
+        return;
+      }
+      if (editingClass && !classBusy) {
+        setEditingClass(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [challengeBusy, classBusy, deletingChallenge, deletingClass, editingClass]);
+
   const handleSendBroadcast = async (e: FormEvent) => {
     e.preventDefault();
     if (!broadcastMsg.trim() || sendingBroadcast) return;
@@ -277,17 +299,22 @@ export function AdminCommunity() {
     }
   };
 
-  const handleDeleteChallenge = async (ch: AdminChallengeItem) => {
+  const handleDeleteChallenge = async () => {
+    if (!deletingChallenge || challengeBusy) return;
+    setChallengeBusy(true);
     try {
       const { error } = await supabase.rpc('admin_delete_challenge', {
-        cid: ch.id,
-        note: `Deleted dare ${ch.title}`,
+        cid: deletingChallenge.id,
+        note: `Deleted dare ${deletingChallenge.title}`,
       });
       if (error) throw error;
-      setChallenges((prev) => prev.filter((x) => x.id !== ch.id));
+      setChallenges((prev) => prev.filter((x) => x.id !== deletingChallenge.id));
+      setDeletingChallenge(null);
       showToast('Challenge deleted', 'success');
     } catch (err) {
       showToast(getErrorMessage(err), 'error');
+    } finally {
+      setChallengeBusy(false);
     }
   };
 
@@ -399,12 +426,23 @@ export function AdminCommunity() {
             <div className="flex flex-1 items-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
               <Search size={15} className="shrink-0 text-[#76768C]" />
               <input
-                type="search"
+                type="text"
                 value={classQuery}
                 onChange={(e) => setClassQuery(e.target.value)}
                 placeholder="Search classes or groups…"
+                aria-label="Search classes or groups"
                 className="w-full min-h-[42px] bg-transparent px-2 text-sm focus:outline-none"
               />
+              {classQuery && (
+                <button
+                  type="button"
+                  onClick={() => setClassQuery('')}
+                  aria-label="Clear class search"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -614,7 +652,7 @@ export function AdminCommunity() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => void handleDeleteChallenge(ch)}
+                    onClick={() => setDeletingChallenge(ch)}
                     aria-label="Delete challenge"
                     className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-500 cursor-pointer"
                   >
@@ -664,7 +702,7 @@ export function AdminCommunity() {
               className="w-full rounded-2xl border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] p-3 text-sm focus:border-[#EC4899] focus:outline-none resize-none"
             />
             <div className="flex gap-2.5">
-              <GradientButton variant="secondary" onClick={() => setEditingClass(null)}>
+              <GradientButton variant="secondary" disabled={classBusy} onClick={() => setEditingClass(null)}>
                 Cancel
               </GradientButton>
               <GradientButton loading={classBusy} onClick={handleSaveClassEdit}>
@@ -694,16 +732,55 @@ export function AdminCommunity() {
               This permanently removes the class and its membership list.
             </p>
             <div className="flex gap-2.5">
-              <GradientButton variant="secondary" onClick={() => setDeletingClass(null)}>
+              <GradientButton variant="secondary" disabled={classBusy} onClick={() => setDeletingClass(null)}>
                 Cancel
               </GradientButton>
               <button
                 type="button"
                 disabled={classBusy}
                 onClick={handleDeleteClass}
-                className="min-h-[48px] flex-1 rounded-full bg-rose-600 px-4 text-sm font-bold text-white cursor-pointer"
+                className="min-h-[48px] flex-1 rounded-full bg-rose-600 px-4 text-sm font-bold text-white cursor-pointer disabled:opacity-60"
               >
                 {classBusy ? 'Deleting...' : 'Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Challenge Confirm Modal */}
+      {deletingChallenge && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => !challengeBusy && setDeletingChallenge(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[360px] rounded-3xl border border-rose-500/35 bg-white dark:bg-[#15151F] p-5 space-y-4 shadow-2xl"
+          >
+            <h3 className="font-display text-base font-bold text-rose-500">
+              Delete "{deletingChallenge.title}"?
+            </h3>
+            <p className="text-xs text-[#525266] dark:text-[#B4B4C7]">
+              This permanently removes the dare from the challenges pool.
+            </p>
+            <div className="flex gap-2.5">
+              <GradientButton
+                variant="secondary"
+                disabled={challengeBusy}
+                onClick={() => setDeletingChallenge(null)}
+              >
+                Cancel
+              </GradientButton>
+              <button
+                type="button"
+                disabled={challengeBusy}
+                onClick={() => void handleDeleteChallenge()}
+                className="min-h-[48px] flex-1 rounded-full bg-rose-600 px-4 text-sm font-bold text-white cursor-pointer disabled:opacity-60"
+              >
+                {challengeBusy ? 'Deleting...' : 'Delete'}
               </button>
             </div>
           </div>

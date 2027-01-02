@@ -7,6 +7,7 @@ import {
   playMockeryClip,
   playMockerySendConfirm,
   setTauntMuted,
+  stopMockeryPlayback,
   TAUNT_COOLDOWN_MS,
   type MockeryClip,
   type MockeryPhase,
@@ -68,6 +69,7 @@ export function LiveHypeBar({
   const seenEventsRef = useRef<Set<string>>(new Set());
   const senderLastRecvRef = useRef<Map<string, number>>(new Map());
   const bannerTimerRef = useRef<number | null>(null);
+  const burstTimersRef = useRef<Set<number>>(new Set());
   const myPresenceKeyRef = useRef(
     userId || `guest-${Math.random().toString(36).slice(2, 8)}`
   );
@@ -79,6 +81,27 @@ export function LiveHypeBar({
   useEffect(() => {
     setSelectedTab(matchPhase);
   }, [matchPhase]);
+
+  // Close taunt tray on Escape
+  useEffect(() => {
+    if (!trayOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setTrayOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [trayOpen]);
+
+  // Clear burst timers on unmount
+  useEffect(() => {
+    const timers = burstTimersRef.current;
+    return () => {
+      for (const id of timers) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
+    };
+  }, []);
 
   // Smooth cooldown ticker while cooldown is active
   useEffect(() => {
@@ -108,9 +131,11 @@ export function LiveHypeBar({
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const leftPct = 15 + Math.random() * 70;
     setBursts((prev) => [...prev.slice(-10), { id, emoji, leftPct }]);
-    window.setTimeout(() => {
+    const timerId = window.setTimeout(() => {
+      burstTimersRef.current.delete(timerId);
       setBursts((prev) => prev.filter((b) => b.id !== id));
     }, 1500);
+    burstTimersRef.current.add(timerId);
   };
 
   useEffect(() => {
@@ -201,6 +226,7 @@ export function LiveHypeBar({
   const handleToggleTauntMute = () => {
     const next = !tauntMuted;
     setTauntMuted(next);
+    if (next) stopMockeryPlayback();
     setTauntMutedState(next);
   };
 
@@ -385,6 +411,15 @@ export function LiveHypeBar({
                 : 'Tap to send · Preview on right'}
             </span>
           </div>
+
+          {inCooldown && (
+            <div className="h-1 w-full overflow-hidden rounded-full bg-black/8 dark:bg-white/10">
+              <div
+                className="h-full rounded-full bg-brand-gradient transition-[width] duration-100 ease-linear"
+                style={{ width: `${Math.min(100, (cooldownLeftMs / TAUNT_COOLDOWN_MS) * 100)}%` }}
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
             {visibleClips.map((clip) => (

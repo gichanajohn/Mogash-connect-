@@ -1,6 +1,6 @@
 import { Compass, X } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AssignmentCard } from '../../components/AssignmentCard';
 import { GradientButton } from '../../components/GradientButton';
 import { SubmitProofSheet } from '../../components/SubmitProofSheet';
@@ -35,6 +35,15 @@ export function ForMe({
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
 
   const visibleAssignments = assignments.filter((a) => a.status !== 'declined');
+
+  useEffect(() => {
+    if (!lightboxUrl) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxUrl(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxUrl]);
 
   const handleSubmitProof = async (params: {
     assignment: AssignmentItem;

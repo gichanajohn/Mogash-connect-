@@ -1,5 +1,6 @@
 import { Check, ExternalLink, Loader2, Music2, ShieldCheck, X } from 'lucide-react';
 import { useState } from 'react';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useMusicStatus } from '../../hooks/useMusicStatus';
 import { useToast } from '../../hooks/useToast';
 import { MUSIC_TERMS_BULLETS, SOUNDSTRIPE_TERMS_URL } from '../../lib/musicTerms';
@@ -20,6 +21,10 @@ export function MusicTermsSheet({
 
   const [agreed, setAgreed] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  useEscapeKey(true, () => {
+    if (!submitting) onClose();
+  });
 
   const handleAccept = async () => {
     if (!agreed || submitting) return;

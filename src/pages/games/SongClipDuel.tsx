@@ -28,6 +28,7 @@ import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { useDuelRoom } from '../../hooks/useDuelRoom';
 import { useToast } from '../../hooks/useToast';
+import { copyTextSafe } from '../../lib/clipboard';
 import {
   playCorrectSfx,
   playTickSfx,
@@ -77,6 +78,13 @@ export function SongClipDuel() {
   const victoryPlayedRef = useRef('');
   const lastTickRef = useRef(-1);
   const autoSubmitRef = useRef('');
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const duel = useDuelRoom('song_clip', urlRoomCode, (evt) => {
     if (evt.type === 'wrong:buzz' && evt.userId !== duel.user?.id) {
@@ -326,12 +334,13 @@ export function SongClipDuel() {
 
   const handleCopyCode = async () => {
     if (!duel.room) return;
-    try {
-      await navigator.clipboard.writeText(duel.room.code);
+    const ok = await copyTextSafe(duel.room.code);
+    if (ok) {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
       showToast('Duel code copied!', 'success');
-    } catch {
+    } else {
       showToast(`Code: ${duel.room.code}`, 'info');
     }
   };

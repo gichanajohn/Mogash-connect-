@@ -40,7 +40,7 @@ export function DatingRulesPage() {
         <header className="flex items-center gap-3 pb-4 border-b border-black/6 dark:border-white/8">
           <button
             type="button"
-            onClick={() => navigate(-1)}
+            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/dating'))}
             aria-label="Go back"
             className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >

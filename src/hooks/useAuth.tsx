@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { Session, User } from '@supabase/supabase-js';
-import { clearAllCaches, getCached, setCached } from '../lib/cache';
+import { clearAllCaches, getCachedOffline, setCached } from '../lib/cache';
 import { clearPendingReferral, getPendingReferral } from '../lib/config';
 import { clearPushLoginPromptDismissed } from '../lib/pushNotifications';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -25,7 +25,6 @@ interface CachedAuthRecords {
   relation: RelationOption | null;
 }
 
-const AUTH_CACHE_MAX_AGE = 30 * 60 * 1000;
 
 interface AuthContextValue {
   session: Session | null;
@@ -73,14 +72,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     inFlightUserIdRef.current = userId;
 
     const cacheKey = `auth_${userId}`;
-    const cached = getCached<CachedAuthRecords>(cacheKey, AUTH_CACHE_MAX_AGE);
+    const cached = getCachedOffline<CachedAuthRecords>(cacheKey);
     if (cached?.profile) {
       setProfile(cached.profile);
       setContact(cached.contact);
       setRelation(cached.relation);
+      loadedUserIdRef.current = userId;
       setProfileLoading(false);
     } else if (loadedUserIdRef.current !== userId) {
       setProfileLoading(true);
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      if (inFlightUserIdRef.current === userId) {
+        inFlightUserIdRef.current = null;
+      }
+      setProfileLoading(false);
+      return;
     }
 
     try {
@@ -171,6 +179,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             }
           );
       }
+    } catch {
+      // Keep cached profile/contact/relation intact when offline or network fails
     } finally {
       if (inFlightUserIdRef.current === userId) {
         inFlightUserIdRef.current = null;

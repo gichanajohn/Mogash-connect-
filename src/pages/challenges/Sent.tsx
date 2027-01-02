@@ -1,6 +1,6 @@
 import { Loader2, Send, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Avatar } from '../../components/Avatar';
 import { GradientButton } from '../../components/GradientButton';
 import { ReviewCard } from '../../components/ReviewCard';
@@ -85,6 +85,17 @@ export function Sent({
   const [submittingRedo, setSubmittingRedo] = useState(false);
   const [redoError, setRedoError] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!redoTarget && !lightboxUrl) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (lightboxUrl) setLightboxUrl(null);
+      else if (redoTarget && !submittingRedo) setRedoTarget(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [lightboxUrl, redoTarget, submittingRedo]);
 
   const handleConfirmRedo = async () => {
     if (!redoTarget || submittingRedo) return;
@@ -208,7 +219,12 @@ export function Sent({
                           </span>
                         </p>
                         <p className="text-[11px] text-[#76768C] dark:text-[#9898B0]">
-                          {formatTimeAgo(item.created_at)} ago · +{item.xp}+5 XP
+                          {(() => {
+                            const ago = formatTimeAgo(item.created_at);
+                            if (!ago || ago === 'now' || ago.includes(' ')) return ago;
+                            return `${ago} ago`;
+                          })()}{' '}
+                          · +{item.xp}+5 XP
                         </p>
                       </div>
                     </div>

@@ -3,6 +3,7 @@ import { Sparkles, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect } from 'react';
 import type { CelebrationPayload } from '../hooks/useAssignments';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { notifyWalletRefresh } from '../hooks/useWallet';
 import { GradientButton } from './GradientButton';
 
@@ -12,6 +13,8 @@ interface ApprovalCelebrationProps {
 }
 
 export function ApprovalCelebration({ payload, onClose }: ApprovalCelebrationProps) {
+  useEscapeKey(true, onClose);
+
   useEffect(() => {
     notifyWalletRefresh();
     confetti({

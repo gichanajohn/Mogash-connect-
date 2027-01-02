@@ -50,6 +50,15 @@ export function DailyRewardHost() {
     return () => window.removeEventListener('tc:open-daily-reward', onOpenManual);
   }, [user]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !claiming) setOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [claiming, open]);
+
   if (!user || !wallet) return null;
 
   // Cycle streak across 7-day display (1..7)

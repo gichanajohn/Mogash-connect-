@@ -209,18 +209,49 @@ export function isTauntMuted(): boolean {
   }
 }
 
+const playbackQueue: MockeryClip[] = [];
+let playbackActive = false;
+const activeTimers = new Set<number>();
+
+function clearPlaybackTimers(): void {
+  for (const id of activeTimers) {
+    window.clearTimeout(id);
+  }
+  activeTimers.clear();
+}
+
+function schedulePlaybackTimer(fn: () => void, ms: number): void {
+  const id = window.setTimeout(() => {
+    activeTimers.delete(id);
+    fn();
+  }, ms);
+  activeTimers.add(id);
+}
+
+/** Immediately stops current speech synthesis and clears any queued mockery clips/timers. */
+export function stopMockeryPlayback(): void {
+  playbackQueue.length = 0;
+  playbackActive = false;
+  if (typeof window !== 'undefined') {
+    clearPlaybackTimers();
+    if ('speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 export function setTauntMuted(muted: boolean): void {
   try {
     window.localStorage.setItem(TAUNT_MUTE_KEY, muted ? '1' : '0');
   } catch {
     // ignore storage quota errors
   }
-  if (muted && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // ignore
-    }
+  if (muted) {
+    stopMockeryPlayback();
   }
 }
 
@@ -349,17 +380,13 @@ function pickVoice(langHint: 'sw' | 'en'): SpeechSynthesisVoice | null {
   return en ?? voices[0] ?? null;
 }
 
-const playbackQueue: MockeryClip[] = [];
-let playbackActive = false;
-
 function drainQueue(): void {
   if (playbackActive || playbackQueue.length === 0) return;
   const clip = playbackQueue.shift();
   if (!clip) return;
 
   if (isTauntMuted()) {
-    playbackQueue.length = 0;
-    playbackActive = false;
+    stopMockeryPlayback();
     return;
   }
 
@@ -373,7 +400,9 @@ function drainQueue(): void {
     if (finished) return;
     finished = true;
     playbackActive = false;
-    window.setTimeout(drainQueue, 90);
+    if (!isTauntMuted() && playbackQueue.length > 0) {
+      schedulePlaybackTimer(drainQueue, 90);
+    }
   };
 
   if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -392,8 +421,8 @@ function drainQueue(): void {
       utter.volume = 0.95;
       utter.onend = finish;
       utter.onerror = finish;
-      window.setTimeout(() => {
-        if (!finished) {
+      schedulePlaybackTimer(() => {
+        if (!finished && !isTauntMuted()) {
           try {
             window.speechSynthesis.speak(utter);
           } catch {
@@ -402,14 +431,14 @@ function drainQueue(): void {
         }
       }, 170);
       // Failsafe guard in case browser pauses speechSynthesis
-      window.setTimeout(finish, 3400);
+      schedulePlaybackTimer(finish, 3400);
       return;
     } catch {
       // fall through to timer finish
     }
   }
 
-  window.setTimeout(finish, 500);
+  schedulePlaybackTimer(finish, 500);
 }
 
 /**

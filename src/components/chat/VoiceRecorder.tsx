@@ -28,6 +28,7 @@ export function VoiceRecorder({ onSendVoice, onRecordingStateChange }: VoiceReco
   const cancelledRef = useRef(false);
   const lockedRef = useRef(false);
   const recordingRef = useRef(false);
+  const mountedRef = useRef(true);
   const mimeRef = useRef('audio/webm');
 
   useEffect(() => {
@@ -54,7 +55,18 @@ export function VoiceRecorder({ onSendVoice, onRecordingStateChange }: VoiceReco
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      cancelledRef.current = true;
+      const mr = mediaRecorderRef.current;
+      if (mr && mr.state !== 'inactive') {
+        try {
+          mr.stop();
+        } catch {
+          // ignore
+        }
+      }
       cleanupStream();
     };
   }, [cleanupStream]);
@@ -71,6 +83,19 @@ export function VoiceRecorder({ onSendVoice, onRecordingStateChange }: VoiceReco
     },
     [cleanupStream]
   );
+
+  useEffect(() => {
+    if (!recording) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        stopRecording(true);
+        showToast('Recording cancelled', 'info');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [recording, showToast, stopRecording]);
 
   const startRecording = async (e: PointerEvent<HTMLButtonElement>) => {
     if (recordingRef.current) return;
@@ -110,10 +135,12 @@ export function VoiceRecorder({ onSendVoice, onRecordingStateChange }: VoiceReco
 
       mr.onstop = () => {
         const elapsedSec = Math.max(1, Math.round((Date.now() - startTimeRef.current) / 1000));
-        const wasCancelled = cancelledRef.current;
+        const wasCancelled = cancelledRef.current || !mountedRef.current;
         const actualMime = mr.mimeType || mimeRef.current || 'audio/webm';
         const blob = new Blob(chunksRef.current, { type: actualMime });
-        cleanupStream();
+        if (mountedRef.current) {
+          cleanupStream();
+        }
 
         if (wasCancelled) return;
         if (elapsedSec < 1 || blob.size < 400) {
@@ -172,15 +199,21 @@ export function VoiceRecorder({ onSendVoice, onRecordingStateChange }: VoiceReco
   };
 
   if (recording && locked) {
+    const pct = Math.min(100, (seconds / MAX_VOICE_SECONDS) * 100);
     return (
-      <div className="flex flex-1 items-center justify-between gap-2 rounded-2xl border border-[#EC4899]/40 bg-[#EC4899]/10 px-3 py-1.5">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="relative flex flex-1 items-center justify-between gap-2 overflow-hidden rounded-2xl border border-[#EC4899]/40 bg-[#EC4899]/10 px-3 py-1.5">
+        <div
+          aria-hidden="true"
+          style={{ width: `${pct}%` }}
+          className="pointer-events-none absolute inset-y-0 left-0 bg-[#EC4899]/12 transition-[width] duration-200"
+        />
+        <div className="relative flex items-center gap-2 min-w-0">
           <Lock size={14} className="shrink-0 text-[#EC4899]" />
           <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-rose-500 animate-pulse" />
           <span className="text-sm font-bold tabular-nums">{formatDurationSeconds(seconds)}</span>
           <span className="truncate text-xs text-[#76768C] dark:text-[#9898B0]">/ 2:00</span>
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="relative flex items-center gap-1.5">
           <button
             type="button"
             onClick={() => stopRecording(true)}

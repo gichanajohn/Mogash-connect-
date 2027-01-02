@@ -81,6 +81,16 @@ export function Shop() {
     return () => window.clearInterval(timer);
   }, [wallet?.dating_boost_until, wallet?.see_likes_until, wallet?.spotlight_until]);
 
+  // Close custom title editor with Escape key
+  useEffect(() => {
+    if (!titleEditorOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !actionBusy) setTitleEditorOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [actionBusy, titleEditorOpen]);
+
   // Support optional ?item=rewind or ?item=see_likes deep links
   useEffect(() => {
     const requestedItem = searchParams.get('item');
@@ -181,7 +191,7 @@ export function Shop() {
             <div className="flex items-center gap-1 min-w-0">
               <button
                 type="button"
-                onClick={() => navigate(-1)}
+                onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/home'))}
                 aria-label="Go back"
                 className="flex h-11 w-11 -ml-2 shrink-0 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
@@ -209,9 +219,13 @@ export function Shop() {
                 <p className="text-[11px] font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
                   My Gems Balance
                 </p>
-                <p className="font-display text-2xl font-extrabold text-[#111118] dark:text-white tabular-nums">
-                  💎 {(wallet?.gems ?? 0).toLocaleString()}
-                </p>
+                {walletLoading && !wallet ? (
+                  <div className="mt-1 h-7 w-28 animate-pulse rounded-lg bg-black/8 dark:bg-white/10" />
+                ) : (
+                  <p className="font-display text-2xl font-extrabold text-[#111118] dark:text-white tabular-nums">
+                    💎 {(wallet?.gems ?? 0).toLocaleString()}
+                  </p>
+                )}
               </div>
 
               <div className="text-right space-y-1">
@@ -405,6 +419,7 @@ export function Shop() {
                   onBuy={setSelectedItem}
                   onEquipRing={handleEquipRing}
                   onEditTitle={handleOpenTitleEditor}
+                  onEarnMore={() => navigate('/challenges?sub=explore')}
                 />
               ))}
             </div>

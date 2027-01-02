@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { notifyInboxRefresh } from '../hooks/useConversations';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useToast } from '../hooks/useToast';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { PersonSummary } from '../lib/types';
@@ -26,6 +27,10 @@ export function SendToFriendSheet({
   const [loading, setLoading] = useState(true);
   const [searchText, setSearchText] = useState('');
   const [sendingToId, setSendingToId] = useState<string | null>(null);
+
+  useEscapeKey(true, () => {
+    if (!sendingToId) onClose();
+  });
 
   useEffect(() => {
     if (!user || !isSupabaseConfigured) {

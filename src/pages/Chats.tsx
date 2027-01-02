@@ -3,6 +3,7 @@ import {
   BellOff,
   Loader2,
   MessageSquarePlus,
+  MoreHorizontal,
   Phone,
   Pin,
   PinOff,
@@ -13,7 +14,7 @@ import {
   Video,
 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
-import { useMemo, useRef, useState, type PointerEvent, type TouchEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent, type TouchEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { BottomNav } from '../components/BottomNav';
@@ -78,6 +79,7 @@ export function Chats() {
   } = useConversations();
 
   const [searchText, setSearchText] = useState('');
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'unread' | 'groups' | 'pinned'>('all');
   const [newChatOpen, setNewChatOpen] = useState(false);
   const [actionConv, setActionConv] = useState<ConversationInboxItem | null>(null);
   const [confirmLeaveConv, setConfirmLeaveConv] = useState<ConversationInboxItem | null>(null);
@@ -97,11 +99,51 @@ export function Chats() {
   const [pullDistance, setPullDistance] = useState(0);
   const pressTimerRef = useRef<number | null>(null);
   const rowPointerStartRef = useRef<{ x: number; y: number } | null>(null);
+  const rowOpenedActionsRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (pressTimerRef.current !== null) {
+        window.clearTimeout(pressTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!actionConv && !confirmLeaveConv) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmLeaveConv) setConfirmLeaveConv(null);
+      else if (actionConv) setActionConv(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [actionConv, confirmLeaveConv]);
+
+  const filterCounts = useMemo(() => {
+    let unread = 0;
+    let totalUnreadMsgs = 0;
+    let groups = 0;
+    let pinned = 0;
+    for (const c of conversations) {
+      const u = Number(c.unread_count ?? 0);
+      if (u > 0) {
+        unread += 1;
+        if (!c.muted) totalUnreadMsgs += u;
+      }
+      if (c.is_group) groups += 1;
+      if (c.pinned) pinned += 1;
+    }
+    return { unread, totalUnreadMsgs, groups, pinned };
+  }, [conversations]);
 
   const filteredConversations = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!q) return conversations;
     return conversations.filter((c) => {
+      if (inboxFilter === 'unread' && Number(c.unread_count ?? 0) <= 0) return false;
+      if (inboxFilter === 'groups' && !c.is_group) return false;
+      if (inboxFilter === 'pinned' && !c.pinned) return false;
+      if (!q) return true;
       const name = c.is_group
         ? c.title || 'Group'
         : c.other_display_name || c.other_username || '';
@@ -113,7 +155,7 @@ export function Chats() {
         preview.toLowerCase().includes(q)
       );
     });
-  }, [conversations, searchText]);
+  }, [conversations, inboxFilter, searchText]);
 
   const handleTouchStart = (e: TouchEvent<HTMLDivElement>) => {
     if (activeTab !== 'chats') return;
@@ -149,16 +191,20 @@ export function Chats() {
     }
   };
 
-  const handleRowPointerDown = (conv: ConversationInboxItem, e: PointerEvent<HTMLButtonElement>) => {
+  const handleRowPointerDown = (conv: ConversationInboxItem, e: PointerEvent<HTMLDivElement>) => {
+    rowOpenedActionsRef.current = false;
     rowPointerStartRef.current = { x: e.clientX, y: e.clientY };
     clearRowPress();
-    pressTimerRef.current = window.setTimeout(() => {
-      pressTimerRef.current = null;
-      setActionConv(conv);
-    }, 480);
+    if (e.pointerType === 'touch') {
+      pressTimerRef.current = window.setTimeout(() => {
+        pressTimerRef.current = null;
+        rowOpenedActionsRef.current = true;
+        setActionConv(conv);
+      }, 480);
+    }
   };
 
-  const handleRowPointerMove = (conv: ConversationInboxItem, e: PointerEvent<HTMLButtonElement>) => {
+  const handleRowPointerMove = (conv: ConversationInboxItem, e: PointerEvent<HTMLDivElement>) => {
     if (!rowPointerStartRef.current) return;
     const dx = e.clientX - rowPointerStartRef.current.x;
     const dy = Math.abs(e.clientY - rowPointerStartRef.current.y);
@@ -167,6 +213,7 @@ export function Chats() {
     }
     if (dx < -55 && dy < 30) {
       rowPointerStartRef.current = null;
+      rowOpenedActionsRef.current = true;
       setActionConv(conv);
     }
   };
@@ -236,13 +283,24 @@ export function Chats() {
               role="tab"
               aria-selected={activeTab === 'chats'}
               onClick={() => setSearchParams({})}
-              className={`min-h-[40px] rounded-xl text-sm font-semibold transition-all cursor-pointer ${
+              className={`flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl text-sm font-semibold transition-all cursor-pointer ${
                 activeTab === 'chats'
                   ? 'bg-brand-gradient text-white shadow-brand-glow'
                   : 'text-[#525266] dark:text-[#9898B0] hover:text-[#111118] dark:hover:text-white'
               }`}
             >
-              Chats
+              <span>Chats</span>
+              {filterCounts.totalUnreadMsgs > 0 && (
+                <span
+                  className={`inline-flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-[10.5px] font-bold tabular-nums ${
+                    activeTab === 'chats'
+                      ? 'bg-white/25 text-white'
+                      : 'bg-[#EC4899] text-white'
+                  }`}
+                >
+                  {filterCounts.totalUnreadMsgs > 99 ? '99+' : filterCounts.totalUnreadMsgs}
+                </span>
+              )}
             </button>
             <button
               type="button"
@@ -275,20 +333,71 @@ export function Chats() {
               </div>
             )}
 
-            {/* Search Inbox */}
-            <div className="relative mb-2 flex items-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
-              <Search size={16} className="shrink-0 text-[#76768C]" />
-              <input
-                type="search"
-                placeholder="Search chats..."
-                value={searchText}
-                onChange={(e) => setSearchText(e.target.value)}
-                className="w-full min-h-[42px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
-              />
+            {/* Search Inbox + Refresh */}
+            <div className="mb-2 flex items-center gap-2">
+              <div className="relative flex flex-1 items-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
+                <Search size={16} className="shrink-0 text-[#76768C]" />
+                <input
+                  type="search"
+                  placeholder="Search chats..."
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
+                  className="w-full min-h-[42px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={refresh}
+                disabled={refreshing}
+                aria-label="Refresh inbox"
+                title="Refresh inbox"
+                className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] text-[#525266] dark:text-[#B4B4C7] hover:text-[#EC4899] hover:border-[#EC4899]/40 disabled:opacity-60 transition-colors cursor-pointer"
+              >
+                <RefreshCw size={16} className={refreshing ? 'animate-spin' : ''} />
+              </button>
             </div>
 
+            {/* Filter Strip: All | Unread | Groups | Pinned */}
+            {conversations.length > 0 && (
+              <div
+                role="tablist"
+                aria-label="Filter conversations"
+                className="no-scrollbar mb-2 flex items-center gap-1.5 overflow-x-auto"
+              >
+                {(
+                  [
+                    { id: 'all', label: 'All', count: conversations.length },
+                    { id: 'unread', label: 'Unread', count: filterCounts.unread },
+                    { id: 'groups', label: 'Groups', count: filterCounts.groups },
+                    { id: 'pinned', label: 'Pinned', count: filterCounts.pinned },
+                  ] as const
+                ).map((chip) => {
+                  const active = inboxFilter === chip.id;
+                  return (
+                    <button
+                      key={chip.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => setInboxFilter(chip.id)}
+                      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#111118] text-white dark:bg-white dark:text-[#111118]'
+                          : 'bg-black/5 dark:bg-white/8 text-[#525266] dark:text-[#B4B4C7] hover:bg-black/10 dark:hover:bg-white/12'
+                      }`}
+                    >
+                      <span>{chip.label}</span>
+                      {chip.id !== 'all' && chip.count > 0 && (
+                        <span className="tabular-nums opacity-75">{chip.count}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Instagram-Style 24h Notes above Chats */}
-            {!searchText.trim() && <NotesRow />}
+            {!searchText.trim() && inboxFilter === 'all' && <NotesRow />}
 
             <div className="-mx-4">
               <PushPermissionCard variant="banner" />
@@ -324,14 +433,39 @@ export function Chats() {
                 <p className="font-display text-lg font-bold">
                   {searchText.trim()
                     ? 'No matching chats'
+                    : inboxFilter === 'unread'
+                    ? 'All caught up!'
+                    : inboxFilter === 'groups'
+                    ? 'No group chats yet'
+                    : inboxFilter === 'pinned'
+                    ? 'No pinned chats yet'
                     : 'No chats yet. Say hi to a friend 👋'}
                 </p>
                 <p className="text-sm text-[#525266] dark:text-[#B4B4C7]">
                   {searchText.trim()
                     ? 'Try searching a different name.'
+                    : inboxFilter === 'unread'
+                    ? 'You have read all your messages.'
+                    : inboxFilter === 'groups'
+                    ? 'Create a group with your mutual friends to vibe together.'
+                    : inboxFilter === 'pinned'
+                    ? 'Pin your favorite chats to keep them at the top.'
                     : 'Start a 1-to-1 DM or create a group with your squad.'}
                 </p>
-                {!searchText.trim() && (
+                {searchText.trim() || inboxFilter !== 'all' ? (
+                  <div className="flex justify-center pt-1">
+                    <GradientButton
+                      variant="secondary"
+                      fullWidth={false}
+                      onClick={() => {
+                        setSearchText('');
+                        setInboxFilter('all');
+                      }}
+                    >
+                      Show all chats
+                    </GradientButton>
+                  </div>
+                ) : (
                   <div className="flex justify-center pt-1">
                     <GradientButton fullWidth={false} onClick={() => setNewChatOpen(true)}>
                       New chat
@@ -354,19 +488,38 @@ export function Chats() {
                   const previewText = buildPreviewText(conv, user?.id);
 
                   return (
-                    <button
+                    <div
                       key={conv.conversation_id}
-                      type="button"
+                      role="button"
+                      tabIndex={0}
                       onPointerDown={(e) => handleRowPointerDown(conv, e)}
                       onPointerMove={(e) => handleRowPointerMove(conv, e)}
-                      onPointerUp={clearRowPress}
-                      onPointerCancel={clearRowPress}
+                      onPointerUp={() => {
+                        clearRowPress();
+                        rowPointerStartRef.current = null;
+                      }}
+                      onPointerCancel={() => {
+                        clearRowPress();
+                        rowPointerStartRef.current = null;
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         setActionConv(conv);
                       }}
-                      onClick={() => navigate(`/chats/${conv.conversation_id}`)}
-                      className={`flex min-h-[68px] w-full items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          navigate(`/chats/${conv.conversation_id}`);
+                        }
+                      }}
+                      onClick={() => {
+                        if (rowOpenedActionsRef.current) {
+                          rowOpenedActionsRef.current = false;
+                          return;
+                        }
+                        navigate(`/chats/${conv.conversation_id}`);
+                      }}
+                      className={`group flex min-h-[68px] w-full items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-colors cursor-pointer ${
                         highlightUnread
                           ? 'border-[#EC4899]/35 bg-white dark:bg-[#181826]'
                           : 'border-black/6 dark:border-white/8 bg-white dark:bg-[#15151F] hover:bg-black/[0.02] dark:hover:bg-white/[0.03]'
@@ -429,20 +582,56 @@ export function Chats() {
                             {previewText}
                           </p>
 
-                          {isUnread && (
-                            <span
-                              className={`flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-bold tabular-nums ${
-                                isMuted
-                                  ? 'bg-black/15 dark:bg-white/20 text-[#525266] dark:text-[#E8E8F2]'
-                                  : 'bg-brand-gradient text-white'
-                              }`}
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {/* Desktop hover quick actions */}
+                            <div
+                              onClick={(e) => e.stopPropagation()}
+                              className="hidden md:flex items-center gap-0.5 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity"
                             >
-                              {unread > 99 ? '99+' : unread}
-                            </span>
-                          )}
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickCallFromInbox(conv, 'audio')}
+                                aria-label={`Audio call ${displayName}`}
+                                title="Audio call"
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-emerald-500 hover:bg-emerald-500/12 cursor-pointer"
+                              >
+                                <Phone size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleQuickCallFromInbox(conv, 'video')}
+                                aria-label={`Video call ${displayName}`}
+                                title="Video call"
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#EC4899] hover:bg-[#EC4899]/12 cursor-pointer"
+                              >
+                                <Video size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setActionConv(conv)}
+                                aria-label={`More options for ${displayName}`}
+                                title="More options"
+                                className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:bg-black/8 dark:hover:bg-white/10 cursor-pointer"
+                              >
+                                <MoreHorizontal size={15} />
+                              </button>
+                            </div>
+
+                            {isUnread && (
+                              <span
+                                className={`flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full px-1.5 text-[10.5px] font-bold tabular-nums ${
+                                  isMuted
+                                    ? 'bg-black/15 dark:bg-white/20 text-[#525266] dark:text-[#E8E8F2]'
+                                    : 'bg-brand-gradient text-white'
+                                }`}
+                              >
+                                {unread > 99 ? '99+' : unread}
+                              </span>
+                            )}
+                          </div>
                         </div>
                       </div>
-                    </button>
+                    </div>
                   );
                 })}
               </div>

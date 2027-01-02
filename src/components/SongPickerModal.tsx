@@ -9,7 +9,8 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { ONLINE_MUSIC_LIBRARY, type MusicTrack } from '../lib/musicLibrary';
 
 interface SongPickerModalProps {
@@ -33,6 +34,26 @@ export function SongPickerModal({ onSelectTrack, onClose }: SongPickerModalProps
   const [localArtist, setLocalArtist] = useState('');
   const [localAudioUrl, setLocalAudioUrl] = useState<string | null>(null);
   const [localAudioFileName, setLocalAudioFileName] = useState<string | null>(null);
+  const localUrlRef = useRef<string | null>(null);
+  const attachedLocalRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (localUrlRef.current && !attachedLocalRef.current) {
+        try {
+          URL.revokeObjectURL(localUrlRef.current);
+        } catch {
+          // ignore
+        }
+      }
+      localUrlRef.current = null;
+    };
+  }, []);
+
+  useEscapeKey(true, () => {
+    audioPreviewRef.current?.pause();
+    onClose();
+  });
 
   const filteredTracks = ONLINE_MUSIC_LIBRARY.filter(
     (t) =>
@@ -61,7 +82,16 @@ export function SongPickerModal({ onSelectTrack, onClose }: SongPickerModalProps
     e.target.value = '';
     if (!file) return;
 
+    if (localUrlRef.current && !attachedLocalRef.current) {
+      try {
+        URL.revokeObjectURL(localUrlRef.current);
+      } catch {
+        // ignore
+      }
+    }
     const url = URL.createObjectURL(file);
+    localUrlRef.current = url;
+    attachedLocalRef.current = false;
     setLocalAudioUrl(url);
     setLocalAudioFileName(file.name);
     // Auto-detect clean title from filename
@@ -80,6 +110,7 @@ export function SongPickerModal({ onSelectTrack, onClose }: SongPickerModalProps
 
   const handleConfirmLocal = () => {
     if (!localAudioUrl) return;
+    attachedLocalRef.current = true;
     onSelectTrack({
       title: localTitle.trim() || 'Custom Audio',
       artist: localArtist.trim() || 'Original Sound',

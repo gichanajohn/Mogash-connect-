@@ -2,6 +2,7 @@ import { Dices, Flame, Loader2, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { mapAssignOrVerifyError, notifyAssignmentsRefresh } from '../hooks/useAssignments';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useToast } from '../hooks/useToast';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { ChallengeStatus } from '../lib/types';
@@ -24,6 +25,10 @@ export function DateDareSheet({
   const [loading, setLoading] = useState(true);
   const [assigningId, setAssigningId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEscapeKey(true, () => {
+    if (!assigningId) onClose();
+  });
 
   useEffect(() => {
     if (!isSupabaseConfigured) {

@@ -15,6 +15,7 @@ import {
   Search,
   Settings,
   Shield,
+  Store,
   Sun,
   Trophy,
   User,
@@ -24,11 +25,13 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useIsAdultUser } from '../hooks/useDating';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useIsAdmin } from '../hooks/useIsAdmin';
 import { useProfileStyle } from '../hooks/useProfileStyles';
 import { useTheme } from '../hooks/useTheme';
 import { useToast } from '../hooks/useToast';
 import { buildAppShareUrl, getBadgeCounts, subscribeBadgeCounts } from '../lib/cache';
+import { copyTextSafe } from '../lib/clipboard';
 import { shouldShowDesktopSidebar } from '../lib/layoutMode';
 import { AvatarRing } from './AvatarRing';
 import { CreateSheet } from './CreateSheet';
@@ -74,6 +77,8 @@ export function DesktopSidebar() {
     setBadges(getBadgeCounts());
     return subscribeBadgeCounts(setBadges);
   }, []);
+
+  useEscapeKey(inviteModalOpen, () => setInviteModalOpen(false));
 
   const inviteShareUrl = profile?.username
     ? buildAppShareUrl(`/?ref=${encodeURIComponent(profile.username)}`)
@@ -170,6 +175,12 @@ export function DesktopSidebar() {
       badge: badges.pendingDares,
     },
     {
+      to: '/mtaa',
+      label: 'Mtaa Hub',
+      icon: <Store size={20} strokeWidth={p.startsWith('/mtaa') ? 2.4 : 1.9} />,
+      active: p.startsWith('/mtaa'),
+    },
+    {
       to: '/classes',
       label: 'Classes',
       icon: <GraduationCap size={20} strokeWidth={p.startsWith('/classes') ? 2.4 : 1.9} />,
@@ -225,12 +236,12 @@ export function DesktopSidebar() {
 
   const handleCopyInvite = async () => {
     if (!inviteShareUrl) return;
-    try {
-      await navigator.clipboard.writeText(inviteShareUrl);
+    const ok = await copyTextSafe(inviteShareUrl);
+    if (ok) {
       setCopiedInvite(true);
       showToast('Profile link copied!', 'success');
       window.setTimeout(() => setCopiedInvite(false), 1800);
-    } catch {
+    } else {
       showToast('Copy failed. Share manually.', 'error');
     }
   };

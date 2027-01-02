@@ -8,6 +8,7 @@ import { MobileShell } from '../components/MobileShell';
 import { PostCard } from '../components/PostCard';
 import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useToast } from '../hooks/useToast';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { FeedPost } from '../lib/types';
@@ -27,6 +28,8 @@ export function Hashtag() {
   const [hasMore, setHasMore] = useState(true);
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [activeCommentsPost, setActiveCommentsPost] = useState<FeedPost | null>(null);
+
+  useEscapeKey(viewerIndex !== null && !activeCommentsPost, () => setViewerIndex(null));
 
   const skipRef = useRef(0);
   const hashtagPostIds = useMemo(
@@ -161,7 +164,7 @@ export function Hashtag() {
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 backdrop-blur-md">
           <button
             type="button"
-            onClick={() => navigate(-1)}
+            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/explore'))}
             aria-label="Go back"
             className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >

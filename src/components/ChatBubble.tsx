@@ -2,21 +2,24 @@ import {
   AlertCircle,
   Check,
   CheckCheck,
+  Clock,
   Disc3,
   Eye,
   Gamepad2,
   Loader2,
+  MoreHorizontal,
   Phone,
   PhoneMissed,
   Radio,
   Reply,
   RotateCcw,
+  SmilePlus,
   Swords,
   Trophy,
   Video,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useMemo, useRef, useState, type PointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { formatMessageTime } from '../lib/timeUtils';
 import type { ChatMemberProfile, ChatMessage, MessageReaction } from '../lib/types';
@@ -46,6 +49,7 @@ interface ChatBubbleProps {
   onOpenActions: (message: ChatMessage) => void;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onJumpToMessage?: (messageId: string) => void;
+  onCallBack?: (mode: 'audio' | 'video') => void;
   bubbleMineClass?: string;
   bubbleOtherClass?: string;
 }
@@ -69,6 +73,7 @@ export function ChatBubble({
   onOpenActions,
   onToggleReaction,
   onJumpToMessage,
+  onCallBack,
   bubbleMineClass,
   bubbleOtherClass,
 }: ChatBubbleProps) {
@@ -76,7 +81,16 @@ export function ChatBubble({
   const pressTimerRef = useRef<number | null>(null);
   const startPosRef = useRef<{ x: number; y: number } | null>(null);
   const lastTapRef = useRef<number>(0);
+  const gestureHandledRef = useRef(false);
   const [swipeOffset, setSwipeOffset] = useState(0);
+
+  useEffect(() => {
+    return () => {
+      if (pressTimerRef.current !== null) {
+        window.clearTimeout(pressTimerRef.current);
+      }
+    };
+  }, []);
 
   const imageUrl = message.media_url || message.localPreviewUrl;
   const senderName = sender?.display_name || sender?.username || 'Friend';
@@ -103,12 +117,16 @@ export function ChatBubble({
 
   const handlePointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (message.clientStatus === 'sending') return;
+    gestureHandledRef.current = false;
     startPosRef.current = { x: e.clientX, y: e.clientY };
     clearPressTimer();
-    pressTimerRef.current = window.setTimeout(() => {
-      pressTimerRef.current = null;
-      onOpenActions(message);
-    }, 460);
+    if (e.pointerType === 'touch') {
+      pressTimerRef.current = window.setTimeout(() => {
+        pressTimerRef.current = null;
+        gestureHandledRef.current = true;
+        onOpenActions(message);
+      }, 460);
+    }
   };
 
   const handlePointerMove = (e: PointerEvent<HTMLDivElement>) => {
@@ -129,6 +147,7 @@ export function ChatBubble({
   const handlePointerUp = () => {
     clearPressTimer();
     if (swipeOffset >= 42) {
+      gestureHandledRef.current = true;
       onReply(message);
     }
     setSwipeOffset(0);
@@ -137,6 +156,10 @@ export function ChatBubble({
 
   const handleBubbleClick = () => {
     if (message.clientStatus === 'sending') return;
+    if (gestureHandledRef.current) {
+      gestureHandledRef.current = false;
+      return;
+    }
     const now = Date.now();
     if (now - lastTapRef.current < 280) {
       lastTapRef.current = 0;
@@ -177,7 +200,7 @@ export function ChatBubble({
         kind: 'video' as const,
         missed: true,
         title: 'Missed video call',
-        subtitle: 'Tap video button above to call back',
+        subtitle: onCallBack ? 'Tap to call back' : 'Tap video button above to call back',
       };
     }
     if (text.startsWith('📞 Audio call')) {
@@ -193,11 +216,11 @@ export function ChatBubble({
         kind: 'audio' as const,
         missed: true,
         title: 'Missed audio call',
-        subtitle: 'Tap phone button above to call back',
+        subtitle: onCallBack ? 'Tap to call back' : 'Tap phone button above to call back',
       };
     }
     return null;
-  }, [imageUrl, message.audio_url, message.body, message.post_id, message.story_id, replyTarget]);
+  }, [imageUrl, message.audio_url, message.body, message.post_id, message.story_id, onCallBack, replyTarget]);
 
   const liveInviteMeta = useMemo(() => {
     if (!message.body || imageUrl || message.audio_url || message.post_id || message.story_id) {
@@ -337,7 +360,7 @@ export function ChatBubble({
       initial={{ opacity: 0, y: 6, scale: 0.98 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-      className={`relative flex w-full ${isMine ? 'justify-end' : 'justify-start'} ${
+      className={`group relative flex w-full ${isMine ? 'justify-end' : 'justify-start'} ${
         highlighted ? 'rounded-2xl ring-2 ring-[#EC4899]/60 bg-[#EC4899]/10 p-1' : ''
       }`}
     >
@@ -542,7 +565,31 @@ export function ChatBubble({
                 </div>
               </button>
             ) : callLogMeta ? (
-              <div className="flex items-center gap-2.5 pr-1">
+              <div
+                onClick={
+                  callLogMeta.missed && onCallBack
+                    ? (e) => {
+                        e.stopPropagation();
+                        onCallBack(callLogMeta.kind);
+                      }
+                    : undefined
+                }
+                role={callLogMeta.missed && onCallBack ? 'button' : undefined}
+                tabIndex={callLogMeta.missed && onCallBack ? 0 : undefined}
+                onKeyDown={
+                  callLogMeta.missed && onCallBack
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onCallBack(callLogMeta.kind);
+                        }
+                      }
+                    : undefined
+                }
+                className={`flex items-center gap-2.5 pr-1 ${
+                  callLogMeta.missed && onCallBack ? 'cursor-pointer' : ''
+                }`}
+              >
                 <div
                   className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
                     callLogMeta.missed
@@ -615,6 +662,11 @@ export function ChatBubble({
                   <Loader2 size={10} className="animate-spin" />
                   <span>Sending...</span>
                 </span>
+              ) : message.clientStatus === 'queued' ? (
+                <span className="inline-flex items-center gap-1 text-amber-500">
+                  <Clock size={10} />
+                  <span>Waiting for signal</span>
+                </span>
               ) : message.clientStatus === 'failed' ? (
                 <button
                   type="button"
@@ -648,6 +700,39 @@ export function ChatBubble({
             </div>
           )}
         </div>
+
+        {/* Desktop hover quick-action pill (React / Reply / More) */}
+        {!message.clientStatus && (
+          <div className="hidden md:flex shrink-0 items-center gap-0.5 self-center opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <button
+              type="button"
+              onClick={() => onToggleReaction(message.id, '❤️')}
+              aria-label="React with heart"
+              title="Like"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:bg-black/6 dark:hover:bg-white/10 hover:text-[#EC4899] cursor-pointer"
+            >
+              <SmilePlus size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onReply(message)}
+              aria-label="Reply to message"
+              title="Reply"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:bg-black/6 dark:hover:bg-white/10 hover:text-[#EC4899] cursor-pointer"
+            >
+              <Reply size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => onOpenActions(message)}
+              aria-label="More message actions"
+              title="More"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:bg-black/6 dark:hover:bg-white/10 hover:text-[#111118] dark:hover:text-white cursor-pointer"
+            >
+              <MoreHorizontal size={14} />
+            </button>
+          </div>
+        )}
       </div>
     </motion.div>
   );

@@ -67,9 +67,12 @@ export function Leaderboard() {
 
   const topThree = entries.slice(0, 3);
   const rest = entries.slice(3);
+  const myEntry = user ? entries.find((e) => e.user_id === user.id) ?? null : null;
+  const myXp = Math.max(0, Number(profile?.xp ?? 0) || 0);
+  const myLevel = getLevelInfo(myXp);
 
   return (
-    <div className="space-y-4 pb-6">
+    <div className="space-y-4">
       {/* Scope Switcher */}
       <div className="flex items-center justify-between gap-2">
         <div className="inline-flex rounded-full border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-1">
@@ -104,6 +107,32 @@ export function Leaderboard() {
         </span>
       </div>
 
+      {/* Your Rank Summary Card */}
+      {user && !loading && entries.length > 0 && (
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#EC4899]/25 bg-gradient-to-r from-[#7C3AED]/8 via-white to-[#EC4899]/8 dark:from-[#7C3AED]/15 dark:via-[#15151F] dark:to-[#EC4899]/15 px-4 py-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-brand-gradient font-display text-xs font-extrabold text-white tabular-nums shadow-sm">
+              {myEntry ? `#${myEntry.pos}` : '30+'}
+            </span>
+            <div className="min-w-0">
+              <p className="truncate text-xs font-bold text-[#111118] dark:text-white">
+                {myEntry ? 'Your current rank' : 'Climb into the Top 30'}
+              </p>
+              <p className="truncate text-[11px] text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                Lv {myLevel.level} {myLevel.name} · {myXp.toLocaleString()} XP
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/challenges?sub=explore')}
+            className="min-h-[34px] shrink-0 rounded-full border border-[#EC4899]/35 bg-white dark:bg-[#0B0B12] px-3 text-[11px] font-bold text-[#EC4899] hover:bg-[#EC4899]/10 cursor-pointer"
+          >
+            Earn XP
+          </button>
+        </div>
+      )}
+
       {loading ? (
         <div className="flex items-center justify-center py-14">
           <Loader2 className="h-6 w-6 animate-spin text-[#EC4899]" />
@@ -115,7 +144,9 @@ export function Leaderboard() {
             Leaderboard is warming up
           </p>
           <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
-            Complete challenges and win games to claim the #1 spot.
+            {scope === 'county' && myCounty
+              ? `No ranked members in ${myCounty} yet — be the first!`
+              : 'Complete challenges and win games to claim the #1 spot.'}
           </p>
         </div>
       ) : (
@@ -160,7 +191,7 @@ export function Leaderboard() {
                       </p>
                     </div>
                     <span className="font-display text-sm font-extrabold text-[#EC4899] tabular-nums">
-                      {entry.points} XP
+                      {entry.points.toLocaleString()} XP
                     </span>
                   </button>
                 );

@@ -1,5 +1,5 @@
 import { Crown, Plus, RotateCw, Share2, Trash2, Users } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { SendToFriendSheet } from '../SendToFriendSheet';
 import { playLockSfx, playSpinSfx, playTapSfx, unlockDuelAudio } from '../../lib/duelAudio';
 import { buildAppShareUrl } from '../../lib/cache';
@@ -43,6 +43,13 @@ export function PartyToolkitPanel({
   const [rotation, setRotation] = useState(0);
   const [pickedName, setPickedName] = useState<string | null>(null);
   const [shareOpen, setShareOpen] = useState(false);
+  const spinTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (spinTimerRef.current) window.clearTimeout(spinTimerRef.current);
+    };
+  }, []);
 
   const addPlayer = () => {
     const clean = nameInput.trim().slice(0, 20);
@@ -79,7 +86,9 @@ export function PartyToolkitPanel({
     const stepDeg = 360 / players.length;
     const targetDeg = rotation + extraSpins + (360 - (chosenIdx * stepDeg + stepDeg / 2));
     setRotation(targetDeg);
-    window.setTimeout(() => {
+    if (spinTimerRef.current) window.clearTimeout(spinTimerRef.current);
+    spinTimerRef.current = window.setTimeout(() => {
+      spinTimerRef.current = null;
       setPickedName(players[chosenIdx].name);
       playLockSfx();
       setSpinning(false);

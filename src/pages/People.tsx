@@ -1,4 +1,4 @@
-import { ArrowLeft, Clock, RefreshCw, Search, Sparkles, UserCheck, UserPlus, X } from 'lucide-react';
+import { ArrowLeft, Clock, MapPin, RefreshCw, Search, Sparkles, UserCheck, UserPlus, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { AvatarRing } from '../components/AvatarRing';
@@ -30,14 +30,16 @@ function normalizeRingStyle(val: unknown): RingStyle | null {
 
 export function People() {
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, profile } = useAuth();
   const userId = user?.id ?? null;
+  const viewerCounty = profile?.county?.trim() || null;
   const { showToast } = useToast();
 
   const [people, setPeople] = useState<PeopleDirectoryItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [filterMode, setFilterMode] = useState<'all' | 'local' | 'verified' | 'spotlight'>('all');
   const [followStateMap, setFollowStateMap] = useState<Record<string, FollowRelationStatus>>({});
   const [followBusyMap, setFollowBusyMap] = useState<Record<string, boolean>>({});
 
@@ -134,15 +136,36 @@ export function People() {
 
   const filteredPeople = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return people;
-    return people.filter(
-      (p) =>
-        p.display_name.toLowerCase().includes(q) ||
-        p.username.toLowerCase().includes(q) ||
-        (p.county || '').toLowerCase().includes(q) ||
-        (p.custom_title || '').toLowerCase().includes(q)
-    );
-  }, [people, query]);
+    const viewerCountyLower = viewerCounty?.toLowerCase() ?? null;
+    return people
+      .filter((p) => {
+        if (filterMode === 'local' && viewerCountyLower) {
+          if ((p.county || '').trim().toLowerCase() !== viewerCountyLower) return false;
+        } else if (filterMode === 'verified' && !p.is_verified) {
+          return false;
+        } else if (filterMode === 'spotlight' && !p.is_spotlight) {
+          return false;
+        }
+        if (!q) return true;
+        return (
+          p.display_name.toLowerCase().includes(q) ||
+          p.username.toLowerCase().includes(q) ||
+          (p.county || '').toLowerCase().includes(q) ||
+          (p.custom_title || '').toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        if (filterMode === 'all' && viewerCountyLower) {
+          const aSpot = Number(Boolean(a.is_spotlight));
+          const bSpot = Number(Boolean(b.is_spotlight));
+          if (aSpot !== bSpot) return bSpot - aSpot;
+          const aLocal = (a.county || '').trim().toLowerCase() === viewerCountyLower ? 1 : 0;
+          const bLocal = (b.county || '').trim().toLowerCase() === viewerCountyLower ? 1 : 0;
+          if (aLocal !== bLocal) return bLocal - aLocal;
+        }
+        return 0;
+      });
+  }, [filterMode, people, query, viewerCounty]);
 
   const handleToggleFollow = async (targetId: string) => {
     if (!user || !isSupabaseConfigured || followBusyMap[targetId]) return;
@@ -170,25 +193,42 @@ export function People() {
   };
 
   return (
-    <MobileShell withBottomNavPadding>
+    <MobileShell withBottomNavPadding desktopWidth="wide">
       <div className="flex flex-1 flex-col">
         <header className="sticky top-0 z-30 border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 pt-3 pb-3 backdrop-blur-md space-y-2.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1 min-w-0">
               <button
                 type="button"
-                onClick={() => navigate(-1)}
+                onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/home'))}
                 aria-label="Go back"
                 className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
                 <ArrowLeft size={20} />
               </button>
               <h1 className="font-display text-lg font-extrabold tracking-tight truncate">
-                People 🌟
+                People
               </h1>
+              {!loading && filteredPeople.length > 0 && (
+                <span className="ml-1 text-xs font-semibold text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                  {filteredPeople.length}
+                </span>
+              )}
             </div>
 
-            <GemsChip />
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void loadPeople()}
+                disabled={loading}
+                aria-label="Refresh people"
+                title="Refresh"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <RefreshCw size={16} className={loading ? 'animate-spin text-[#EC4899]' : ''} />
+              </button>
+              <GemsChip />
+            </div>
           </div>
 
           <div className="flex items-center rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-3 focus-within:border-[#EC4899]">
@@ -206,17 +246,46 @@ export function People() {
                 type="button"
                 onClick={() => setQuery('')}
                 aria-label="Clear search"
-                className="flex h-8 w-8 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X size={14} />
               </button>
             )}
           </div>
+
+          {/* Filter Chips */}
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                ...(viewerCounty ? [{ id: 'local' as const, label: viewerCounty.split(' ')[0] }] : []),
+                { id: 'spotlight', label: 'Spotlight' },
+                { id: 'verified', label: 'Verified' },
+              ] as const
+            ).map((chip) => {
+              const active = filterMode === chip.id;
+              return (
+                <button
+                  key={chip.id}
+                  type="button"
+                  onClick={() => setFilterMode(chip.id)}
+                  className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-full px-3.5 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    active
+                      ? 'bg-[#111118] dark:bg-white text-white dark:text-[#111118]'
+                      : 'border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] text-[#525266] dark:text-[#B4B4C7] hover:border-[#EC4899]/50'
+                  }`}
+                >
+                  {chip.id === 'local' && <MapPin size={12} />}
+                  <span>{chip.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </header>
 
-        <main className="flex-1 p-4 space-y-2.5">
+        <main className="flex-1 p-4">
           {loading ? (
-            <div className="space-y-2.5">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
               {Array.from({ length: 6 }).map((_, idx) => (
                 <div
                   key={idx}
@@ -235,15 +304,30 @@ export function People() {
               </GradientButton>
             </div>
           ) : filteredPeople.length === 0 ? (
-            <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center">
+            <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center space-y-3">
               <p className="text-sm font-semibold text-[#76768C] dark:text-[#9898B0]">
                 {query.trim()
                   ? `No one matched "${query.trim()}".`
-                  : 'No members to show right now.'}
+                  : filterMode !== 'all'
+                    ? 'No members in this filter right now.'
+                    : 'No members to show right now.'}
               </p>
+              {(query.trim() || filterMode !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQuery('');
+                    setFilterMode('all');
+                  }}
+                  className="text-xs font-bold text-[#EC4899] hover:underline cursor-pointer"
+                >
+                  Show all members
+                </button>
+              )}
             </div>
           ) : (
-            filteredPeople.map((person) => {
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {filteredPeople.map((person) => {
               const status: FollowRelationStatus = followStateMap[person.id] ?? 'none';
               return (
                 <div
@@ -317,7 +401,8 @@ export function People() {
                   </button>
                 </div>
               );
-            })
+            })}
+            </div>
           )}
         </main>
       </div>

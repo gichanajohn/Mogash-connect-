@@ -162,9 +162,21 @@ export function PostDetail() {
         ...(post.media?.map((m) => m.url) ?? []),
       ]);
       showToast('Post deleted', 'info');
-      navigate(-1);
+      if (window.history.length > 1) {
+        navigate(-1);
+      } else {
+        navigate('/home', { replace: true });
+      }
     } catch {
       showToast('Could not delete post right now.', 'error');
+    }
+  };
+
+  const goBack = () => {
+    if (window.history.length > 1) {
+      navigate(-1);
+    } else {
+      navigate('/home');
     }
   };
 
@@ -174,7 +186,7 @@ export function PostDetail() {
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 backdrop-blur-md">
           <button
             type="button"
-            onClick={() => navigate(-1)}
+            onClick={goBack}
             aria-label="Go back"
             className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >
@@ -196,7 +208,7 @@ export function PostDetail() {
           ) : error || !post ? (
             <div className="m-5 rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center space-y-3">
               <p className="font-display text-base font-bold">{error || 'Post unavailable'}</p>
-              <GradientButton variant="secondary" fullWidth={false} onClick={() => navigate(-1)}>
+              <GradientButton variant="secondary" fullWidth={false} onClick={goBack}>
                 Go back
               </GradientButton>
             </div>
@@ -214,7 +226,7 @@ export function PostDetail() {
               }
               onDeletePost={handleDeletePost}
               onUserBlocked={() => navigate('/home', { replace: true })}
-              onNotInterested={() => navigate(-1)}
+              onNotInterested={goBack}
             />
           )}
         </main>

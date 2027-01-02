@@ -1,10 +1,16 @@
 import {
   BookmarkPlus,
+  ChevronLeft,
+  ChevronRight,
   Download,
   Eye,
+  ImageOff,
+  Loader2,
   Lock,
   MoreVertical,
   Music,
+  Pause,
+  Play,
   Send,
   Star,
   Trash2,
@@ -106,6 +112,10 @@ export function StoryViewer({
   const [sendingReply, setSendingReply] = useState(false);
   const [myReaction, setMyReaction] = useState<string | null>(null);
   const [floatingEmojis, setFloatingEmojis] = useState<Array<{ id: string; emoji: string }>>([]);
+  const [imageLoaded, setImageLoaded] = useState(false);
+  const [imageFailed, setImageFailed] = useState(false);
+  const [manualPaused, setManualPaused] = useState(false);
+  const [replyFocused, setReplyFocused] = useState(false);
 
   const elapsedRef = useRef(0);
   const lastTickRef = useRef<number | null>(null);
@@ -152,12 +162,15 @@ export function StoryViewer({
     };
   }, []);
 
-  // Sync myReaction when story changes
+  // Sync myReaction & image loading state when story changes
   useEffect(() => {
     setMyReaction(currentStory?.my_reaction ?? null);
     setMenuOpen(false);
     setStoryAudioUnavailable(false);
     setUserStartedStoryAudio(false);
+    setImageLoaded(false);
+    setImageFailed(false);
+    setManualPaused(false);
   }, [currentStoryId, currentStory?.my_reaction]);
 
   // Mark story viewed in DB (story_views) & local cache whenever it becomes active
@@ -226,7 +239,16 @@ export function StoryViewer({
   }, [groupIdx, groups, storyIdx]);
 
   const isOverlayPaused =
-    paused || viewersOpen || menuOpen || highlightEditorOpen || soundSheetOpen || musicPickerOpen;
+    paused ||
+    manualPaused ||
+    replyFocused ||
+    viewersOpen ||
+    menuOpen ||
+    highlightEditorOpen ||
+    soundSheetOpen ||
+    musicPickerOpen ||
+    !imageLoaded ||
+    imageFailed;
 
   // Sync attached Soundstripe music with the active story
   useEffect(() => {
@@ -300,15 +322,22 @@ export function StoryViewer({
   // Keyboard navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase();
       if (e.key === 'Escape') {
         if (soundSheetOpen) setSoundSheetOpen(false);
         else if (musicPickerOpen) setMusicPickerOpen(false);
         else if (viewersOpen) setViewersOpen(false);
         else if (highlightEditorOpen) setHighlightEditorOpen(false);
         else onClose();
+        return;
       }
-      if (e.key === 'ArrowRight' && !isOverlayPaused) goNext();
-      if (e.key === 'ArrowLeft' && !isOverlayPaused) goPrev();
+      if (tag === 'input' || tag === 'textarea') return;
+      if (e.key === 'ArrowRight') goNext();
+      if (e.key === 'ArrowLeft') goPrev();
+      if (e.key === ' ') {
+        e.preventDefault();
+        setManualPaused((p) => !p);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -316,7 +345,6 @@ export function StoryViewer({
     goNext,
     goPrev,
     highlightEditorOpen,
-    isOverlayPaused,
     musicPickerOpen,
     onClose,
     soundSheetOpen,
@@ -551,6 +579,32 @@ export function StoryViewer({
       aria-label={`${currentGroup.username}'s story`}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black select-none touch-none"
     >
+      {/* Desktop Prev Story Button */}
+      {(groupIdx > 0 || storyIdx > 0) && (
+        <button
+          type="button"
+          onClick={goPrev}
+          aria-label="Previous story"
+          title="Previous story (←)"
+          className="hidden md:flex absolute left-[max(1rem,calc(50%-320px))] top-1/2 -translate-y-1/2 z-40 h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-white/10 text-white backdrop-blur-md hover:bg-white/20 transition-colors cursor-pointer"
+        >
+          <ChevronLeft size={22} />
+        </button>
+      )}
+
+      {/* Desktop Next Story Button */}
+      {(groupIdx < groups.length - 1 || storyIdx < currentGroup.stories.length - 1) && (
+        <button
+          type="button"
+          onClick={goNext}
+          aria-label="Next story"
+          title="Next story (→)"
+          className="hidden md:flex absolute right-[max(1rem,calc(50%-320px))] top-1/2 -translate-y-1/2 z-40 h-11 w-11 items-center justify-center rounded-full border border-white/15 bg-white/10 text-white backdrop-blur-md hover:bg-white/20 transition-colors cursor-pointer"
+        >
+          <ChevronRight size={22} />
+        </button>
+      )}
+
       <div
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
@@ -563,13 +617,41 @@ export function StoryViewer({
         style={{ transform: `translateY(${dragY}px)` }}
         className="relative flex h-full md:h-[calc(100dvh-2rem)] md:my-auto w-full max-w-[480px] md:max-w-[500px] md:rounded-3xl md:border md:border-white/12 md:shadow-2xl flex-col justify-between overflow-hidden bg-[#0B0B12] transition-transform duration-150"
       >
-        {/* Story Image */}
-        <img
-          src={currentStory.media_url}
-          alt={cleanStoryCaption || `${currentGroup.username}'s story`}
-          referrerPolicy="no-referrer"
-          className="absolute inset-0 h-full w-full object-cover"
-        />
+        {/* Story Image with Loading & Error Fallback */}
+        {!imageLoaded && !imageFailed && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[#0B0B12]">
+            <Loader2 size={28} className="animate-spin text-[#EC4899]" />
+          </div>
+        )}
+        {imageFailed ? (
+          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-[#15151F] text-white/75">
+            <ImageOff size={32} />
+            <p className="text-sm font-semibold">Could not load this story</p>
+            <button
+              type="button"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => {
+                setImageFailed(false);
+                setImageLoaded(false);
+              }}
+              className="rounded-full border border-white/20 px-4 py-1.5 text-xs font-bold text-white hover:bg-white/10 cursor-pointer"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <img
+            key={currentStory.media_url}
+            src={currentStory.media_url}
+            alt={cleanStoryCaption || `${currentGroup.username}'s story`}
+            referrerPolicy="no-referrer"
+            onLoad={() => setImageLoaded(true)}
+            onError={() => setImageFailed(true)}
+            className={`absolute inset-0 h-full w-full object-cover transition-opacity duration-200 ${
+              imageLoaded ? 'opacity-100' : 'opacity-0'
+            }`}
+          />
+        )}
 
         {/* Super Story Animated Frame Glow */}
         {activeStoryFrame?.storyFrameClass && (
@@ -599,20 +681,29 @@ export function StoryViewer({
 
         {/* Top scrim & controls */}
         <div className="relative z-20 bg-gradient-to-b from-black/75 via-black/35 to-transparent px-3 pt-3 pb-8">
-          {/* Progress bars */}
-          <div className="flex gap-1.5 pb-3">
+          {/* Clickable Progress Bars */}
+          <div className="flex gap-1.5 pb-3" onPointerDown={(e) => e.stopPropagation()}>
             {currentGroup.stories.map((st, idx) => {
               const barPct = idx < storyIdx ? 100 : idx === storyIdx ? progress : 0;
               return (
-                <div
+                <button
                   key={st.id}
-                  className="h-1 flex-1 overflow-hidden rounded-full bg-white/30"
+                  type="button"
+                  aria-label={`View story ${idx + 1} of ${currentGroup.stories.length}`}
+                  onClick={() => {
+                    setStoryIdx(idx);
+                    elapsedRef.current = 0;
+                    setProgress(0);
+                  }}
+                  className="h-2.5 flex-1 flex items-center cursor-pointer group"
                 >
-                  <div
-                    className="h-full rounded-full bg-white transition-none"
-                    style={{ width: `${barPct}%` }}
-                  />
-                </div>
+                  <div className="h-1 w-full overflow-hidden rounded-full bg-white/30 group-hover:bg-white/45 transition-colors">
+                    <div
+                      className="h-full rounded-full bg-white transition-none"
+                      style={{ width: `${barPct}%` }}
+                    />
+                  </div>
+                </button>
               );
             })}
           </div>
@@ -666,6 +757,16 @@ export function StoryViewer({
             </button>
 
             <div className="relative flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setManualPaused((p) => !p)}
+                aria-label={manualPaused ? 'Resume story' : 'Pause story'}
+                title={manualPaused ? 'Resume (Space)' : 'Pause (Space)'}
+                className="flex h-10 w-10 items-center justify-center rounded-full bg-black/35 text-white/90 hover:bg-white/15 cursor-pointer"
+              >
+                {manualPaused ? <Play size={16} className="ml-0.5 fill-white" /> : <Pause size={16} />}
+              </button>
+
               {activeMusicAttachment && (
                 <button
                   type="button"
@@ -882,8 +983,8 @@ export function StoryViewer({
                   maxLength={300}
                   placeholder={`Send message to @${currentGroup.username}...`}
                   value={replyText}
-                  onFocus={() => setPaused(true)}
-                  onBlur={() => setPaused(false)}
+                  onFocus={() => setReplyFocused(true)}
+                  onBlur={() => setReplyFocused(false)}
                   onChange={(e) => setReplyText(e.target.value)}
                   className="min-h-[44px] flex-1 rounded-full border border-white/25 bg-black/45 px-4 text-sm text-white placeholder:text-white/60 backdrop-blur-md focus:border-[#EC4899] focus:outline-none"
                 />

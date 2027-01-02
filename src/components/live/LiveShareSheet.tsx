@@ -12,8 +12,10 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../hooks/useAuth';
 import { notifyInboxRefresh } from '../../hooks/useConversations';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useToast } from '../../hooks/useToast';
 import { buildAppShareUrl } from '../../lib/cache';
+import { copyTextSafe } from '../../lib/clipboard';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { ConversationInboxItem, PersonSummary } from '../../lib/types';
 import { Avatar } from '../Avatar';
@@ -37,31 +39,6 @@ interface ShareTarget {
   userId?: string;
 }
 
-async function copyTextSafe(text: string): Promise<boolean> {
-  try {
-    if (navigator.clipboard && window.isSecureContext) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below
-  }
-  try {
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.appendChild(area);
-    area.focus();
-    area.select();
-    const ok = document.execCommand('copy');
-    document.body.removeChild(area);
-    return ok;
-  } catch {
-    return false;
-  }
-}
-
 export function LiveShareSheet({
   open,
   roomId,
@@ -81,6 +58,8 @@ export function LiveShareSheet({
   const [copied, setCopied] = useState(false);
 
   const liveUrl = buildAppShareUrl(`/live/${encodeURIComponent(roomId)}`);
+
+  useEscapeKey(open, onClose);
 
   useEffect(() => {
     if (!open) return;

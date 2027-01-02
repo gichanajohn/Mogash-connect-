@@ -17,6 +17,7 @@ import { LiveHypeBar } from './LiveHypeBar';
 import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
 import { buildAppShareUrl } from '../../lib/cache';
+import { copyTextSafe } from '../../lib/clipboard';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 
 const MAX_SPECTATORS = 25;
@@ -91,8 +92,26 @@ export function QuickLiveRoomBar({
   const subscribedRef = useRef(false);
   const broadcastMapRef = useRef<Map<string, RoomParticipant>>(new Map());
   const prevUrlKeyRef = useRef(`${urlCode}|${urlWatch}`);
+  const copyCodeTimerRef = useRef<number | null>(null);
+  const copyLinkTimerRef = useRef<number | null>(null);
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
+
+  useEffect(() => {
+    return () => {
+      if (copyCodeTimerRef.current) window.clearTimeout(copyCodeTimerRef.current);
+      if (copyLinkTimerRef.current) window.clearTimeout(copyLinkTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!panelOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPanelOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [panelOpen]);
 
   const myKey = user?.id ?? 'guest';
   const myName =
@@ -302,6 +321,10 @@ export function QuickLiveRoomBar({
     () => participants.filter((p) => p.role === 'spectator').length,
     [participants]
   );
+  const readyCount = useMemo(
+    () => players.filter((p) => p.ready).length,
+    [players]
+  );
 
   const handleCreate = useCallback(() => {
     if (!user) {
@@ -378,21 +401,31 @@ export function QuickLiveRoomBar({
     showToast('Left live room.', 'info');
   }, [myKey, searchParams, setSearchParams, showToast]);
 
-  const handleCopyCode = useCallback(() => {
+  const handleCopyCode = useCallback(async () => {
     if (!roomCode) return;
-    void navigator.clipboard?.writeText(roomCode);
-    setCopiedCode(true);
-    showToast(`Room code ${roomCode} copied!`, 'success');
-    window.setTimeout(() => setCopiedCode(false), 1800);
+    const ok = await copyTextSafe(roomCode);
+    if (ok) {
+      setCopiedCode(true);
+      showToast(`Room code ${roomCode} copied!`, 'success');
+      if (copyCodeTimerRef.current) window.clearTimeout(copyCodeTimerRef.current);
+      copyCodeTimerRef.current = window.setTimeout(() => setCopiedCode(false), 1800);
+    } else {
+      showToast(`Room code: ${roomCode}`, 'info');
+    }
   }, [roomCode, showToast]);
 
-  const handleCopyInvite = useCallback(() => {
+  const handleCopyInvite = useCallback(async () => {
     const param = isSpectator ? `watch=${roomCode}` : `live=${roomCode}`;
     const url = buildAppShareUrl(`${gameRoute}?${param}`);
-    void navigator.clipboard?.writeText(url);
-    setCopiedLink(true);
-    showToast('Room invite link copied!', 'success');
-    window.setTimeout(() => setCopiedLink(false), 1800);
+    const ok = await copyTextSafe(url);
+    if (ok) {
+      setCopiedLink(true);
+      showToast('Room invite link copied!', 'success');
+      if (copyLinkTimerRef.current) window.clearTimeout(copyLinkTimerRef.current);
+      copyLinkTimerRef.current = window.setTimeout(() => setCopiedLink(false), 1800);
+    } else {
+      showToast('Could not copy link automatically — share the room code instead.', 'info');
+    }
   }, [gameRoute, isSpectator, roomCode, showToast]);
 
   const handleRematch = useCallback(() => {
@@ -504,6 +537,7 @@ export function QuickLiveRoomBar({
           </button>
           <span className="text-[11px] font-medium text-[#76768c] dark:text-[#9898b0] tabular-nums">
             {players.length} playing
+            {players.length > 0 && readyCount > 0 ? ` · ${readyCount}/${players.length} ready` : ''}
             {spectatorCount > 0 ? ` · ${spectatorCount} watching` : ''}
           </span>
         </div>

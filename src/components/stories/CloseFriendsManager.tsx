@@ -2,6 +2,7 @@ import { Check, Search, Star, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../../hooks/useAuth';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useToast } from '../../hooks/useToast';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { PersonSummary } from '../../lib/types';
@@ -27,6 +28,8 @@ export function CloseFriendsManager({
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+
+  useEscapeKey(open, onClose);
 
   const loadData = useCallback(async () => {
     if (!open || !user || !isSupabaseConfigured) {

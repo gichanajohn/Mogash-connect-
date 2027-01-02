@@ -5,6 +5,7 @@ import {
   Eraser,
   Gem,
   HeartOff,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -111,6 +112,17 @@ export function AdminUsers() {
     }, 280);
     return () => window.clearTimeout(timer);
   }, [query, runSearch]);
+
+  useEffect(() => {
+    if (!pending) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        setPending(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [busy, pending]);
 
   const filteredResults = useMemo(() => {
     if (filter === 'verified') return results.filter((u) => u.is_verified);
@@ -226,20 +238,40 @@ export function AdminUsers() {
 
   return (
     <div className="space-y-4">
-      <form
-        onSubmit={handleSubmit}
-        className="flex items-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]"
-      >
-        <Search size={16} className="shrink-0 text-[#76768C]" />
-        <input
-          type="search"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search @username, name, county or email…"
-          aria-label="Search users"
-          className="w-full min-h-[44px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
-        />
-      </form>
+      <div className="flex items-center gap-2">
+        <form
+          onSubmit={handleSubmit}
+          className="flex flex-1 items-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]"
+        >
+          <Search size={16} className="shrink-0 text-[#76768C]" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search @username, name, county or email…"
+            aria-label="Search users"
+            className="w-full min-h-[44px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="Clear user search"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </form>
+        <button
+          type="button"
+          onClick={() => void runSearch(query)}
+          aria-label="Refresh users"
+          className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+        >
+          <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
+        </button>
+      </div>
 
       <div className="grid grid-cols-4 gap-1.5">
         {(
@@ -467,8 +499,31 @@ export function AdminUsers() {
                   max={100000}
                   value={amountInput}
                   onChange={(e) => setAmountInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleConfirm();
+                    }
+                  }}
                   className="w-full min-h-[44px] rounded-2xl border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] px-4 text-sm font-bold focus:border-[#EC4899] focus:outline-none"
                 />
+
+                <div className="grid grid-cols-4 gap-1.5">
+                  {(['50', '100', '500', '1000'] as const).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setAmountInput(preset)}
+                      className={`min-h-[32px] rounded-xl text-[11px] font-bold tabular-nums cursor-pointer ${
+                        amountInput === preset
+                          ? 'bg-[#EC4899]/15 text-[#EC4899] border border-[#EC4899]/40'
+                          : 'border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] text-[#525266] dark:text-[#B4B4C7]'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -483,6 +538,12 @@ export function AdminUsers() {
                     maxLength={24}
                     value={titleDraft}
                     onChange={(e) => setTitleDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        void handleConfirm();
+                      }
+                    }}
                     placeholder="Leave empty to clear title"
                     className="w-full min-h-[44px] rounded-2xl border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] px-4 text-sm focus:border-[#EC4899] focus:outline-none"
                   />
@@ -535,7 +596,7 @@ export function AdminUsers() {
             )}
 
             <div className="flex gap-2.5">
-              <GradientButton variant="secondary" onClick={() => setPending(null)}>
+              <GradientButton variant="secondary" disabled={busy} onClick={() => setPending(null)}>
                 Cancel
               </GradientButton>
               <GradientButton loading={busy} onClick={handleConfirm}>

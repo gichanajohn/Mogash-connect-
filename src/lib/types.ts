@@ -90,6 +90,7 @@ export interface PostComment {
   is_verified?: boolean;
   likes_count?: number;
   liked_by_me?: boolean;
+  pending?: boolean;
   profiles?: {
     username: string;
     avatar_url: string | null;
@@ -405,7 +406,7 @@ export interface ChatMessage {
   post_id?: string | null;
   edited_at?: string | null;
   created_at: string;
-  clientStatus?: 'sending' | 'failed';
+  clientStatus?: 'sending' | 'queued' | 'failed';
   localPreviewUrl?: string;
   pendingBlob?: Blob;
   pendingAudioBlob?: Blob;

@@ -14,6 +14,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
+import { notifyInboxRefresh } from '../../hooks/useConversations';
 import { useToast } from '../../hooks/useToast';
 import {
   formatNoteTimeLeft,
@@ -86,6 +87,21 @@ export function NotesRow() {
       unsub();
     };
   }, []);
+
+  useEffect(() => {
+    if (!composeOpen && !viewingNote) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || musicPickerOpen) return;
+      if (viewingNote) {
+        if (activeAudioKey === `note-${viewingNote.userId}`) stopAllMusic();
+        setViewingNote(null);
+      } else if (composeOpen) {
+        setComposeOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeAudioKey, composeOpen, musicPickerOpen, viewingNote]);
 
   const stopNoteAudio = (noteUserId?: string) => {
     if (!noteUserId) {
@@ -190,7 +206,7 @@ export function NotesRow() {
     setSendingReply(true);
     try {
       const { data: cid, error: dmErr } = await supabase.rpc('get_or_create_dm', {
-        other_user: targetNote.userId,
+        other: targetNote.userId,
       });
       if (dmErr || !cid) throw dmErr || new Error('DM unavailable');
       const context = targetNote.text
@@ -198,12 +214,13 @@ export function NotesRow() {
         : targetNote.songTitle
         ? `🎵 ${targetNote.songTitle}`
         : 'your note';
-      await supabase.from('messages').insert({
-        conversation_id: cid,
+      const { error: msgErr } = await supabase.from('messages').insert({
+        conversation_id: String(cid),
         sender_id: user.id,
-        kind: 'text',
         body: `Replied to your note (${context}): ${messageBody.trim()}`,
       });
+      if (msgErr) throw msgErr;
+      notifyInboxRefresh();
       setReplyText('');
       stopNoteAudio(targetNote.userId);
       setViewingNote(null);

@@ -256,6 +256,21 @@ export function InstagramCallOverlay() {
     return () => window.clearInterval(id);
   }, [activeCall?.connectedAtMs, phase]);
 
+  useEffect(() => {
+    if (!activeCall || minimized || phase === 'idle' || phase === 'incoming') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMinimized(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeCall, minimized, phase, setMinimized]);
+
+  const anyPeerReconnecting = remotePeers.some(
+    (p) => p.connectionState === 'disconnected' || p.connectionState === 'failed'
+  );
+
   const primaryOther =
     activeCall?.participants.find((p) => p.userId !== user?.id) ??
     activeCall?.participants[0] ??
@@ -465,12 +480,20 @@ export function InstagramCallOverlay() {
                     )}
                     <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/55 via-[#170F26]/45 to-black/80" />
                     <div className="relative z-10 flex flex-col items-center gap-4">
-                      <Avatar
-                        src={primaryOther?.avatarUrl}
-                        name={activeCall.title}
-                        size="xl"
-                        ring
-                      />
+                      <div className="relative flex items-center justify-center py-3">
+                        {phase === 'outgoing' && (
+                          <>
+                            <span className="absolute h-36 w-36 rounded-full border border-[#EC4899]/35 animate-ping motion-reduce:animate-none" />
+                            <span className="absolute h-44 w-44 rounded-full border border-[#7C3AED]/25" />
+                          </>
+                        )}
+                        <Avatar
+                          src={primaryOther?.avatarUrl}
+                          name={activeCall.title}
+                          size="xl"
+                          ring
+                        />
+                      </div>
                       <div className="space-y-1">
                         <h2 className="font-display text-2xl font-extrabold text-white">
                           {activeCall.title}
@@ -514,7 +537,7 @@ export function InstagramCallOverlay() {
                     {activeCall.title}
                   </p>
                   <p className="text-xs font-semibold text-white/80 tabular-nums drop-shadow">
-                    {statusLabel}
+                    {anyPeerReconnecting ? 'Reconnecting…' : statusLabel}
                   </p>
                 </div>
 

@@ -45,6 +45,13 @@ export function TruthOrDare() {
 
   const usedTruthIdsRef = useRef<Set<string>>(new Set());
   const usedDareIdsRef = useRef<Set<string>>(new Set());
+  const spinTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (spinTimeoutRef.current) window.clearTimeout(spinTimeoutRef.current);
+    };
+  }, []);
 
   const [rotation, setRotation] = useState(0);
   const [spinning, setSpinning] = useState(false);
@@ -137,7 +144,9 @@ export function TruthOrDare() {
     setRotation((prev) => prev + 720 + Math.floor(Math.random() * 360));
     setCurrentKind(kind);
 
-    window.setTimeout(() => {
+    if (spinTimeoutRef.current) window.clearTimeout(spinTimeoutRef.current);
+    spinTimeoutRef.current = window.setTimeout(() => {
+      spinTimeoutRef.current = null;
       playTapSfx(4);
       setCurrentPrompt(chosen);
       setSpinning(false);
@@ -176,7 +185,9 @@ export function TruthOrDare() {
       setSpinning(true);
       setRotation((prev) => prev + 720 + Math.floor(Math.random() * 240));
       setCurrentKind(kind);
-      window.setTimeout(() => {
+      if (spinTimeoutRef.current) window.clearTimeout(spinTimeoutRef.current);
+      spinTimeoutRef.current = window.setTimeout(() => {
+        spinTimeoutRef.current = null;
         setCurrentPrompt(created);
         setCardsPlayed((c) => c + 1);
         setSpinning(false);

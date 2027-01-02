@@ -1,5 +1,6 @@
-import { Pause, Play } from 'lucide-react';
+import { Pause, Play, RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { stopAllMusic } from '../../lib/audioPreview';
 import { formatDurationSeconds } from '../../lib/timeUtils';
 
 interface VoiceBubbleProps {
@@ -14,12 +15,15 @@ const WAVEFORM_BARS = [
 
 const SPEEDS = [1, 1.5, 2] as const;
 
+let activeVoicePlayer: HTMLAudioElement | null = null;
+
 export function VoiceBubble({ audioUrl, durationSeconds, isMine }: VoiceBubbleProps) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [totalTime, setTotalTime] = useState(durationSeconds ?? 0);
   const [speedIdx, setSpeedIdx] = useState(0);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     if (durationSeconds && durationSeconds > 0) {
@@ -33,18 +37,46 @@ export function VoiceBubble({ audioUrl, durationSeconds, isMine }: VoiceBubblePr
     el.playbackRate = SPEEDS[speedIdx];
   }, [speedIdx]);
 
+  useEffect(() => {
+    setFailed(false);
+    setPlaying(false);
+    setCurrentTime(0);
+  }, [audioUrl]);
+
+  useEffect(() => {
+    return () => {
+      const el = audioRef.current;
+      if (el) {
+        el.pause();
+        if (activeVoicePlayer === el) activeVoicePlayer = null;
+      }
+    };
+  }, []);
+
   const togglePlay = async () => {
     const el = audioRef.current;
     if (!el) return;
-    if (playing) {
+    if (failed) {
+      setFailed(false);
+      el.load();
+    }
+    if (!el.paused) {
       el.pause();
       setPlaying(false);
+      if (activeVoicePlayer === el) activeVoicePlayer = null;
     } else {
+      if (activeVoicePlayer && activeVoicePlayer !== el) {
+        activeVoicePlayer.pause();
+      }
+      stopAllMusic();
+      activeVoicePlayer = el;
       try {
         await el.play();
         setPlaying(true);
       } catch {
         setPlaying(false);
+        setFailed(true);
+        if (activeVoicePlayer === el) activeVoicePlayer = null;
       }
     }
   };
@@ -67,11 +99,19 @@ export function VoiceBubble({ audioUrl, durationSeconds, isMine }: VoiceBubblePr
           if (Number.isFinite(d) && d > 0) {
             setTotalTime(d);
           }
+          setFailed(false);
+        }}
+        onPause={() => setPlaying(false)}
+        onPlay={() => setPlaying(true)}
+        onError={() => {
+          setPlaying(false);
+          setFailed(true);
         }}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime)}
         onEnded={() => {
           setPlaying(false);
           setCurrentTime(0);
+          if (activeVoicePlayer === audioRef.current) activeVoicePlayer = null;
         }}
       />
 
@@ -81,14 +121,22 @@ export function VoiceBubble({ audioUrl, durationSeconds, isMine }: VoiceBubblePr
           e.stopPropagation();
           togglePlay();
         }}
-        aria-label={playing ? 'Pause voice note' : 'Play voice note'}
+        aria-label={
+          failed
+            ? 'Retry voice note'
+            : playing
+            ? 'Pause voice note'
+            : 'Play voice note'
+        }
         className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full cursor-pointer transition-transform active:scale-95 ${
           isMine
             ? 'bg-white text-[#EC4899]'
             : 'bg-brand-gradient text-white shadow-sm'
         }`}
       >
-        {playing ? (
+        {failed ? (
+          <RotateCcw size={15} />
+        ) : playing ? (
           <Pause size={16} className="fill-current" />
         ) : (
           <Play size={16} className="fill-current ml-0.5" />
@@ -131,7 +179,9 @@ export function VoiceBubble({ audioUrl, durationSeconds, isMine }: VoiceBubblePr
 
         <div className="flex items-center justify-between text-[10.5px] font-semibold tabular-nums">
           <span className={isMine ? 'text-white/85' : 'text-[#76768C] dark:text-[#9898B0]'}>
-            {formatDurationSeconds(playing || currentTime > 0 ? currentTime : totalTime)}
+            {failed
+              ? 'Tap to retry'
+              : formatDurationSeconds(playing || currentTime > 0 ? currentTime : totalTime)}
           </span>
           <button
             type="button"
@@ -139,6 +189,7 @@ export function VoiceBubble({ audioUrl, durationSeconds, isMine }: VoiceBubblePr
               e.stopPropagation();
               cycleSpeed();
             }}
+            aria-label={`Voice playback speed ${speed}x`}
             className={`rounded-full px-1.5 py-0.5 text-[10px] font-extrabold cursor-pointer ${
               isMine
                 ? 'bg-white/20 text-white hover:bg-white/30'

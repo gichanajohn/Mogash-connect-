@@ -1,5 +1,6 @@
 import { FolderPlus, Layers, Play, Tag, X } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import type { FeedPost } from '../../lib/types';
 
 interface SavedStore {
@@ -54,6 +55,14 @@ export function SavedCollectionsPanel({
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('');
   const [assigningPostId, setAssigningPostId] = useState<string | null>(null);
+
+  useEscapeKey(Boolean(assigningPostId) || creating, () => {
+    if (assigningPostId) {
+      setAssigningPostId(null);
+      return;
+    }
+    setCreating(false);
+  });
 
   useEffect(() => {
     setStore(readStore(userId));

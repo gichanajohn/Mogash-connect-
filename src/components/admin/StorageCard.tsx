@@ -17,6 +17,7 @@ import { useState } from 'react';
 import { useIsAdmin } from '../../hooks/useIsAdmin';
 import { useMediaStatus } from '../../hooks/useMediaStatus';
 import { useToast } from '../../hooks/useToast';
+import { copyTextSafe } from '../../lib/clipboard';
 import {
   sweepUnfinishedUploads,
   testR2Connection,
@@ -209,7 +210,8 @@ export function StorageCard({ compactHeading = false }: StorageCardProps) {
       const res = await fetch(R2_FUNCTION_ASSET);
       if (!res.ok) throw new Error('missing');
       const code = await res.text();
-      await navigator.clipboard.writeText(code);
+      const ok = await copyTextSafe(code);
+      if (!ok) throw new Error('copy_failed');
       showToast('r2-media function copied! Paste in Supabase → Edge Functions → r2-media.', 'success');
     } catch {
       showToast('Could not copy function code — use Download instead.', 'error');
@@ -242,19 +244,19 @@ export function StorageCard({ compactHeading = false }: StorageCardProps) {
   };
 
   const handleCopyCors = async () => {
-    try {
-      await navigator.clipboard.writeText(R2_CORS_SNIPPET);
+    const ok = await copyTextSafe(R2_CORS_SNIPPET);
+    if (ok) {
       showToast('R2 CORS JSON copied!', 'success');
-    } catch {
+    } else {
       showToast('Could not copy CORS JSON.', 'error');
     }
   };
 
   const handleCopyWorker = async () => {
-    try {
-      await navigator.clipboard.writeText(R2_WORKER_SNIPPET);
+    const ok = await copyTextSafe(R2_WORKER_SNIPPET);
+    if (ok) {
       showToast('Cloudflare Worker code copied!', 'success');
-    } catch {
+    } else {
       showToast('Could not copy Worker code.', 'error');
     }
   };
@@ -269,10 +271,10 @@ export function StorageCard({ compactHeading = false }: StorageCardProps) {
         ? testResult.steps.map((s) => `- ${s.label}: ${s.status.toUpperCase()} (${s.detail})`)
         : []),
     ];
-    try {
-      await navigator.clipboard.writeText(lines.join('\n'));
+    const ok = await copyTextSafe(lines.join('\n'));
+    if (ok) {
       showToast('Error report copied! Paste it in chat to get exact fix.', 'success');
-    } catch {
+    } else {
       showToast('Could not copy error report.', 'error');
     }
   };
@@ -323,10 +325,10 @@ export function StorageCard({ compactHeading = false }: StorageCardProps) {
   };
 
   const handleCopyPostUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyTextSafe(url);
+    if (ok) {
       showToast('Media URL copied!', 'success');
-    } catch {
+    } else {
       showToast('Could not copy URL.', 'error');
     }
   };

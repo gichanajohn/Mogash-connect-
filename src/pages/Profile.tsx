@@ -10,9 +10,11 @@ import {
   Clock,
   Copy,
   Crown,
+  Download,
   Film,
   Flag,
   Grid3X3,
+  Heart,
   Layers,
   Lock,
   MapPin,
@@ -22,6 +24,7 @@ import {
   Pin,
   Play,
   QrCode,
+  Search,
   Settings as SettingsIcon,
   Share2,
   Loader2,
@@ -33,7 +36,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { AnimatePresence } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
@@ -71,6 +74,7 @@ import { isFounderIdentity, useSuperProgress } from '../hooks/useSuperPerks';
 import { getSuperPerkById } from '../lib/superPerks';
 import { useToast } from '../hooks/useToast';
 import { buildAppShareUrl } from '../lib/cache';
+import { copyTextSafe } from '../lib/clipboard';
 import { deleteMedia } from '../lib/mediaDelete';
 import { fetchCaptionPermissions } from '../lib/captionThis';
 import {
@@ -229,6 +233,7 @@ export function Profile() {
   const [listPeople, setListPeople] = useState<PersonSummary[]>([]);
   const [listFollowStatus, setListFollowStatus] = useState<Record<string, FollowRelationStatus>>({});
   const [listLoading, setListLoading] = useState(false);
+  const [listQuery, setListQuery] = useState('');
 
   // Edit profile modal
   const [editOpen, setEditOpen] = useState(false);
@@ -247,6 +252,18 @@ export function Profile() {
   const [viewerPostId, setViewerPostId] = useState<string | null>(() => searchParams.get('post'));
   const [activeCommentsPost, setActiveCommentsPost] = useState<FeedPost | null>(null);
   const viewerItemRefs = useRef<Record<string, HTMLDivElement | null>>({});
+  const copiedLinkTimerRef = useRef<number | null>(null);
+  const editAvatarPreviewRef = useRef<string | null>(null);
+  editAvatarPreviewRef.current = editAvatarPreview;
+
+  useEffect(() => {
+    return () => {
+      if (copiedLinkTimerRef.current) window.clearTimeout(copiedLinkTimerRef.current);
+      if (editAvatarPreviewRef.current?.startsWith('blob:')) {
+        URL.revokeObjectURL(editAvatarPreviewRef.current);
+      }
+    };
+  }, []);
 
   const loadProfileData = useCallback(async () => {
     if (!targetUserId) {
@@ -467,11 +484,12 @@ export function Profile() {
   useEffect(() => {
     if (loading) return;
     if (searchParams.get('section') === 'highlights') {
-      window.setTimeout(() => {
+      const timer = window.setTimeout(() => {
         document
           .getElementById('profile-highlights')
           ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, 120);
+      return () => window.clearTimeout(timer);
     }
   }, [loading, searchParams]);
   useEffect(() => {
@@ -503,6 +521,38 @@ export function Profile() {
     }, 60);
     return () => window.clearTimeout(timer);
   }, [viewerPostId]);
+
+  // Close topmost modal or menu on Escape
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (activeCommentsPost) return;
+      if (reportOpen) {
+        if (!actionBusy) setReportOpen(false);
+      } else if (editOpen) {
+        if (!savingProfile) setEditOpen(false);
+      } else if (shareProfileOpen) setShareProfileOpen(false);
+      else if (listSheetType) setListSheetType(null);
+      else if (closeFriendsOpen) setCloseFriendsOpen(false);
+      else if (ownMenuOpen) setOwnMenuOpen(false);
+      else if (menuOpen) setMenuOpen(false);
+      else if (viewerPostId) setViewerPostId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    actionBusy,
+    activeCommentsPost,
+    closeFriendsOpen,
+    editOpen,
+    listSheetType,
+    menuOpen,
+    ownMenuOpen,
+    reportOpen,
+    savingProfile,
+    shareProfileOpen,
+    viewerPostId,
+  ]);
 
   // Pinned posts first in Posts grid
   const sortedPosts = useMemo(() => {
@@ -638,6 +688,7 @@ export function Profile() {
       return;
     }
     setListSheetType(type);
+    setListQuery('');
     setListLoading(true);
     setListPeople([]);
 
@@ -766,6 +817,9 @@ export function Profile() {
       const { src, revoke } = await readFileAsObjectOrDataUrl(file);
       try {
         const { blob, previewUrl } = await cropAndCompressSquareAvatar(src);
+        if (editAvatarPreviewRef.current?.startsWith('blob:')) {
+          URL.revokeObjectURL(editAvatarPreviewRef.current);
+        }
         setEditAvatarBlob(blob);
         setEditAvatarPreview(previewUrl);
       } finally {
@@ -918,6 +972,15 @@ export function Profile() {
         if (uErr) throw uErr;
       }
     } catch {
+      const revertPatch = (list: FeedPost[]) =>
+        list.map((p) =>
+          p.id === postId
+            ? { ...p, liked_by_me: target.liked_by_me, likes_count: target.likes_count }
+            : p
+        );
+      setPosts(revertPatch);
+      setTaggedPosts(revertPatch);
+      setSavedPosts(revertPatch);
       showToast('Could not update like right now.', 'error');
     }
   };
@@ -928,6 +991,7 @@ export function Profile() {
     if (!target) return;
 
     const nextSaved = !target.saved_by_me;
+    const prevSavedPosts = savedPosts;
     const applyPatch = (list: FeedPost[]) =>
       list.map((p) => (p.id === postId ? { ...p, saved_by_me: nextSaved } : p));
 
@@ -935,17 +999,32 @@ export function Profile() {
     setTaggedPosts(applyPatch);
     if (!nextSaved) {
       setSavedPosts((prev) => prev.filter((p) => p.id !== postId));
+    } else {
+      setSavedPosts(applyPatch);
     }
 
     try {
       if (nextSaved) {
-        await supabase.from('saved_posts').insert({ user_id: user.id, post_id: postId });
+        const { error: sErr } = await supabase
+          .from('saved_posts')
+          .insert({ user_id: user.id, post_id: postId });
+        if (sErr && !String(sErr.message).toLowerCase().includes('duplicate')) throw sErr;
         showToast('Saved to bookmarks 🔖', 'success');
       } else {
-        await supabase.from('saved_posts').delete().eq('user_id', user.id).eq('post_id', postId);
+        const { error: uErr } = await supabase
+          .from('saved_posts')
+          .delete()
+          .eq('user_id', user.id)
+          .eq('post_id', postId);
+        if (uErr) throw uErr;
         showToast('Removed from saved', 'info');
       }
     } catch {
+      const revertPatch = (list: FeedPost[]) =>
+        list.map((p) => (p.id === postId ? { ...p, saved_by_me: target.saved_by_me } : p));
+      setPosts(revertPatch);
+      setTaggedPosts(revertPatch);
+      setSavedPosts(prevSavedPosts);
       showToast('Could not update saved state.', 'error');
     }
   };
@@ -961,9 +1040,13 @@ export function Profile() {
   const handleDeletePost = async (postId: string) => {
     if (!user || !isSupabaseConfigured) return;
     const prevPosts = posts;
+    const prevTagged = taggedPosts;
+    const prevSaved = savedPosts;
+    const prevStats = stats;
     const targetPost =
       prevPosts.find((p) => p.id === postId) || savedPosts.find((p) => p.id === postId);
     setPosts((prev) => prev.filter((p) => p.id !== postId));
+    setTaggedPosts((prev) => prev.filter((p) => p.id !== postId));
     setSavedPosts((prev) => prev.filter((p) => p.id !== postId));
     if (stats) {
       setStats({ ...stats, posts_count: Math.max(0, stats.posts_count - 1) });
@@ -985,6 +1068,9 @@ export function Profile() {
       showToast('Post deleted', 'info');
     } catch {
       setPosts(prevPosts);
+      setTaggedPosts(prevTagged);
+      setSavedPosts(prevSaved);
+      if (prevStats) setStats(prevStats);
       showToast('Could not delete post right now.', 'error');
     }
   };
@@ -1000,7 +1086,7 @@ export function Profile() {
             {paramUserId && (
               <button
                 type="button"
-                onClick={() => navigate(-1)}
+                onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/home'))}
                 aria-label="Go back"
                 className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
@@ -1220,10 +1306,14 @@ export function Profile() {
                     {profile.county && (
                       <>
                         <span aria-hidden="true">·</span>
-                        <span className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/explore?q=${encodeURIComponent(profile.county!)}`)}
+                          className="inline-flex items-center gap-1 hover:underline cursor-pointer"
+                        >
                           <MapPin size={12} className="text-[#F59E0B]" />
                           {profile.county}
-                        </span>
+                        </button>
                       </>
                     )}
                     <span aria-hidden="true">·</span>
@@ -1592,7 +1682,11 @@ export function Profile() {
                       <Icon size={16} />
                       <span className="hidden sm:inline">{label}</span>
                       {active && (
-                        <span className="absolute bottom-0 left-3 right-3 h-[2.5px] rounded-full bg-brand-gradient" />
+                        <motion.span
+                          layoutId="profile-tab-indicator"
+                          transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                          className="absolute bottom-0 left-3 right-3 h-[2.5px] rounded-full bg-brand-gradient"
+                        />
                       )}
                     </button>
                   );
@@ -1658,15 +1752,26 @@ export function Profile() {
                         key={p.id}
                         type="button"
                         onClick={() => setViewerPostId(p.id)}
-                        className="relative aspect-square overflow-hidden bg-[#15151F] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
+                        className="group relative aspect-square overflow-hidden bg-[#15151F] cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EC4899]"
                       >
                         <img
                           src={p.media_url}
                           alt={p.caption || 'Post thumbnail'}
                           loading="lazy"
                           referrerPolicy="no-referrer"
-                          className="h-full w-full object-cover transition-transform duration-200 hover:scale-105"
+                          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                         />
+
+                        <div className="hidden md:flex absolute inset-0 items-center justify-center gap-4 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity text-xs font-extrabold text-white">
+                          <span className="flex items-center gap-1 tabular-nums">
+                            <Heart size={15} className="fill-white" />
+                            {Number(p.likes_count ?? 0).toLocaleString()}
+                          </span>
+                          <span className="flex items-center gap-1 tabular-nums">
+                            <MessageCircle size={15} className="fill-white" />
+                            {Number(p.comments_count ?? 0).toLocaleString()}
+                          </span>
+                        </div>
 
                         {p.pinned && activeTab === 'posts' && (
                           <span className="absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-black/60 text-[#EC4899] backdrop-blur-sm">
@@ -1732,23 +1837,65 @@ export function Profile() {
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(profileShareUrl);
-                  setCopiedProfileLink(true);
-                  showToast('Profile link copied! 🔗', 'success');
-                  window.setTimeout(() => setCopiedProfileLink(false), 2000);
-                } catch {
-                  showToast('Could not copy link.', 'error');
-                }
-              }}
-              className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-brand-gradient px-5 text-sm font-bold text-white shadow-brand-glow cursor-pointer"
-            >
-              {copiedProfileLink ? <Check size={16} /> : <Copy size={16} />}
-              <span>{copiedProfileLink ? 'Link copied!' : 'Copy profile link'}</span>
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  const ok = await copyTextSafe(profileShareUrl);
+                  if (ok) {
+                    setCopiedProfileLink(true);
+                    showToast('Profile link copied! 🔗', 'success');
+                    if (copiedLinkTimerRef.current) window.clearTimeout(copiedLinkTimerRef.current);
+                    copiedLinkTimerRef.current = window.setTimeout(
+                      () => setCopiedProfileLink(false),
+                      2000
+                    );
+                  } else {
+                    showToast('Could not copy link automatically.', 'info');
+                  }
+                }}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full bg-brand-gradient px-5 text-sm font-bold text-white shadow-brand-glow cursor-pointer"
+              >
+                {copiedProfileLink ? <Check size={16} /> : <Copy size={16} />}
+                <span>{copiedProfileLink ? 'Link copied!' : 'Copy profile link'}</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.share({
+                          title: `${profile.display_name} (@${profile.username})`,
+                          url: profileShareUrl,
+                        });
+                      } catch {
+                        // user cancelled share sheet
+                      }
+                    }}
+                    className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-full border border-black/10 dark:border-white/12 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+                  >
+                    <Share2 size={14} />
+                    <span>Share</span>
+                  </button>
+                )}
+                {qrDataUrl && (
+                  <a
+                    href={qrDataUrl}
+                    download={`theophilux-${profile.username}-qr.png`}
+                    className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-full border border-black/10 dark:border-white/12 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/8 ${
+                      typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+                        ? ''
+                        : 'col-span-2'
+                    }`}
+                  >
+                    <Download size={14} />
+                    <span>Save QR</span>
+                  </a>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -1842,7 +1989,10 @@ export function Profile() {
           >
             <div className="flex items-center justify-between border-b border-black/6 dark:border-white/8 px-4 py-3">
               <div className="w-10" aria-hidden="true" />
-              <h2 className="font-display text-sm font-bold capitalize">{listSheetType}</h2>
+              <h2 className="font-display text-sm font-bold capitalize">
+                {listSheetType}
+                {!listLoading && listPeople.length > 0 ? ` (${listPeople.length})` : ''}
+              </h2>
               <button
                 type="button"
                 onClick={() => setListSheetType(null)}
@@ -1852,6 +2002,31 @@ export function Profile() {
                 <X size={18} />
               </button>
             </div>
+
+            {!listLoading && listPeople.length > 0 && (
+              <div className="px-4 pt-3">
+                <div className="flex items-center rounded-xl border border-black/10 dark:border-white/12 bg-black/[0.03] dark:bg-[#0B0B12] px-3 focus-within:border-[#EC4899]">
+                  <Search size={14} className="text-[#76768C] shrink-0" />
+                  <input
+                    type="search"
+                    value={listQuery}
+                    onChange={(e) => setListQuery(e.target.value)}
+                    placeholder={`Search ${listSheetType}...`}
+                    className="w-full min-h-[38px] bg-transparent px-2 text-xs text-[#111118] dark:text-white placeholder:text-[#76768C] focus:outline-none"
+                  />
+                  {listQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setListQuery('')}
+                      aria-label="Clear filter"
+                      className="text-[#76768C] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
               {listLoading ? (
@@ -1864,8 +2039,32 @@ export function Profile() {
                 <p className="py-12 text-center text-sm text-[#76768C] dark:text-[#9898B0]">
                   {listSheetType === 'followers' ? 'No followers yet' : 'Not following anyone yet'}
                 </p>
-              ) : (
-                listPeople.map((person) => (
+              ) : (() => {
+                const q = listQuery.trim().toLowerCase();
+                const visiblePeople = q
+                  ? listPeople.filter(
+                      (person) =>
+                        person.display_name.toLowerCase().includes(q) ||
+                        person.username.toLowerCase().includes(q)
+                    )
+                  : listPeople;
+                if (visiblePeople.length === 0) {
+                  return (
+                    <div className="py-10 text-center space-y-2">
+                      <p className="text-sm text-[#76768C] dark:text-[#9898B0]">
+                        No matches for &ldquo;{listQuery.trim()}&rdquo;
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setListQuery('')}
+                        className="text-xs font-bold text-[#EC4899] hover:underline cursor-pointer"
+                      >
+                        Clear search
+                      </button>
+                    </div>
+                  );
+                }
+                return visiblePeople.map((person) => (
                   <div
                     key={person.id}
                     className="flex items-center gap-3 rounded-2xl border border-black/6 dark:border-white/8 p-2.5"
@@ -1916,8 +2115,8 @@ export function Profile() {
                       );
                     })()}
                   </div>
-                ))
-              )}
+                ));
+              })()}
             </div>
           </div>
         </div>
@@ -1929,9 +2128,13 @@ export function Profile() {
           role="dialog"
           aria-modal="true"
           aria-label="Edit profile"
+          onClick={() => !savingProfile && setEditOpen(false)}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
         >
-          <div className="w-full max-w-[420px] rounded-3xl border border-white/12 bg-white dark:bg-[#15151F] p-5 space-y-4 shadow-2xl">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] max-h-[90dvh] overflow-y-auto rounded-3xl border border-white/12 bg-white dark:bg-[#15151F] p-5 space-y-4 shadow-2xl"
+          >
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-bold">Edit profile</h2>
               <button
@@ -2095,9 +2298,13 @@ export function Profile() {
           role="dialog"
           aria-modal="true"
           aria-label="Report user"
+          onClick={() => !actionBusy && setReportOpen(false)}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
         >
-          <div className="w-full max-w-[420px] rounded-3xl border border-white/12 bg-white dark:bg-[#15151F] p-5 space-y-4 shadow-2xl">
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[420px] rounded-3xl border border-white/12 bg-white dark:bg-[#15151F] p-5 space-y-4 shadow-2xl"
+          >
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold">Report @{profile.username}</h3>
               <button

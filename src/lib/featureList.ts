@@ -114,6 +114,15 @@ export const FEATURE_LIST: FeatureTileDefinition[] = [
 
   // Fun
   {
+    id: 'mtaa_hub',
+    label: 'Mtaa Hub',
+    emoji: '🇰🇪',
+    group: 'Social',
+    route: '/mtaa',
+    exists: true,
+    keywords: ['soko', 'marketplace', 'events', 'kenya', 'buy', 'sell', 'hustle', 'county', 'meetup'],
+  },
+  {
     id: 'shop',
     label: 'Shop',
     emoji: '🛍️',

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { notifyInboxRefresh } from '../hooks/useConversations';
+import { usePresence } from '../hooks/usePresence';
 import { useToast } from '../hooks/useToast';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { PersonSummary } from '../lib/types';
@@ -87,16 +88,36 @@ export function NewChatSheet({ open, onClose }: NewChatSheetProps) {
     }
   }, [loadFollowing, open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose, open]);
+
+  const candidateIds = useMemo(() => candidates.map((c) => c.id), [candidates]);
+  const { getStatus } = usePresence(open ? candidateIds : []);
+
   const filteredList = useMemo(() => {
     const q = searchText.trim().toLowerCase();
     const base = mode === 'group' ? candidates.filter((c) => c.isMutual) : candidates;
-    if (!q) return base;
-    return base.filter(
-      (c) =>
-        c.username.toLowerCase().includes(q) ||
-        c.display_name.toLowerCase().includes(q)
-    );
-  }, [candidates, mode, searchText]);
+    const matched = !q
+      ? base
+      : base.filter(
+          (c) =>
+            c.username.toLowerCase().includes(q) ||
+            c.display_name.toLowerCase().includes(q)
+        );
+    return [...matched].sort((a, b) => {
+      const aActive = getStatus(a.id)?.isActiveNow ? 1 : 0;
+      const bActive = getStatus(b.id)?.isActiveNow ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      if (a.isMutual !== b.isMutual) return a.isMutual ? -1 : 1;
+      return a.display_name.localeCompare(b.display_name);
+    });
+  }, [candidates, getStatus, mode, searchText]);
 
   if (!open) return null;
 
@@ -299,11 +320,13 @@ export function NewChatSheet({ open, onClose }: NewChatSheetProps) {
                       src={person.avatar_url}
                       name={person.display_name || person.username}
                       size="md"
+                      isActive={Boolean(getStatus(person.id)?.isActiveNow)}
                     />
                     <div className="min-w-0 flex-1">
                       <p className="truncate text-sm font-bold">{person.display_name}</p>
                       <p className="truncate text-xs text-[#76768C] dark:text-[#9898B0]">
                         @{person.username}
+                        {getStatus(person.id)?.isActiveNow ? ' · Active now' : ''}
                         {mode === 'dm' && person.isMutual ? ' · Mutual' : ''}
                       </p>
                     </div>

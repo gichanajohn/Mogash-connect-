@@ -1,5 +1,5 @@
-import { Ban, CheckCircle2, Eraser, Flag, Trash2, X, Zap } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { Ban, CheckCircle2, Eraser, Flag, RefreshCw, Search, Trash2, X, Zap } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Avatar } from '../../components/Avatar';
 import { GradientButton } from '../../components/GradientButton';
@@ -31,6 +31,7 @@ export function AdminReports() {
   const { showToast } = useToast();
   const [statusFilter, setStatusFilter] = useState<ReportStatusFilter>('open');
   const [reports, setReports] = useState<AdminReport[]>([]);
+  const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
 
   const [pending, setPending] = useState<PendingAction | null>(null);
@@ -80,6 +81,30 @@ export function AdminReports() {
   useEffect(() => {
     void loadReports(statusFilter);
   }, [loadReports, statusFilter]);
+
+  useEffect(() => {
+    if (!pending) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !busy) {
+        setPending(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [busy, pending]);
+
+  const filteredReports = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return reports;
+    return reports.filter(
+      (r) =>
+        r.reason.toLowerCase().includes(q) ||
+        (r.reporter_username ?? '').toLowerCase().includes(q) ||
+        (r.target_username ?? '').toLowerCase().includes(q) ||
+        (r.target_display_name ?? '').toLowerCase().includes(q) ||
+        (r.post_caption ?? '').toLowerCase().includes(q)
+    );
+  }, [query, reports]);
 
   const openActionModal = (action: PendingAction) => {
     setNote('');
@@ -165,25 +190,57 @@ export function AdminReports() {
         })}
       </div>
 
+      <div className="flex items-center gap-2">
+        <div className="flex flex-1 items-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
+          <Search size={15} className="shrink-0 text-[#76768C]" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Filter reports by @user or reason…"
+            aria-label="Filter reports"
+            className="w-full min-h-[42px] bg-transparent px-2 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="Clear report filter"
+              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={() => void loadReports(statusFilter)}
+          aria-label="Refresh reports"
+          className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+        >
+          <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
+        </button>
+      </div>
+
       {loading ? (
         <div className="space-y-3">
           {Array.from({ length: 4 }).map((_, i) => (
             <div key={i} className="h-32 animate-pulse rounded-2xl bg-black/8 dark:bg-white/8" />
           ))}
         </div>
-      ) : reports.length === 0 ? (
+      ) : filteredReports.length === 0 ? (
         <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-10 text-center space-y-2">
           <Flag size={24} className="mx-auto text-[#EC4899]" />
           <p className="font-display text-sm font-bold">
-            No {statusFilter} reports
+            {query.trim() ? 'No reports match this filter' : `No ${statusFilter} reports`}
           </p>
           <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
-            The community feed is looking clean.
+            {query.trim() ? 'Try clearing your filter.' : 'The community feed is looking clean.'}
           </p>
         </div>
       ) : (
         <div className="space-y-3">
-          {reports.map((report) => (
+          {filteredReports.map((report) => (
             <div
               key={report.id}
               className="rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-4 space-y-3"
@@ -374,7 +431,7 @@ export function AdminReports() {
             </div>
 
             <div className="flex gap-2.5">
-              <GradientButton variant="secondary" onClick={() => setPending(null)}>
+              <GradientButton variant="secondary" disabled={busy} onClick={() => setPending(null)}>
                 Cancel
               </GradientButton>
               <GradientButton loading={busy} onClick={handleConfirmAction}>

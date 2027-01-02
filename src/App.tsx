@@ -92,6 +92,9 @@ const Shop = lazyWithRetry(() =>
 const AdminPanel = lazyWithRetry(() =>
   import('./pages/admin/AdminPanel').then((m) => ({ default: m.AdminPanel }))
 );
+const MtaaHub = lazyWithRetry(() =>
+  import('./pages/MtaaHub').then((m) => ({ default: m.MtaaHub }))
+);
 const Dating = lazyWithRetry(() => import('./pages/Dating').then((m) => ({ default: m.Dating })));
 const SecretRoom = lazyWithRetry(() =>
   import('./pages/SecretRoom').then((m) => ({ default: m.SecretRoom }))
@@ -543,6 +546,14 @@ function AppRoutes() {
             element={
               <RequireAuth>
                 <Shop />
+              </RequireAuth>
+            }
+          />
+          <Route
+            path="/mtaa"
+            element={
+              <RequireAuth>
+                <MtaaHub />
               </RequireAuth>
             }
           />

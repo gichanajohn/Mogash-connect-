@@ -4,11 +4,12 @@ import {
   Loader2,
   MessageSquare,
   RefreshCw,
+  Search,
   Sparkles,
   X,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../../components/Avatar';
 import { GradientButton } from '../../components/GradientButton';
 import { notifyInboxRefresh, useConversations } from '../../hooks/useConversations';
@@ -31,6 +32,7 @@ type ConnectionsTab = 'received' | 'sent' | 'saved' | 'chats';
 
 export function Matches({ onGoDiscover }: MatchesProps) {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { showToast } = useToast();
   const {
     received,
@@ -44,8 +46,24 @@ export function Matches({ onGoDiscover }: MatchesProps) {
   const { favoriteIds, toggleFavorite } = useLoungeFavorites();
   const { members, refresh: refreshMembers } = useOpenLoungeMembers(true);
 
-  const [subTab, setSubTab] = useState<ConnectionsTab>('received');
+  const rawCtab = searchParams.get('ctab');
+  const subTab: ConnectionsTab =
+    rawCtab === 'sent' || rawCtab === 'saved' || rawCtab === 'chats' ? rawCtab : 'received';
+
+  const setSubTab = (next: ConnectionsTab) => {
+    const updated = new URLSearchParams(searchParams);
+    if (next === 'received') {
+      updated.delete('ctab');
+    } else {
+      updated.set('ctab', next);
+    }
+    setSearchParams(updated, { replace: true });
+    setQuery('');
+  };
+
+  const [query, setQuery] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   const directChats = useMemo(
     () => conversations.filter((c) => !c.is_group).slice(0, 30),
@@ -56,6 +74,48 @@ export function Matches({ onGoDiscover }: MatchesProps) {
     () => members.filter((m) => favoriteIds.has(m.user_id)),
     [favoriteIds, members]
   );
+
+  const normalizedQuery = query.trim().toLowerCase();
+
+  const filteredReceived = useMemo(() => {
+    if (!normalizedQuery) return received;
+    return received.filter((w) =>
+      `${w.display_name} ${w.username} ${w.message ?? ''}`.toLowerCase().includes(normalizedQuery)
+    );
+  }, [normalizedQuery, received]);
+
+  const filteredSent = useMemo(() => {
+    if (!normalizedQuery) return sent;
+    return sent.filter((w) =>
+      `${w.display_name} ${w.username} ${w.message ?? ''}`.toLowerCase().includes(normalizedQuery)
+    );
+  }, [normalizedQuery, sent]);
+
+  const filteredSaved = useMemo(() => {
+    if (!normalizedQuery) return savedMembers;
+    return savedMembers.filter((m) =>
+      `${m.display_name} ${m.username} ${m.county ?? ''}`.toLowerCase().includes(normalizedQuery)
+    );
+  }, [normalizedQuery, savedMembers]);
+
+  const filteredChats = useMemo(() => {
+    if (!normalizedQuery) return directChats;
+    return directChats.filter((c) =>
+      `${c.other_display_name ?? ''} ${c.title ?? ''} ${c.last_body ?? ''}`
+        .toLowerCase()
+        .includes(normalizedQuery)
+    );
+  }, [directChats, normalizedQuery]);
+
+  const handleRefreshAll = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await Promise.allSettled([refreshWaves(), refreshConvos(), refreshMembers()]);
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleOpenChat = async (userId: string) => {
     if (busyId) return;
@@ -96,7 +156,19 @@ export function Matches({ onGoDiscover }: MatchesProps) {
     }
   };
 
-  const loading = wavesLoading && convosLoading;
+  const loading =
+    subTab === 'chats' ? convosLoading : subTab === 'saved' ? false : wavesLoading;
+
+  const activeTotalCount =
+    subTab === 'received'
+      ? received.length
+      : subTab === 'sent'
+        ? sent.length
+        : subTab === 'saved'
+          ? savedMembers.length
+          : directChats.length;
+
+  const showSearch = activeTotalCount > 3 || query.trim().length > 0;
 
   const tabs: Array<{ id: ConnectionsTab; label: string; count: number }> = [
     { id: 'received', label: 'Received', count: received.length },
@@ -118,15 +190,12 @@ export function Matches({ onGoDiscover }: MatchesProps) {
         </div>
         <button
           type="button"
-          onClick={() => {
-            void refreshWaves();
-            void refreshConvos();
-            void refreshMembers();
-          }}
+          disabled={refreshing}
+          onClick={() => void handleRefreshAll()}
           aria-label="Refresh connections"
-          className="flex h-10 w-10 items-center justify-center rounded-full border border-black/10 dark:border-white/12 text-[#76768C] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+          className="flex h-10 w-10 items-center justify-center rounded-full border border-black/10 dark:border-white/12 text-[#76768C] hover:text-[#111118] dark:hover:text-white disabled:opacity-50 cursor-pointer"
         >
-          <RefreshCw size={15} />
+          <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
         </button>
       </div>
 
@@ -160,13 +229,36 @@ export function Matches({ onGoDiscover }: MatchesProps) {
         })}
       </div>
 
+      {showSearch && (
+        <div className="flex items-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#14141D] px-3.5 focus-within:border-[#D4AF37]/70">
+          <Search size={14} className="shrink-0 text-[#76768C]" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Search ${subTab}…`}
+            className="min-h-[40px] w-full bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
+          />
+          {query && (
+            <button
+              type="button"
+              onClick={() => setQuery('')}
+              aria-label="Clear search"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+      )}
+
       {loading ? (
         <div className="space-y-3 animate-pulse">
           {Array.from({ length: 4 }).map((_, i) => (
             <div key={i} className="h-18 rounded-2xl bg-black/8 dark:bg-white/8" />
           ))}
         </div>
-      ) : wavesError && subTab === 'received' ? (
+      ) : wavesError && (subTab === 'received' || subTab === 'sent') ? (
         <div className="rounded-2xl border border-rose-500/30 bg-rose-500/10 p-6 text-center space-y-3">
           <p className="text-sm text-rose-500 dark:text-rose-200">{wavesError}</p>
           <GradientButton variant="secondary" fullWidth={false} onClick={refreshWaves}>
@@ -187,9 +279,16 @@ export function Matches({ onGoDiscover }: MatchesProps) {
               </GradientButton>
             </div>
           </div>
+        ) : filteredReceived.length === 0 ? (
+          <div className="rounded-[24px] border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D] p-8 text-center space-y-3">
+            <p className="font-editorial text-xl font-semibold">No matching waves</p>
+            <GradientButton variant="secondary" fullWidth={false} onClick={() => setQuery('')}>
+              Clear search
+            </GradientButton>
+          </div>
         ) : (
           <div className="divide-y divide-black/6 dark:divide-white/8 overflow-hidden rounded-[22px] border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D]">
-            {received.map((wave) => {
+            {filteredReceived.map((wave) => {
               const busy = busyId === wave.id;
               return (
                 <div key={wave.id} className="space-y-2.5 px-4 py-3.5">
@@ -230,10 +329,10 @@ export function Matches({ onGoDiscover }: MatchesProps) {
                     {wave.status === 'pending' && (
                       <button
                         type="button"
-                        disabled={busy}
+                        disabled={busyId !== null}
                         onClick={() => void handleRespondWave(wave, false)}
                         aria-label="Dismiss wave"
-                        className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-black/10 dark:border-white/12 px-3 text-[11px] font-medium text-[#76768C] hover:text-rose-500 cursor-pointer"
+                        className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-black/10 dark:border-white/12 px-3 text-[11px] font-medium text-[#76768C] hover:text-rose-500 disabled:opacity-50 cursor-pointer"
                       >
                         <X size={13} />
                         <span>Dismiss</span>
@@ -242,9 +341,9 @@ export function Matches({ onGoDiscover }: MatchesProps) {
 
                     <button
                       type="button"
-                      disabled={busy}
+                      disabled={busyId !== null}
                       onClick={() => void handleRespondWave(wave, true)}
-                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full lounge-cta px-4 text-[11px] font-semibold text-white cursor-pointer"
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-full lounge-cta px-4 text-[11px] font-semibold text-white disabled:opacity-60 cursor-pointer"
                     >
                       {busy ? (
                         <Loader2 size={13} className="animate-spin" />
@@ -280,9 +379,16 @@ export function Matches({ onGoDiscover }: MatchesProps) {
               </GradientButton>
             </div>
           </div>
+        ) : filteredSent.length === 0 ? (
+          <div className="rounded-[24px] border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D] p-8 text-center space-y-3">
+            <p className="font-editorial text-xl font-semibold">No matching sent waves</p>
+            <GradientButton variant="secondary" fullWidth={false} onClick={() => setQuery('')}>
+              Clear search
+            </GradientButton>
+          </div>
         ) : (
           <div className="divide-y divide-black/6 dark:divide-white/8 overflow-hidden rounded-[22px] border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D]">
-            {sent.map((wave) => {
+            {filteredSent.map((wave) => {
               const busy = busyId === wave.actor_id;
               return (
                 <div key={wave.id} className="flex items-center gap-3 px-4 py-3.5">
@@ -308,9 +414,9 @@ export function Matches({ onGoDiscover }: MatchesProps) {
                   </div>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busyId !== null}
                     onClick={() => void handleOpenChat(wave.actor_id)}
-                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full bg-[#111118] dark:bg-white/12 px-3.5 text-[11px] font-semibold text-white cursor-pointer"
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full bg-[#111118] dark:bg-white/12 px-3.5 text-[11px] font-semibold text-white disabled:opacity-60 cursor-pointer"
                   >
                     {busy ? <Loader2 size={12} className="animate-spin" /> : <MessageSquare size={12} />}
                     <span>Chat</span>
@@ -329,9 +435,16 @@ export function Matches({ onGoDiscover }: MatchesProps) {
               Tap the bookmark icon on any profile in the Lounge to save them here.
             </p>
           </div>
+        ) : filteredSaved.length === 0 ? (
+          <div className="rounded-[24px] border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D] p-8 text-center space-y-3">
+            <p className="font-editorial text-xl font-semibold">No matching saved members</p>
+            <GradientButton variant="secondary" fullWidth={false} onClick={() => setQuery('')}>
+              Clear search
+            </GradientButton>
+          </div>
         ) : (
           <div className="divide-y divide-black/6 dark:divide-white/8 overflow-hidden rounded-[22px] border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D]">
-            {savedMembers.map((member) => {
+            {filteredSaved.map((member) => {
               const busy = busyId === member.user_id;
               return (
                 <div key={member.user_id} className="flex items-center gap-3 px-4 py-3.5">
@@ -360,9 +473,9 @@ export function Matches({ onGoDiscover }: MatchesProps) {
                   </button>
                   <button
                     type="button"
-                    disabled={busy}
+                    disabled={busyId !== null}
                     onClick={() => void handleOpenChat(member.user_id)}
-                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full lounge-cta px-3.5 text-[11px] font-semibold text-white cursor-pointer"
+                    className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full lounge-cta px-3.5 text-[11px] font-semibold text-white disabled:opacity-60 cursor-pointer"
                   >
                     {busy ? <Loader2 size={12} className="animate-spin" /> : <MessageSquare size={12} />}
                     <span>Chat</span>
@@ -385,9 +498,16 @@ export function Matches({ onGoDiscover }: MatchesProps) {
             </GradientButton>
           </div>
         </div>
+      ) : filteredChats.length === 0 ? (
+        <div className="rounded-[24px] border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D] p-8 text-center space-y-3">
+          <p className="font-editorial text-xl font-semibold">No matching conversations</p>
+          <GradientButton variant="secondary" fullWidth={false} onClick={() => setQuery('')}>
+            Clear search
+          </GradientButton>
+        </div>
       ) : (
         <div className="divide-y divide-black/6 dark:divide-white/8 overflow-hidden rounded-[22px] border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D]">
-          {directChats.map((chat) => (
+          {filteredChats.map((chat) => (
             <button
               key={chat.conversation_id}
               type="button"

@@ -1,5 +1,6 @@
 import { Copy, Pencil, Reply, Trash2, X } from 'lucide-react';
 import { motion } from 'motion/react';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import type { ChatMessage } from '../../lib/types';
 
 export const CHAT_REACTION_EMOJIS = ['❤️', '😂', '😮', '😢', '👍', '🙏'] as const;
@@ -27,6 +28,7 @@ export function ReactionBar({
   onDelete,
   onClose,
 }: ReactionBarProps) {
+  useEscapeKey(true, onClose);
   const ageMs = Date.now() - new Date(message.created_at).getTime();
   const canEdit = isMine && Boolean(message.body?.trim()) && ageMs < 15 * 60 * 1000 && Boolean(onEdit);
   const canCopy = Boolean(message.body?.trim());

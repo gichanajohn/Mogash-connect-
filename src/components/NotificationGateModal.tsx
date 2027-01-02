@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { usePushNotifications } from '../hooks/usePushNotifications';
 import {
   isPushLoginPromptDismissed,
@@ -38,7 +39,7 @@ export function NotificationGateModal() {
     return () => window.removeEventListener('tc:push-login-gate-reset', onReset);
   }, []);
 
-  if (
+  const isVisible = !(
     loading ||
     dismissed ||
     isSubscribed ||
@@ -46,14 +47,19 @@ export function NotificationGateModal() {
     support === 'unsupported' ||
     location.pathname === '/signup' ||
     location.pathname === '/login'
-  ) {
-    return null;
-  }
+  );
 
   const handleDismiss = () => {
+    if (busy) return;
     markPushLoginPromptDismissed();
     setDismissed(true);
   };
+
+  useEscapeKey(isVisible, handleDismiss);
+
+  if (!isVisible) {
+    return null;
+  }
 
   const handleAllow = async () => {
     const ok = await enablePush();

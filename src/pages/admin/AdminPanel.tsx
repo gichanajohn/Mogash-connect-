@@ -9,10 +9,10 @@ import {
   LayoutDashboard,
   ScrollText,
   Shield,
+  Store,
   Users,
   Video,
 } from 'lucide-react';
-import { useState } from 'react';
 import { Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { MobileShell } from '../../components/MobileShell';
 import { useIsAdmin } from '../../hooks/useIsAdmin';
@@ -20,6 +20,7 @@ import { AdminCommunity } from './Community';
 import { AdminContent } from './Content';
 import { AdminDashboard, type AdminDashboardTabJump } from './Dashboard';
 import { AdminLog } from './Log';
+import { AdminMtaaHub } from './MtaaAdmin';
 import { AdminReports } from './Reports';
 import { AdminSeedUsers } from './SeedUsers';
 import { AdminTournamentLive } from './TournamentLive';
@@ -30,6 +31,7 @@ type AdminTab = AdminDashboardTabJump;
 const VALID_TABS: AdminTab[] = [
   'dashboard',
   'live',
+  'mtaa',
   'content',
   'users',
   'community',
@@ -43,14 +45,10 @@ export function AdminPanel() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { isAdmin, checking, rpcReady, recheckAdmin } = useIsAdmin();
 
-  const initialTab = VALID_TABS.includes(searchParams.get('tab') as AdminTab)
-    ? (searchParams.get('tab') as AdminTab)
-    : 'dashboard';
-
-  const [tab, setTab] = useState<AdminTab>(initialTab);
+  const rawTab = searchParams.get('tab') as AdminTab | null;
+  const tab: AdminTab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : 'dashboard';
 
   const selectTab = (next: AdminTab) => {
-    setTab(next);
     setSearchParams(next === 'dashboard' ? {} : { tab: next }, { replace: true });
   };
 
@@ -77,7 +75,7 @@ export function AdminPanel() {
             <div className="flex items-center gap-1.5 min-w-0">
               <button
                 type="button"
-                onClick={() => navigate(-1)}
+                onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/home'))}
                 aria-label="Go back"
                 className="flex h-10 w-10 -ml-2 shrink-0 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
@@ -120,6 +118,7 @@ export function AdminPanel() {
               [
                 { id: 'dashboard', label: 'Stats', Icon: LayoutDashboard },
                 { id: 'live', label: 'Live Cam', Icon: Video },
+                { id: 'mtaa', label: 'Mtaa Hub', Icon: Store },
                 { id: 'content', label: 'Content', Icon: Layers },
                 { id: 'users', label: 'Users', Icon: Users },
                 { id: 'community', label: 'Community', Icon: Globe },
@@ -162,6 +161,7 @@ export function AdminPanel() {
             />
           )}
           {tab === 'live' && <AdminTournamentLive />}
+          {tab === 'mtaa' && <AdminMtaaHub />}
           {tab === 'content' && <AdminContent />}
           {tab === 'users' && <AdminUsers />}
           {tab === 'community' && <AdminCommunity />}

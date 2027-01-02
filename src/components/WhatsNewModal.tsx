@@ -1,5 +1,6 @@
 import { Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import {
   APP_VERSION,
   CHANGELOG,
@@ -27,11 +28,6 @@ export function WhatsNewModal() {
     }
   }, []);
 
-  if (!open) return null;
-
-  const latest = CHANGELOG[0];
-  if (!latest) return null;
-
   const dismiss = () => {
     setOpen(false);
     try {
@@ -40,6 +36,13 @@ export function WhatsNewModal() {
       // ignore storage errors
     }
   };
+
+  useEscapeKey(open, dismiss);
+
+  if (!open) return null;
+
+  const latest = CHANGELOG[0];
+  if (!latest) return null;
 
   return (
     <div

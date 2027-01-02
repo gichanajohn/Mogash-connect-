@@ -1,6 +1,7 @@
 import { AlertCircle, Camera, Check, ImagePlus, Send, Trash2, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { compressProofImage, isImageFile, readFileAsObjectOrDataUrl } from '../lib/imageUtils';
 import type { AssignmentItem } from '../lib/types';
 import { GradientButton } from './GradientButton';
@@ -30,6 +31,10 @@ export function SubmitProofSheet({ assignment, onClose, onSubmit }: SubmitProofS
   const [processingPhoto, setProcessingPhoto] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEscapeKey(true, () => {
+    if (!submitting) onClose();
+  });
 
   useEffect(() => {
     return () => {

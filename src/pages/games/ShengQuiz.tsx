@@ -15,7 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Avatar } from '../../components/Avatar';
 import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
@@ -355,6 +355,40 @@ export function ShengQuiz() {
     }
   };
 
+  const selectRef = useRef(handleSelectOption);
+  selectRef.current = handleSelectOption;
+  const nextRef = useRef(handleNext);
+  nextRef.current = handleNext;
+
+  useEffect(() => {
+    if (!currentRound || finished || loading) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!revealed && ['1', '2', '3', '4'].includes(e.key)) {
+        const opt = currentRound.shuffledOptions[Number(e.key) - 1];
+        if (opt !== undefined) {
+          e.preventDefault();
+          selectRef.current(opt);
+        }
+      } else if (revealed && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        nextRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [currentRound, finished, loading, revealed]);
+
   const handlePlayAgain = () => {
     unlockDuelAudio();
     setAiRoundActive(false);
@@ -614,7 +648,7 @@ export function ShengQuiz() {
               </div>
 
               <div className="space-y-2.5">
-                {currentRound.shuffledOptions.map((opt) => {
+                {currentRound.shuffledOptions.map((opt, optIdx) => {
                   const isCorrect = opt.trim().toLowerCase() === correctAnswer.toLowerCase();
                   const isChosen = selectedOption === opt;
 
@@ -640,7 +674,12 @@ export function ShengQuiz() {
                       onClick={() => handleSelectOption(opt)}
                       className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left text-sm transition-all cursor-pointer ${styleClass}`}
                     >
-                      <span className="font-medium">{opt}</span>
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <span className="hidden sm:inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-black/10 dark:border-white/15 text-[10px] font-bold text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                          {optIdx + 1}
+                        </span>
+                        <span className="font-medium">{opt}</span>
+                      </span>
                       {revealed && isCorrect && <CheckCircle2 size={18} className="shrink-0" />}
                       {revealed && isChosen && !isCorrect && (
                         <XCircle size={18} className="shrink-0" />

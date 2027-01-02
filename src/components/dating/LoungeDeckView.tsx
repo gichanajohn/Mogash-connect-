@@ -9,7 +9,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { AnimatePresence, motion, type PanInfo } from 'motion/react';
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { getCleanIntentLabel, type AffinityResult } from '../../lib/loungeAffinity';
 import type { LoungeMember } from '../../lib/types';
 import { AffinityRing } from './AffinityRing';
@@ -47,10 +47,47 @@ export function LoungeDeckView({
   const [direction, setDirection] = useState<1 | -1>(1);
   const [photoIdx, setPhotoIdx] = useState(0);
 
-  if (items.length === 0) return null;
-
-  const safeIndex = index % items.length;
+  const safeIndex = items.length > 0 ? index % items.length : 0;
   const current = items[safeIndex];
+  const currentMemberId = current?.member.user_id ?? null;
+
+  useEffect(() => {
+    setPhotoIdx(0);
+  }, [currentMemberId]);
+
+  const step = useCallback(
+    (delta: 1 | -1) => {
+      if (items.length <= 1) return;
+      setDirection(delta);
+      setPhotoIdx(0);
+      setIndex((prev) => (prev + delta + items.length) % items.length);
+    },
+    [items.length]
+  );
+
+  useEffect(() => {
+    if (items.length <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (document.querySelector('[role="dialog"]')) return;
+      e.preventDefault();
+      step(e.key === 'ArrowRight' ? 1 : -1);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [items.length, step]);
+
+  if (!current) return null;
+
   const { member, affinity, presence } = current;
   const photos =
     member.photos.length > 0 ? member.photos : member.avatar_url ? [member.avatar_url] : [];
@@ -61,12 +98,6 @@ export function LoungeDeckView({
   const waved = wavedIds.has(member.user_id);
   const chatBusy = chatBusyId === member.user_id;
   const waveBusy = waveBusyId === member.user_id;
-
-  const step = (delta: 1 | -1) => {
-    setDirection(delta);
-    setPhotoIdx(0);
-    setIndex((prev) => (prev + delta + items.length) % items.length);
-  };
 
   const handleDragEnd = (_event: MouseEvent | TouchEvent | PointerEvent, info: PanInfo) => {
     if (info.offset.x < -75 || info.velocity.x < -420) {

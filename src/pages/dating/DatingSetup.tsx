@@ -6,7 +6,7 @@ import {
   Loader2,
   Trash2,
 } from 'lucide-react';
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import { GradientButton } from '../../components/GradientButton';
 import { StepProgress } from '../../components/StepProgress';
 import { useAuth } from '../../hooks/useAuth';
@@ -62,6 +62,53 @@ export function DatingSetup({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false);
+
+  const initialPhotosJson = useMemo(
+    () =>
+      JSON.stringify(
+        existingProfile?.photos?.length
+          ? existingProfile.photos
+          : profile?.avatar_url
+            ? [profile.avatar_url]
+            : []
+      ),
+    [existingProfile?.photos, profile?.avatar_url]
+  );
+
+  const isDirty = useMemo(() => {
+    const baseGender = existingProfile?.gender ?? 'man';
+    const baseIntent = existingProfile?.intent ?? 'relationship';
+    const baseHeadline = existingProfile?.headline ?? '';
+    const baseAbout = existingProfile?.about ?? '';
+    const baseInterests = JSON.stringify(existingProfile?.interests ?? []);
+    return (
+      gender !== baseGender ||
+      intent !== baseIntent ||
+      headline !== baseHeadline ||
+      about !== baseAbout ||
+      JSON.stringify(interests) !== baseInterests ||
+      JSON.stringify(photos) !== initialPhotosJson
+    );
+  }, [about, existingProfile, gender, headline, initialPhotosJson, intent, interests, photos]);
+
+  const requestCancel = () => {
+    if (saving || uploadingPhoto || !onCancel) return;
+    if (isDirty) {
+      setDiscardConfirmOpen(true);
+    } else {
+      onCancel();
+    }
+  };
+
+  useEffect(() => {
+    if (!discardConfirmOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setDiscardConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [discardConfirmOpen]);
 
   const handlePhotoUpload = async (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
@@ -258,10 +305,11 @@ export function DatingSetup({
       <div className="flex items-center gap-3">
         <button
           type="button"
+          disabled={saving || uploadingPhoto}
           onClick={() => {
             if (step > 1) setStep((s) => s - 1);
             else if (!isEditing) setPhase('welcome');
-            else onCancel?.();
+            else requestCancel();
           }}
           aria-label="Go back"
           className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
@@ -378,10 +426,18 @@ export function DatingSetup({
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
                 />
-                {idx === 0 && (
+                {idx === 0 ? (
                   <span className="absolute left-1.5 top-1.5 rounded-full bg-black/65 px-2 py-0.5 text-[10px] font-semibold text-[#F3D98B] backdrop-blur-sm">
                     Cover
                   </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => movePhoto(idx, 0)}
+                    className="absolute left-1.5 top-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-semibold text-white backdrop-blur-sm hover:bg-black/80 cursor-pointer"
+                  >
+                    Make cover
+                  </button>
                 )}
                 <div className="absolute inset-x-1 bottom-1 flex items-center justify-between gap-1">
                   <div className="flex gap-1">
@@ -528,7 +584,11 @@ export function DatingSetup({
 
       <div className="flex gap-2.5 pt-2">
         {onCancel && (
-          <GradientButton variant="secondary" onClick={onCancel}>
+          <GradientButton
+            variant="secondary"
+            disabled={saving || uploadingPhoto}
+            onClick={requestCancel}
+          >
             Cancel
           </GradientButton>
         )}
@@ -544,7 +604,7 @@ export function DatingSetup({
         ) : (
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || uploadingPhoto}
             onClick={handleSave}
             className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-full lounge-cta text-sm font-semibold text-white cursor-pointer disabled:opacity-60"
           >
@@ -553,6 +613,41 @@ export function DatingSetup({
           </button>
         )}
       </div>
+
+      {discardConfirmOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Discard unsaved changes"
+          onClick={() => setDiscardConfirmOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[360px] rounded-3xl border border-white/12 bg-white dark:bg-[#14141D] p-5 space-y-4 shadow-2xl text-center"
+          >
+            <h3 className="font-editorial text-2xl font-semibold">Discard changes?</h3>
+            <p className="text-xs text-[#525266] dark:text-[#B4B4C7] leading-relaxed">
+              Your unsaved Lounge card edits will be lost if you go back now.
+            </p>
+            <div className="flex gap-2.5">
+              <GradientButton variant="secondary" onClick={() => setDiscardConfirmOpen(false)}>
+                Keep editing
+              </GradientButton>
+              <button
+                type="button"
+                onClick={() => {
+                  setDiscardConfirmOpen(false);
+                  onCancel?.();
+                }}
+                className="min-h-[48px] w-full rounded-full bg-rose-600 px-5 text-sm font-semibold text-white hover:bg-rose-500 cursor-pointer"
+              >
+                Discard
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

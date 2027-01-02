@@ -1,5 +1,6 @@
 import { Share, Smartphone, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { INSTALL_DISMISSED_KEY, recordAppVisitAndGetCount } from '../lib/config';
 import { GradientButton } from './GradientButton';
 
@@ -34,8 +35,13 @@ export function InstallPrompt() {
     if (isStandalone) return;
 
     const visitCount = recordAppVisitAndGetCount();
-    const dismissed =
-      typeof window !== 'undefined' && window.localStorage.getItem(INSTALL_DISMISSED_KEY) === '1';
+    let dismissed = false;
+    try {
+      dismissed =
+        typeof window !== 'undefined' && window.localStorage.getItem(INSTALL_DISMISSED_KEY) === '1';
+    } catch {
+      dismissed = false;
+    }
 
     const onBeforeInstallPrompt = (e: Event) => {
       e.preventDefault();
@@ -78,8 +84,6 @@ export function InstallPrompt() {
     };
   }, [isIosSafari, isStandalone]);
 
-  if (isStandalone || !visible) return null;
-
   const dismiss = () => {
     setVisible(false);
     try {
@@ -88,6 +92,10 @@ export function InstallPrompt() {
       // ignore storage errors
     }
   };
+
+  useEscapeKey(!isStandalone && visible, dismiss);
+
+  if (isStandalone || !visible) return null;
 
   const handleInstallClick = async () => {
     if (!deferredPrompt) {

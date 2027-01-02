@@ -60,7 +60,83 @@ export function removeCachedByPrefix(prefix: string): void {
   }
 }
 
-export function clearAllCaches(): void {
+const OFFLINE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function getCachedOffline<T>(key: string, maxAgeMs = OFFLINE_MAX_AGE_MS): T | null {
+  return getCached<T>(key, maxAgeMs);
+}
+
+export function getCachedSavedAt(key: string): number | null {
+  const mem = memoryCache.get(key);
+  if (mem) return mem.savedAt;
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${key}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt?: number };
+    return typeof parsed?.savedAt === 'number' ? parsed.savedAt : null;
+  } catch {
+    return null;
+  }
+}
+
+export function isOfflineNow(): boolean {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+export function isLikelyNetworkError(err: unknown): boolean {
+  if (isOfflineNow()) return true;
+  if (!err) return false;
+  const msg = String(
+    typeof err === 'string'
+      ? err
+      : typeof err === 'object' && 'message' in err
+        ? (err as { message?: unknown }).message ?? ''
+        : ''
+  ).toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('load failed') ||
+    msg.includes('internet_disconnected') ||
+    msg.includes('timeout') ||
+    msg.includes('offline')
+  );
+}
+
+export function getOfflineCacheBytes(): number {
+  if (typeof window === 'undefined') return 0;
+  try {
+    let bytes = 0;
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(STORAGE_PREFIX)) {
+        const v = window.localStorage.getItem(k) || '';
+        bytes += (k.length + v.length) * 2;
+      }
+    }
+    return bytes;
+  } catch {
+    return 0;
+  }
+}
+
+export async function clearOfflineMediaCache(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    if ('caches' in window) {
+      await window.caches.delete('tc-media-v1');
+    }
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage({ type: 'CLEAR_MEDIA_CACHE' });
+    }
+  } catch {
+    // ignore cache clear errors
+  }
+}
+
+export function clearOfflineReadCaches(): void {
   memoryCache.clear();
   if (typeof window === 'undefined') return;
   try {
@@ -68,6 +144,25 @@ export function clearAllCaches(): void {
     for (let i = 0; i < window.localStorage.length; i += 1) {
       const k = window.localStorage.key(i);
       if (k && k.startsWith(STORAGE_PREFIX)) {
+        keysToRemove.push(k);
+      }
+    }
+    for (const k of keysToRemove) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function clearAllCaches(): void {
+  clearOfflineReadCaches();
+  if (typeof window === 'undefined') return;
+  try {
+    const keysToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith('tc_offline_queue_')) {
         keysToRemove.push(k);
       }
     }

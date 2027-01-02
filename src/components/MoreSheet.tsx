@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent } fr
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useIsAdultUser } from '../hooks/useDating';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useIsAdmin } from '../hooks/useIsAdmin';
 import { useProfileStyle } from '../hooks/useProfileStyles';
 import { useToast } from '../hooks/useToast';
@@ -63,6 +64,14 @@ export function MoreSheet({
     setBadges(getBadgeCounts());
     return subscribeBadgeCounts(setBadges);
   }, []);
+
+  useEscapeKey(open || logoutConfirmOpen, () => {
+    if (logoutConfirmOpen) {
+      if (!loggingOut) setLogoutConfirmOpen(false);
+      return;
+    }
+    if (open) onCloseRef.current();
+  });
 
   useEffect(() => {
     if (open) {

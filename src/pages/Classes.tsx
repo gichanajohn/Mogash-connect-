@@ -1,4 +1,4 @@
-import { ArrowLeft, ImagePlus, Plus, Search, Users, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpDown, ImagePlus, Plus, Search, Users, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { BottomNav } from '../components/BottomNav';
@@ -24,6 +24,11 @@ export function Classes() {
   const [error, setError] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
   const [busyClassId, setBusyClassId] = useState<string | null>(null);
+  const rawFilter = searchParams.get('cfilter');
+  const [filterMode, setFilterMode] = useState<'all' | 'joined' | 'discover'>(
+    rawFilter === 'joined' || rawFilter === 'discover' ? rawFilter : 'all'
+  );
+  const [sortMode, setSortMode] = useState<'newest' | 'popular'>('newest');
 
   // Create class modal state
   const [createOpen, setCreateOpen] = useState(() => searchParams.get('create') === '1');
@@ -33,6 +38,23 @@ export function Classes() {
   const [coverPreview, setCoverPreview] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const coverInputRef = useRef<HTMLInputElement>(null);
+  const coverPreviewRef = useRef<string | null>(null);
+  coverPreviewRef.current = coverPreview;
+
+  useEffect(() => {
+    return () => {
+      if (coverPreviewRef.current) URL.revokeObjectURL(coverPreviewRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!createOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !creating) setCreateOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [createOpen, creating]);
 
   useEffect(() => {
     if (searchParams.get('create') === '1') {
@@ -42,6 +64,17 @@ export function Classes() {
       setSearchParams(next, { replace: true });
     }
   }, [searchParams, setSearchParams]);
+
+  const handleSelectFilter = useCallback(
+    (next: 'all' | 'joined' | 'discover') => {
+      setFilterMode(next);
+      const updated = new URLSearchParams(searchParams);
+      if (next === 'all') updated.delete('cfilter');
+      else updated.set('cfilter', next);
+      setSearchParams(updated, { replace: true });
+    },
+    [searchParams, setSearchParams]
+  );
 
   const loadClasses = useCallback(async () => {
     if (!user || !isSupabaseConfigured) {
@@ -100,13 +133,20 @@ export function Classes() {
 
   const filteredClasses = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    if (!q) return classes;
-    return classes.filter(
-      (c) =>
+    const list = classes.filter((c) => {
+      if (filterMode === 'joined' && !c.is_member) return false;
+      if (filterMode === 'discover' && c.is_member) return false;
+      if (!q) return true;
+      return (
         c.name.toLowerCase().includes(q) ||
-        (c.description && c.description.toLowerCase().includes(q))
-    );
-  }, [classes, searchText]);
+        Boolean(c.description && c.description.toLowerCase().includes(q))
+      );
+    });
+    if (sortMode === 'popular') {
+      return [...list].sort((a, b) => b.member_count - a.member_count);
+    }
+    return list;
+  }, [classes, filterMode, searchText, sortMode]);
 
   const handleToggleMembership = async (cls: ClassItem) => {
     if (!user || !isSupabaseConfigured || busyClassId) return;
@@ -224,30 +264,84 @@ export function Classes() {
   return (
     <main className="flex flex-1 flex-col px-4 pt-3 pb-8 space-y-5">
       {/* Search + Create bar */}
-      <div className="flex items-center gap-2">
-        <div className="relative flex flex-1 items-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
-          <Search size={16} className="shrink-0 text-[#76768C]" />
-          <input
-            type="search"
-            placeholder="Search classes..."
-            value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            className="w-full min-h-[42px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
-          />
+      <div className="space-y-3">
+        <div className="flex items-center gap-2">
+          <div className="relative flex flex-1 items-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
+            <Search size={16} className="shrink-0 text-[#76768C]" />
+            <input
+              type="search"
+              placeholder="Search classes & campus groups..."
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              className="w-full min-h-[42px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
+            />
+            {searchText && (
+              <button
+                type="button"
+                onClick={() => setSearchText('')}
+                aria-label="Clear search"
+                className="flex h-8 w-8 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+              >
+                <X size={15} />
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-brand-gradient px-4 text-xs font-semibold text-white shadow-brand-glow cursor-pointer active:scale-95"
+          >
+            <Plus size={16} strokeWidth={2.5} />
+            <span>Create</span>
+          </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setCreateOpen(true)}
-          className="flex h-11 shrink-0 items-center gap-1.5 rounded-full bg-brand-gradient px-4 text-xs font-semibold text-white shadow-brand-glow cursor-pointer active:scale-95"
-        >
-          <Plus size={16} strokeWidth={2.5} />
-          <span>Create</span>
-        </button>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div role="tablist" aria-label="Filter classes" className="flex items-center gap-1.5">
+            {(
+              [
+                { id: 'all', label: `All (${classes.length})` },
+                { id: 'joined', label: `Joined (${myClasses.length})` },
+                {
+                  id: 'discover',
+                  label: `Discover (${Math.max(0, classes.length - myClasses.length)})`,
+                },
+              ] as const
+            ).map((opt) => {
+              const active = filterMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => handleSelectFilter(opt.id)}
+                  className={`min-h-[36px] rounded-full px-3.5 text-xs font-bold whitespace-nowrap transition-all cursor-pointer tabular-nums ${
+                    active
+                      ? 'bg-brand-gradient text-white shadow-brand-glow'
+                      : 'border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] text-[#525266] dark:text-[#B4B4C7] hover:border-[#EC4899]/45'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setSortMode((s) => (s === 'newest' ? 'popular' : 'newest'))}
+            className="inline-flex min-h-[36px] items-center gap-1 rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 text-xs font-semibold text-[#525266] dark:text-[#B4B4C7] hover:border-[#EC4899]/45 cursor-pointer"
+          >
+            <ArrowUpDown size={13} className="text-[#EC4899]" />
+            <span>{sortMode === 'popular' ? 'Most members' : 'Newest'}</span>
+          </button>
+        </div>
       </div>
 
       {/* My Classes Row */}
-      {!loading && myClasses.length > 0 && !searchText.trim() && (
+      {!loading && myClasses.length > 0 && !searchText.trim() && filterMode === 'all' && (
         <section className="space-y-2.5">
           <h2 className="text-xs font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
             My classes
@@ -288,9 +382,22 @@ export function Classes() {
 
       {/* Discover Classes List */}
       <section className="space-y-3">
-        <h2 className="text-xs font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
-          {searchText.trim() ? 'Matching classes' : 'Discover classes'}
-        </h2>
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+            {searchText.trim()
+              ? 'Matching classes'
+              : filterMode === 'joined'
+                ? 'Joined classes'
+                : filterMode === 'discover'
+                  ? 'Discover new classes'
+                  : 'All classes'}
+          </h2>
+          {!loading && (
+            <span className="text-xs font-medium text-[#76768C] dark:text-[#9898B0] tabular-nums">
+              {filteredClasses.length} {filteredClasses.length === 1 ? 'class' : 'classes'}
+            </span>
+          )}
+        </div>
 
         {loading ? (
           <div className="space-y-3">
@@ -311,18 +418,38 @@ export function Classes() {
         ) : filteredClasses.length === 0 ? (
           <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center space-y-3">
             <p className="font-display text-base font-bold">
-              {searchText.trim() ? 'No matching classes found' : 'No classes created yet 🎓'}
+              {searchText.trim()
+                ? 'No matching classes found'
+                : filterMode === 'joined'
+                  ? "You haven't joined a class yet"
+                  : filterMode === 'discover'
+                    ? "You've joined every class!"
+                    : 'No classes created yet 🎓'}
             </p>
             <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
-              Start a study group, campus club, or vibe circle for your county!
+              {searchText.trim()
+                ? 'Try a different keyword or clear your filters.'
+                : 'Start a study group, campus club, or vibe circle for your county!'}
             </p>
-            {!searchText.trim() && (
-              <div className="flex justify-center pt-1">
+            <div className="flex flex-wrap justify-center gap-2 pt-1">
+              {(searchText.trim() || filterMode !== 'all') && (
+                <GradientButton
+                  variant="secondary"
+                  fullWidth={false}
+                  onClick={() => {
+                    setSearchText('');
+                    handleSelectFilter('all');
+                  }}
+                >
+                  Clear filters
+                </GradientButton>
+              )}
+              {!searchText.trim() && (
                 <GradientButton fullWidth={false} onClick={() => setCreateOpen(true)}>
                   Create class
                 </GradientButton>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         ) : (
           <div className="space-y-3">
@@ -425,26 +552,42 @@ export function Classes() {
               className="hidden"
             />
 
-            <button
-              type="button"
-              onClick={() => coverInputRef.current?.click()}
-              className="relative flex h-28 w-full items-center justify-center overflow-hidden rounded-2xl border border-dashed border-black/15 dark:border-white/20 bg-black/[0.03] dark:bg-[#0B0B12] cursor-pointer"
-            >
-              {coverPreview ? (
-                <img
-                  src={coverPreview}
-                  alt="Cover preview"
-                  referrerPolicy="no-referrer"
-                  decoding="async"
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex flex-col items-center gap-1.5 text-xs text-[#76768C] dark:text-[#9898B0]">
-                  <ImagePlus size={20} className="text-[#EC4899]" />
-                  <span>Add optional cover photo</span>
-                </div>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => coverInputRef.current?.click()}
+                className="relative flex h-28 w-full items-center justify-center overflow-hidden rounded-2xl border border-dashed border-black/15 dark:border-white/20 bg-black/[0.03] dark:bg-[#0B0B12] cursor-pointer"
+              >
+                {coverPreview ? (
+                  <img
+                    src={coverPreview}
+                    alt="Cover preview"
+                    referrerPolicy="no-referrer"
+                    decoding="async"
+                    className="h-full w-full object-cover"
+                  />
+                ) : (
+                  <div className="flex flex-col items-center gap-1.5 text-xs text-[#76768C] dark:text-[#9898B0]">
+                    <ImagePlus size={20} className="text-[#EC4899]" />
+                    <span>Add optional cover photo</span>
+                  </div>
+                )}
+              </button>
+              {coverPreview && (
+                <button
+                  type="button"
+                  aria-label="Remove cover photo"
+                  onClick={() => {
+                    URL.revokeObjectURL(coverPreview);
+                    setCoverPreview(null);
+                    setCoverBlob(null);
+                  }}
+                  className="absolute right-2 top-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/65 text-white hover:bg-black/80 cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
               )}
-            </button>
+            </div>
 
             <TextInput
               label="Class name"

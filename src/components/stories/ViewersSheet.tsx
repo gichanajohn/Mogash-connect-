@@ -2,6 +2,7 @@ import { Eye, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import { formatTimeAgo } from '../../lib/timeUtils';
 import type { StoryViewerItem } from '../../lib/types';
@@ -18,6 +19,8 @@ export function ViewersSheet({ storyId, open, onClose }: ViewersSheetProps) {
   const [viewers, setViewers] = useState<StoryViewerItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEscapeKey(open, onClose);
 
   useEffect(() => {
     if (!open || !storyId || !isSupabaseConfigured) return;

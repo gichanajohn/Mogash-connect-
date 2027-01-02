@@ -14,6 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import {
   STUDIO_ASPECT_RATIOS,
   STUDIO_BG_STYLES,
@@ -44,18 +45,24 @@ import { STUDIO_SFX_PRESETS, playStudioSfx, type StudioSfxId } from '../../lib/s
 function SheetShell({
   title,
   onClose,
+  dismissible = true,
   children,
 }: {
   title: string;
   onClose: () => void;
+  dismissible?: boolean;
   children: React.ReactNode;
 }) {
+  useEscapeKey(dismissible, onClose);
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-label={title}
-      onClick={onClose}
+      onClick={() => {
+        if (dismissible) onClose();
+      }}
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 backdrop-blur-xs"
     >
       <div
@@ -583,7 +590,7 @@ export function AudioMixSheet({
   };
 
   return (
-    <SheetShell title="Audio & Voiceover" onClose={onClose}>
+    <SheetShell title="Audio & Voiceover" onClose={onClose} dismissible={!recording}>
       <div className="space-y-5">
         {/* Music */}
         <div className="space-y-2">
@@ -840,7 +847,11 @@ export function ExportPublishSheet({
     STUDIO_ASPECT_RATIOS.find((r) => r.id === aspectRatio) ?? STUDIO_ASPECT_RATIOS[0];
 
   return (
-    <SheetShell title="Export & Publish" onClose={onClose}>
+    <SheetShell
+      title="Export & Publish"
+      onClose={onClose}
+      dismissible={!exporting && !publishing}
+    >
       <div className="space-y-4">
         {exporting ? (
           <div className="space-y-3 py-8 text-center">

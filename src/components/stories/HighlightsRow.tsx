@@ -1,6 +1,7 @@
 import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../hooks/useAuth';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useToast } from '../../hooks/useToast';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { HighlightGroup, HighlightItem, StoryGroup, StoryItem } from '../../lib/types';
@@ -43,6 +44,17 @@ export function HighlightsRow({
   } | null>(null);
 
   const longPressRef = useRef<number | null>(null);
+
+  useEscapeKey(
+    !editorOpen && !viewerHighlight && Boolean(confirmDeleteTarget || actionTarget),
+    () => {
+      if (confirmDeleteTarget) {
+        if (!deleting) setConfirmDeleteTarget(null);
+        return;
+      }
+      setActionTarget(null);
+    }
+  );
 
   const loadHighlights = useCallback(async () => {
     if (!profileUserId || !isSupabaseConfigured) {

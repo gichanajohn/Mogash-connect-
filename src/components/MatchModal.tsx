@@ -2,6 +2,7 @@ import confetti from 'canvas-confetti';
 import { MessageCircle } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect } from 'react';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import type { DatingCandidate } from '../lib/types';
 import { Avatar } from './Avatar';
 import { GradientButton } from './GradientButton';
@@ -21,6 +22,8 @@ export function MatchModal({
   onSendMessage,
   onKeepSwiping,
 }: MatchModalProps) {
+  useEscapeKey(true, onKeepSwiping);
+
   useEffect(() => {
     confetti({
       particleCount: 110,

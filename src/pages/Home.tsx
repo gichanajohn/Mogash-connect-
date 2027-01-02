@@ -1,7 +1,21 @@
-import { ArrowUp, Flame, Gamepad2, Heart, Loader2, MapPin, RefreshCw, Search, Send } from 'lucide-react';
+import {
+  ArrowUp,
+  Clapperboard,
+  Flame,
+  Gamepad2,
+  Heart,
+  ImagePlus,
+  Loader2,
+  MapPin,
+  RefreshCw,
+  Search,
+  Send,
+  Store,
+} from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState, type TouchEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { Avatar } from '../components/Avatar';
 import { BottomNav } from '../components/BottomNav';
 import { CommentsSheet } from '../components/CommentsSheet';
 import { GradientButton } from '../components/GradientButton';
@@ -15,7 +29,12 @@ import { StoriesRow } from '../components/StoriesRow';
 import { StoryViewer } from '../components/StoryViewer';
 import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
-import { useFeed, type FeedTab } from '../hooks/useFeed';
+import {
+  getSavedFeedTab,
+  saveFeedTab,
+  useFeed,
+  type FeedTab,
+} from '../hooks/useFeed';
 import { getBadgeCounts, subscribeBadgeCounts } from '../lib/cache';
 import type { FeedPost, StoryGroup } from '../lib/types';
 
@@ -32,7 +51,7 @@ export function Home() {
     return subscribeBadgeCounts(setBadges);
   }, []);
 
-  const [tab, setTab] = useState<FeedTab>('for_you');
+  const [tab, setTab] = useState<FeedTab>(() => getSavedFeedTab());
   const {
     posts,
     loading,
@@ -41,6 +60,7 @@ export function Home() {
     hasMore,
     error,
     hasNewPosts,
+    newPostsCount,
     refresh,
     loadMore,
     toggleLike,
@@ -51,6 +71,37 @@ export function Home() {
     removePostsByUser,
     incrementCommentCount,
   } = useFeed(tab);
+
+  const [showScrollTop, setShowScrollTop] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => setShowScrollTop(window.scrollY > 700);
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
+
+  const handleSelectTab = (nextTab: FeedTab) => {
+    if (nextTab === tab) {
+      if (window.scrollY > 120) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      } else if (!refreshing) {
+        void refresh();
+        setStoriesRefreshTick((n) => n + 1);
+      }
+      return;
+    }
+    setTab(nextTab);
+    saveFeedTab(nextTab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleManualRefresh = () => {
+    if (refreshing) return;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    void refresh();
+    setStoriesRefreshTick((n) => n + 1);
+  };
 
   const [storyViewerState, setStoryViewerState] = useState<{
     groups: StoryGroup[];
@@ -144,17 +195,29 @@ export function Home() {
             Home
           </button>
 
-          <button
-            type="button"
-            onClick={() => window.dispatchEvent(new CustomEvent('tc:open-command'))}
-            className="hidden md:flex xl:hidden items-center gap-2 rounded-full border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 py-1.5 text-xs font-semibold text-[#76768C] dark:text-[#9898B0] hover:border-[#EC4899]/50 cursor-pointer"
-          >
-            <Search size={13} />
-            <span>Quick jump</span>
-            <kbd className="rounded bg-black/5 dark:bg-white/10 px-1 py-0.5 font-mono text-[10px]">
-              Ctrl K
-            </kbd>
-          </button>
+          <div className="hidden md:flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('tc:open-command'))}
+              className="flex xl:hidden items-center gap-2 rounded-full border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 py-1.5 text-xs font-semibold text-[#76768C] dark:text-[#9898B0] hover:border-[#EC4899]/50 cursor-pointer"
+            >
+              <Search size={13} />
+              <span>Quick jump</span>
+              <kbd className="rounded bg-black/5 dark:bg-white/10 px-1 py-0.5 font-mono text-[10px]">
+                Ctrl K
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={handleManualRefresh}
+              disabled={refreshing}
+              aria-label="Refresh feed"
+              title="Refresh feed"
+              className="flex h-9 w-9 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 hover:text-[#111118] dark:hover:text-white transition-colors disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw size={17} className={refreshing ? 'animate-spin text-[#EC4899]' : ''} />
+            </button>
+          </div>
 
           <div className="flex items-center gap-0.5 md:hidden">
             {/* Quick Jump to Games & 1v1 Duels */}
@@ -208,10 +271,10 @@ export function Home() {
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -16 }}
               onClick={handleTapNewPosts}
-              className="fixed top-16 left-1/2 md:left-[calc(50%+112px)] lg:left-[calc(50%+128px)] xl:left-[calc(50%+136px)] z-30 flex min-h-[38px] -translate-x-1/2 items-center gap-1.5 rounded-full bg-brand-gradient px-4 py-1.5 text-xs font-bold text-white shadow-brand-glow cursor-pointer"
+              className="fixed top-16 left-1/2 md:left-[calc(50%+112px)] lg:left-[calc(50%+128px)] xl:left-[calc(50%+136px)] z-30 flex min-h-[38px] -translate-x-1/2 items-center gap-1.5 rounded-full bg-brand-gradient px-4 py-1.5 text-xs font-bold text-white shadow-brand-glow cursor-pointer tabular-nums"
             >
               <ArrowUp size={14} strokeWidth={2.6} />
-              <span>New posts</span>
+              <span>{newPostsCount > 1 ? `${newPostsCount} new posts` : 'New post'}</span>
             </motion.button>
           )}
         </AnimatePresence>
@@ -234,6 +297,60 @@ export function Home() {
             setStoryViewerState({ groups, startIndex })
           }
         />
+
+        {/* Quick Composer Bar */}
+        <div className="px-4 pt-3 pb-1">
+          <div className="flex items-center gap-2.5 rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-2.5">
+            <button
+              type="button"
+              onClick={() => navigate('/profile')}
+              aria-label="Open your profile"
+              className="shrink-0 cursor-pointer"
+            >
+              <Avatar
+                src={profile?.avatar_url}
+                name={profile?.display_name || profile?.username || 'You'}
+                size="sm"
+              />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('/add')}
+              className="min-h-[38px] flex-1 truncate rounded-full bg-black/[0.04] dark:bg-white/[0.06] px-4 text-left text-xs sm:text-sm font-medium text-[#76768C] dark:text-[#9898B0] hover:bg-black/[0.07] dark:hover:bg-white/[0.1] transition-colors cursor-pointer"
+            >
+              {userCounty ? `What's popping in ${userCounty.split(' ')[0]}?` : "Share what's on your mind..."}
+            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigate('/add')}
+                aria-label="Post a photo"
+                title="Post photo"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#EC4899] hover:bg-[#EC4899]/10 transition-colors cursor-pointer"
+              >
+                <ImagePlus size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/studio')}
+                aria-label="Create a reel"
+                title="Create reel"
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#7C3AED] hover:bg-[#7C3AED]/10 transition-colors cursor-pointer"
+              >
+                <Clapperboard size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/mtaa')}
+                aria-label="Open Mtaa Hub"
+                title="Mtaa Hub"
+                className="flex xl:hidden h-9 w-9 items-center justify-center rounded-full text-amber-500 hover:bg-amber-500/10 transition-colors cursor-pointer"
+              >
+                <Store size={18} />
+              </button>
+            </div>
+          </div>
+        </div>
 
         {/* Real-time Live Now Strip & Daily Community Prompt */}
         <HomePulseCard />
@@ -263,8 +380,8 @@ export function Home() {
                 type="button"
                 role="tab"
                 aria-selected={active}
-                onClick={() => setTab(item.id)}
-                className={`relative flex min-h-[46px] items-center justify-center gap-1 px-1 text-xs sm:text-sm font-semibold transition-colors cursor-pointer truncate ${
+                onClick={() => handleSelectTab(item.id)}
+                className={`relative flex min-h-[46px] items-center justify-center gap-1 px-1 text-xs sm:text-sm font-semibold transition-colors cursor-pointer truncate whitespace-nowrap ${
                   active
                     ? 'text-[#111118] dark:text-white'
                     : 'text-[#76768C] dark:text-[#8E8EA8] hover:text-[#111118] dark:hover:text-white'
@@ -273,7 +390,11 @@ export function Home() {
                 {Icon && <Icon size={13} className={active ? 'text-[#EC4899] shrink-0' : 'shrink-0 opacity-75'} />}
                 <span className="truncate">{item.label}</span>
                 {active && (
-                  <span className="absolute bottom-0 left-3 right-3 h-[2.5px] rounded-full bg-brand-gradient" />
+                  <motion.span
+                    layoutId="home-feed-tab-indicator"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="absolute bottom-0 left-3 right-3 h-[2.5px] rounded-full bg-brand-gradient"
+                  />
                 )}
               </button>
             );
@@ -284,17 +405,29 @@ export function Home() {
         <main className="flex-1">
           {loading ? (
             <div className="divide-y divide-black/6 dark:divide-white/8">
-              {Array.from({ length: 2 }).map((_, idx) => (
-                <div key={idx} className="p-4 space-y-3 animate-pulse">
-                  <div className="flex items-center gap-3">
-                    <div className="h-9 w-9 rounded-full bg-black/8 dark:bg-white/10" />
-                    <div className="space-y-1.5">
-                      <div className="h-3 w-28 rounded bg-black/8 dark:bg-white/10" />
-                      <div className="h-2.5 w-20 rounded bg-black/6 dark:bg-white/8" />
+              {Array.from({ length: 3 }).map((_, idx) => (
+                <div key={idx} className="p-4 space-y-3 animate-pulse bg-white dark:bg-[#0B0B12]">
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-3">
+                      <div className="h-9 w-9 rounded-full bg-black/8 dark:bg-white/10" />
+                      <div className="space-y-1.5">
+                        <div className="h-3 w-28 rounded bg-black/8 dark:bg-white/10" />
+                        <div className="h-2.5 w-20 rounded bg-black/6 dark:bg-white/8" />
+                      </div>
                     </div>
+                    <div className="h-5 w-5 rounded-full bg-black/6 dark:bg-white/8" />
                   </div>
                   <div className="aspect-[4/5] w-full rounded-2xl bg-black/8 dark:bg-white/8" />
+                  <div className="flex items-center justify-between pt-1">
+                    <div className="flex gap-3">
+                      <div className="h-6 w-6 rounded-full bg-black/8 dark:bg-white/10" />
+                      <div className="h-6 w-6 rounded-full bg-black/8 dark:bg-white/10" />
+                      <div className="h-6 w-6 rounded-full bg-black/8 dark:bg-white/10" />
+                    </div>
+                    <div className="h-6 w-6 rounded-full bg-black/8 dark:bg-white/10" />
+                  </div>
                   <div className="h-3 w-24 rounded bg-black/8 dark:bg-white/10" />
+                  <div className="h-3 w-3/4 rounded bg-black/6 dark:bg-white/8" />
                 </div>
               ))}
             </div>
@@ -370,14 +503,31 @@ export function Home() {
                 />
               ))}
 
-              <div ref={sentinelRef} className="py-6 flex items-center justify-center">
+              <div ref={sentinelRef} className="py-6 flex flex-col items-center justify-center gap-2">
                 {loadingMore ? (
                   <Loader2 className="h-5 w-5 animate-spin text-[#EC4899]" />
-                ) : !hasMore ? (
-                  <p className="text-xs text-[#76768C] dark:text-[#8E8EA8]">
-                    You&apos;re all caught up 🔥
-                  </p>
-                ) : null}
+                ) : hasMore ? (
+                  <button
+                    type="button"
+                    onClick={() => void loadMore()}
+                    className="rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-4 py-2 text-xs font-semibold text-[#525266] dark:text-[#B4B4C7] hover:border-[#EC4899]/50 hover:text-[#111118] dark:hover:text-white transition-colors cursor-pointer"
+                  >
+                    Load more posts
+                  </button>
+                ) : (
+                  <div className="text-center space-y-2">
+                    <p className="text-xs font-medium text-[#76768C] dark:text-[#8E8EA8]">
+                      You&apos;re all caught up
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleManualRefresh}
+                      className="text-xs font-bold text-[#EC4899] hover:underline cursor-pointer"
+                    >
+                      Check for new posts
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -386,6 +536,23 @@ export function Home() {
 
         <HomeRightRail />
       </div>
+
+      {/* Floating Back-to-Top Button */}
+      <AnimatePresence>
+        {showScrollTop && !storyViewerState && !activeCommentsPost && (
+          <motion.button
+            type="button"
+            initial={{ opacity: 0, scale: 0.85, y: 12 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.85, y: 12 }}
+            onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+            aria-label="Scroll back to top"
+            className="fixed right-4 bottom-20 md:bottom-6 xl:right-8 z-30 flex h-11 w-11 items-center justify-center rounded-full border border-black/10 dark:border-white/15 bg-white/95 dark:bg-[#15151F]/95 text-[#111118] dark:text-white shadow-lg backdrop-blur-md hover:border-[#EC4899]/60 transition-colors cursor-pointer"
+          >
+            <ArrowUp size={18} />
+          </motion.button>
+        )}
+      </AnimatePresence>
 
       {!storyViewerState && <BottomNav />}
 

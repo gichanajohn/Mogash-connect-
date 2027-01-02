@@ -8,7 +8,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { GradientButton } from '../../components/GradientButton';
 import { LoungeDeckView } from '../../components/dating/LoungeDeckView';
@@ -26,10 +26,13 @@ import {
 } from '../../hooks/useDating';
 import { usePresence, usePresenceHeartbeat } from '../../hooks/usePresence';
 import { useToast } from '../../hooks/useToast';
+import { copyTextSafe } from '../../lib/clipboard';
 import { DATING_INTENT_OPTIONS, DATING_REPORT_REASONS } from '../../lib/datingConstants';
 import { computeLoungeAffinity } from '../../lib/loungeAffinity';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { DatingProfile, LoungeMember } from '../../lib/types';
+
+const LOUNGE_VIEW_MODE_KEY = 'tc_lounge_view_mode';
 
 interface DiscoverProps {
   myDatingProfile: DatingProfile | null;
@@ -60,12 +63,21 @@ export function Discover({
   const memberIds = useMemo(() => members.map((m) => m.user_id), [members]);
   const { getStatus } = usePresence(memberIds);
 
-  const [viewMode, setViewMode] = useState<ViewMode>('spotlight');
+  const [viewMode, setViewMode] = useState<ViewMode>(() => {
+    try {
+      const saved = window.localStorage.getItem(LOUNGE_VIEW_MODE_KEY);
+      if (saved === 'spotlight' || saved === 'deck' || saved === 'gallery') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'spotlight';
+  });
   const [sortMode, setSortMode] = useState<SortMode>('affinity');
   const [genderFilter, setGenderFilter] = useState<GenderFilter>('all');
   const [intentFilter, setIntentFilter] = useState<IntentFilter>('all');
   const [activeOnly, setActiveOnly] = useState(false);
   const [sameCountyOnly, setSameCountyOnly] = useState(false);
+  const [savedOnly, setSavedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   const [selectedMember, setSelectedMember] = useState<LoungeMember | null>(null);
@@ -75,6 +87,41 @@ export function Discover({
   const [reportTarget, setReportTarget] = useState<LoungeMember | null>(null);
   const [reportReason, setReportReason] = useState<string>(DATING_REPORT_REASONS[0]);
   const [reportBusy, setReportBusy] = useState(false);
+
+  const [blockTarget, setBlockTarget] = useState<LoungeMember | null>(null);
+  const [blockBusy, setBlockBusy] = useState(false);
+
+  const handleSetViewMode = useCallback((mode: ViewMode) => {
+    setViewMode(mode);
+    try {
+      window.localStorage.setItem(LOUNGE_VIEW_MODE_KEY, mode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!selectedMember && !reportTarget && !blockTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (reportTarget) {
+        if (!reportBusy) {
+          setReportTarget(null);
+          setReportReason(DATING_REPORT_REASONS[0]);
+        }
+        return;
+      }
+      if (blockTarget) {
+        if (!blockBusy) setBlockTarget(null);
+        return;
+      }
+      if (selectedMember) {
+        setSelectedMember(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [blockBusy, blockTarget, reportBusy, reportTarget, selectedMember]);
 
   const myCounty = profile?.county?.trim().toLowerCase() ?? '';
 
@@ -111,6 +158,7 @@ export function Discover({
       if (genderFilter !== 'all' && member.gender !== genderFilter) return false;
       if (intentFilter !== 'all' && member.intent !== intentFilter) return false;
       if (activeOnly && !presence?.isActiveNow) return false;
+      if (savedOnly && !favoriteIds.has(member.user_id)) return false;
       if (sameCountyOnly && myCounty && (member.county ?? '').trim().toLowerCase() !== myCounty) {
         return false;
       }
@@ -159,10 +207,12 @@ export function Discover({
   }, [
     activeOnly,
     enrichedAll,
+    favoriteIds,
     genderFilter,
     intentFilter,
     myCounty,
     sameCountyOnly,
+    savedOnly,
     searchQuery,
     sortMode,
   ]);
@@ -172,10 +222,16 @@ export function Discover({
     [enrichedAll]
   );
 
+  const savedInDirectoryCount = useMemo(
+    () => enrichedAll.filter((item) => favoriteIds.has(item.member.user_id)).length,
+    [enrichedAll, favoriteIds]
+  );
+
   const hasActiveFilters =
     genderFilter !== 'all' ||
     intentFilter !== 'all' ||
     activeOnly ||
+    savedOnly ||
     sameCountyOnly ||
     searchQuery.trim().length > 0;
 
@@ -183,6 +239,7 @@ export function Discover({
     setGenderFilter('all');
     setIntentFilter('all');
     setActiveOnly(false);
+    setSavedOnly(false);
     setSameCountyOnly(false);
     setSearchQuery('');
   };
@@ -277,36 +334,42 @@ export function Discover({
 
   const handleCopyHandle = useCallback(
     async (member: LoungeMember) => {
-      try {
-        await navigator.clipboard.writeText(`@${member.username}`);
+      const ok = await copyTextSafe(`@${member.username}`);
+      if (ok) {
         showToast(`Copied @${member.username}`, 'success');
-      } catch {
+      } else {
         showToast(`@${member.username}`, 'info');
       }
     },
     [showToast]
   );
 
-  const handleBlock = useCallback(
-    async (member: LoungeMember) => {
-      if (!user || !isSupabaseConfigured) return;
-      setSelectedMember(null);
-      removeMember(member.user_id);
-      try {
-        const { error: blockErr } = await supabase.from('blocks').insert({
-          blocker_id: user.id,
-          blocked_id: member.user_id,
-        });
-        if (blockErr && !String(blockErr.message).toLowerCase().includes('duplicate')) {
-          throw blockErr;
-        }
-        showToast(`Blocked @${member.username}`, 'info');
-      } catch {
-        showToast('Could not block user right now.', 'error');
+  const handleRequestBlock = useCallback((member: LoungeMember) => {
+    setBlockTarget(member);
+  }, []);
+
+  const handleConfirmBlock = useCallback(async () => {
+    if (!user || !isSupabaseConfigured || !blockTarget || blockBusy) return;
+    const member = blockTarget;
+    setBlockBusy(true);
+    try {
+      const { error: blockErr } = await supabase.from('blocks').insert({
+        blocker_id: user.id,
+        blocked_id: member.user_id,
+      });
+      if (blockErr && !String(blockErr.message).toLowerCase().includes('duplicate')) {
+        throw blockErr;
       }
-    },
-    [removeMember, showToast, user]
-  );
+      removeMember(member.user_id);
+      setBlockTarget(null);
+      setSelectedMember(null);
+      showToast(`Blocked @${member.username}`, 'info');
+    } catch {
+      showToast('Could not block user right now.', 'error');
+    } finally {
+      setBlockBusy(false);
+    }
+  }, [blockBusy, blockTarget, removeMember, showToast, user]);
 
   const handleSubmitReport = async () => {
     if (!user || !reportTarget || !isSupabaseConfigured || reportBusy) return;
@@ -320,6 +383,7 @@ export function Discover({
       if (repErr) throw repErr;
       removeMember(reportTarget.user_id);
       setReportTarget(null);
+      setReportReason(DATING_REPORT_REASONS[0]);
       setSelectedMember(null);
       showToast('Report submitted. Thank you for keeping the Lounge respectful.', 'success');
     } catch {
@@ -366,32 +430,45 @@ export function Discover({
           </p>
         </div>
 
-        <div
-          role="group"
-          aria-label="View layout"
-          className="flex shrink-0 items-center rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#14141D] p-0.5"
-        >
-          {(
-            [
-              { id: 'spotlight', icon: Square, label: 'Spotlight view' },
-              { id: 'deck', icon: Layers, label: 'Interactive deck view' },
-              { id: 'gallery', icon: LayoutGrid, label: 'Gallery view' },
-            ] as const
-          ).map(({ id, icon: Icon, label }) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setViewMode(id)}
-              aria-label={label}
-              className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors cursor-pointer ${
-                viewMode === id
-                  ? 'bg-[#111118] text-white dark:bg-[#F3D98B] dark:text-[#111118]'
-                  : 'text-[#76768C] hover:text-[#111118] dark:hover:text-white'
-              }`}
-            >
-              <Icon size={14} />
-            </button>
-          ))}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            disabled={loading}
+            aria-label="Refresh Lounge"
+            className="flex h-10 w-10 items-center justify-center rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#14141D] text-[#76768C] hover:text-[#111118] dark:hover:text-white disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+          </button>
+
+          <div
+            role="group"
+            aria-label="View layout"
+            className="flex shrink-0 items-center rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#14141D] p-0.5"
+          >
+            {(
+              [
+                { id: 'spotlight', icon: Square, label: 'Spotlight view' },
+                { id: 'deck', icon: Layers, label: 'Interactive deck view' },
+                { id: 'gallery', icon: LayoutGrid, label: 'Gallery view' },
+              ] as const
+            ).map(({ id, icon: Icon, label }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => handleSetViewMode(id)}
+                aria-label={label}
+                aria-pressed={viewMode === id}
+                className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                  viewMode === id
+                    ? 'bg-[#111118] text-white dark:bg-[#F3D98B] dark:text-[#111118]'
+                    : 'text-[#76768C] hover:text-[#111118] dark:hover:text-white'
+                }`}
+              >
+                <Icon size={14} />
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -545,6 +622,20 @@ export function Discover({
           >
             Online now
           </button>
+
+          {(savedInDirectoryCount > 0 || savedOnly) && (
+            <button
+              type="button"
+              onClick={() => setSavedOnly((v) => !v)}
+              className={`min-h-[36px] shrink-0 rounded-full px-3.5 text-xs font-semibold transition-colors cursor-pointer tabular-nums ${
+                savedOnly
+                  ? 'border border-[#D4AF37]/60 bg-[#D4AF37]/14 text-[#8F6500] dark:text-[#F3D98B]'
+                  : 'border border-black/10 dark:border-white/10 bg-white dark:bg-[#14141D] text-[#525266] dark:text-[#B4B4C7]'
+              }`}
+            >
+              Saved ({savedInDirectoryCount})
+            </button>
+          )}
 
           {myCounty && (
             <button
@@ -704,9 +795,52 @@ export function Discover({
             setSelectedMember(null);
             navigate(`/profile/${m.user_id}`);
           }}
-          onBlock={handleBlock}
-          onReport={setReportTarget}
+          onBlock={handleRequestBlock}
+          onReport={(m) => {
+            setReportReason(DATING_REPORT_REASONS[0]);
+            setReportTarget(m);
+          }}
         />
+      )}
+
+      {/* Block Confirmation Modal */}
+      {blockTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Block ${blockTarget.display_name}`}
+          onClick={() => !blockBusy && setBlockTarget(null)}
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[380px] rounded-3xl border border-white/12 bg-white dark:bg-[#14141D] p-5 space-y-4 shadow-2xl text-center"
+          >
+            <h3 className="font-editorial text-2xl font-semibold">
+              Block {blockTarget.display_name}?
+            </h3>
+            <p className="text-xs text-[#525266] dark:text-[#B4B4C7] leading-relaxed">
+              They will be hidden from your Lounge and will not be able to message you. You can unblock them anytime in Safety.
+            </p>
+            <div className="flex gap-2.5">
+              <GradientButton
+                variant="secondary"
+                disabled={blockBusy}
+                onClick={() => setBlockTarget(null)}
+              >
+                Cancel
+              </GradientButton>
+              <button
+                type="button"
+                disabled={blockBusy}
+                onClick={() => void handleConfirmBlock()}
+                className="min-h-[48px] w-full rounded-full bg-rose-600 px-5 text-sm font-semibold text-white hover:bg-rose-500 cursor-pointer disabled:opacity-60"
+              >
+                {blockBusy ? 'Blocking…' : 'Block'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Report Modal */}
@@ -715,7 +849,12 @@ export function Discover({
           role="dialog"
           aria-modal="true"
           aria-label={`Report ${reportTarget.display_name}`}
-          onClick={() => setReportTarget(null)}
+          onClick={() => {
+            if (!reportBusy) {
+              setReportTarget(null);
+              setReportReason(DATING_REPORT_REASONS[0]);
+            }
+          }}
           className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-4"
         >
           <div
@@ -728,9 +867,13 @@ export function Discover({
               </h3>
               <button
                 type="button"
-                onClick={() => setReportTarget(null)}
+                disabled={reportBusy}
+                onClick={() => {
+                  setReportTarget(null);
+                  setReportReason(DATING_REPORT_REASONS[0]);
+                }}
                 aria-label="Close report"
-                className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -754,7 +897,14 @@ export function Discover({
             </div>
 
             <div className="flex gap-2.5">
-              <GradientButton variant="secondary" onClick={() => setReportTarget(null)}>
+              <GradientButton
+                variant="secondary"
+                disabled={reportBusy}
+                onClick={() => {
+                  setReportTarget(null);
+                  setReportReason(DATING_REPORT_REASONS[0]);
+                }}
+              >
                 Cancel
               </GradientButton>
               <GradientButton onClick={handleSubmitReport} loading={reportBusy}>

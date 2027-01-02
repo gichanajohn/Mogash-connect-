@@ -23,6 +23,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { useAuth } from '../../hooks/useAuth';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useIsAdmin } from '../../hooks/useIsAdmin';
 import { useMusicStatus } from '../../hooks/useMusicStatus';
 import { useToast } from '../../hooks/useToast';
@@ -178,8 +179,6 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
     };
   }, [photoSrc]);
 
-  if (!open) return null;
-
   const resetDraftCache = () => {
     cachedBlobRef.current = null;
     cachedUploadUrlRef.current = null;
@@ -214,6 +213,16 @@ export function StoryCreator({ open, onClose, onPublished }: StoryCreatorProps) 
     setComparingOriginal(false);
     onClose();
   };
+
+  useEscapeKey(open && !musicPickerOpen && !cfManagerOpen && !liveCameraOpen && !publishing, () => {
+    if (stickerDrawerOpen) {
+      setStickerDrawerOpen(false);
+      return;
+    }
+    resetAndClose();
+  });
+
+  if (!open) return null;
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

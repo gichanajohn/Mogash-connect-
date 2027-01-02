@@ -1,5 +1,5 @@
 import { ArrowLeft, BookmarkPlus, History, RefreshCw, Star } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BottomNav } from '../components/BottomNav';
 import { GradientButton } from '../components/GradientButton';
@@ -18,6 +18,7 @@ export function StoryArchive() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [audienceFilter, setAudienceFilter] = useState<'all' | 'everyone' | 'close_friends'>('all');
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [highlightStory, setHighlightStory] = useState<StoryItem | null>(null);
 
@@ -66,33 +67,102 @@ export function StoryArchive() {
     setViewerIndex(index);
   };
 
-  const viewerGroup: StoryGroup | null =
-    viewerIndex !== null && user && stories[viewerIndex]
-      ? {
-          user_id: user.id,
-          username: profile?.username || 'you',
-          display_name: profile?.display_name || 'Your archive',
-          avatar_url: profile?.avatar_url ?? null,
-          is_verified: Boolean(profile?.is_verified),
-          stories: [stories[viewerIndex]],
-          hasUnviewed: false,
-        }
-      : null;
+  const closeFriendsCount = useMemo(
+    () => stories.filter((s) => s.audience === 'close_friends').length,
+    [stories]
+  );
+
+  const filteredStories = useMemo(() => {
+    if (audienceFilter === 'all') return stories;
+    return stories.filter((s) => s.audience === audienceFilter);
+  }, [audienceFilter, stories]);
+
+  const archiveGroups: StoryGroup[] = useMemo(() => {
+    if (!user) return [];
+    return filteredStories.map((st) => ({
+      user_id: user.id,
+      username: profile?.username || 'you',
+      display_name: profile?.display_name || 'Your archive',
+      avatar_url: profile?.avatar_url ?? null,
+      is_verified: Boolean(profile?.is_verified),
+      stories: [st],
+      hasUnviewed: false,
+    }));
+  }, [filteredStories, profile?.avatar_url, profile?.display_name, profile?.is_verified, profile?.username, user]);
+
+  const currentYear = new Date().getFullYear();
+  const nowMs = Date.now();
 
   return (
     <MobileShell withBottomNavPadding>
       <div className="flex flex-1 flex-col pb-8">
-        <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 backdrop-blur-md">
-          <button
-            type="button"
-            onClick={() => navigate(-1)}
-            aria-label="Go back"
-            className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
-          >
-            <ArrowLeft size={20} />
-          </button>
-          <h1 className="font-display text-base font-bold">Story Archive</h1>
-          <div className="w-11" aria-hidden="true" />
+        <header className="sticky top-0 z-30 border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 backdrop-blur-md">
+          <div className="flex h-14 items-center justify-between">
+            <button
+              type="button"
+              onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/profile'))}
+              aria-label="Go back"
+              className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <ArrowLeft size={20} />
+            </button>
+            <div className="text-center">
+              <h1 className="font-display text-base font-bold">Story Archive</h1>
+              {!loading && stories.length > 0 && (
+                <p className="text-[10px] font-medium text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                  {stories.length} {stories.length === 1 ? 'story' : 'stories'}
+                </p>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadArchive()}
+              disabled={loading}
+              aria-label="Refresh story archive"
+              className="flex h-10 w-10 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw size={16} className={loading ? 'animate-spin text-[#EC4899]' : ''} />
+            </button>
+          </div>
+
+          {!loading && stories.length > 0 && (
+            <div role="tablist" aria-label="Filter stories" className="grid grid-cols-3 border-t border-black/5 dark:border-white/6">
+              {(
+                [
+                  { id: 'all', label: `All (${stories.length})` },
+                  { id: 'everyone', label: `Public (${stories.length - closeFriendsCount})` },
+                  { id: 'close_friends', label: `Close (${closeFriendsCount})` },
+                ] as const
+              ).map((tab) => {
+                const selected = audienceFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => {
+                      setAudienceFilter(tab.id);
+                      setViewerIndex(null);
+                    }}
+                    className={`relative min-h-[38px] text-[11px] font-bold transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                      selected
+                        ? 'text-[#111118] dark:text-white'
+                        : 'text-[#76768C] dark:text-[#9898B0] hover:text-[#111118] dark:hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                    {selected && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute bottom-0 left-4 right-4 h-[2px] rounded-full bg-brand-gradient"
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </header>
 
         <main className="flex-1 p-3">
@@ -125,13 +195,27 @@ export function StoryArchive() {
                 Every story you post is saved here automatically so you can rewatch or pin them to Highlights anytime.
               </p>
             </div>
+          ) : filteredStories.length === 0 ? (
+            <div className="m-4 rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center space-y-3">
+              <p className="font-display text-base font-bold">No stories in this filter</p>
+              <GradientButton
+                variant="secondary"
+                fullWidth={false}
+                onClick={() => setAudienceFilter('all')}
+              >
+                Show all stories
+              </GradientButton>
+            </div>
           ) : (
             <div className="grid grid-cols-3 gap-1.5">
-              {stories.map((st, idx) => {
-                const dateLabel = new Date(st.created_at).toLocaleDateString('en-KE', {
+              {filteredStories.map((st, idx) => {
+                const created = new Date(st.created_at);
+                const dateLabel = created.toLocaleDateString('en-KE', {
                   month: 'short',
                   day: 'numeric',
+                  ...(created.getFullYear() !== currentYear ? { year: 'numeric' } : {}),
                 });
+                const isLiveNow = new Date(st.expires_at).getTime() > nowMs;
                 return (
                   <div
                     key={st.id}
@@ -151,12 +235,12 @@ export function StoryArchive() {
                       />
                     </button>
 
-                    <div className="pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-black/65 to-transparent p-1.5 flex items-center justify-between">
-                      <span className="rounded-md bg-black/50 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums">
-                        {dateLabel}
+                    <div className="pointer-events-none absolute inset-x-0 top-0 bg-gradient-to-b from-black/65 to-transparent p-1.5 flex items-center justify-between gap-1">
+                      <span className="rounded-md bg-black/50 px-1.5 py-0.5 text-[10px] font-bold text-white tabular-nums truncate">
+                        {isLiveNow ? 'Live' : dateLabel}
                       </span>
                       {st.audience === 'close_friends' && (
-                        <span className="flex h-5 w-5 items-center justify-center rounded-full bg-emerald-500 text-white">
+                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white">
                           <Star size={10} className="fill-white" />
                         </span>
                       )}
@@ -180,10 +264,10 @@ export function StoryArchive() {
 
       <BottomNav />
 
-      {viewerGroup && (
+      {viewerIndex !== null && archiveGroups[viewerIndex] && (
         <StoryViewer
-          groups={[viewerGroup]}
-          initialGroupIndex={0}
+          groups={archiveGroups}
+          initialGroupIndex={viewerIndex}
           onClose={() => setViewerIndex(null)}
           onStoryDeleted={loadArchive}
         />

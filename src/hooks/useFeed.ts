@@ -1,7 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getCached, setCached } from '../lib/cache';
+import {
+  getCachedOffline,
+  isLikelyNetworkError,
+  isOfflineNow,
+  setCached,
+} from '../lib/cache';
 import { CURATED_FEED_POSTS } from '../lib/feedSeedData';
 import { deleteMedia } from '../lib/mediaDelete';
+import {
+  enqueueOfflineAction,
+  getPendingLikesMap,
+  getPendingSavesMap,
+} from '../lib/offlineQueue';
 import { getAllSeedFeedPosts } from '../lib/seedUsers200';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { FeedPost } from '../lib/types';
@@ -13,7 +23,51 @@ export type FeedTab = 'for_you' | 'following' | 'trending' | 'county';
 
 const PAGE_SIZE = 10;
 const SMART_POOL_SIZE = 36;
-const FEED_CACHE_MAX_AGE = 5 * 60 * 1000;
+const FEED_CACHE_SIZE = 25;
+const HIDDEN_POSTS_KEY = 'tc_hidden_post_ids';
+const FEED_TAB_KEY = 'tc_home_feed_tab';
+
+export function getSavedFeedTab(): FeedTab {
+  try {
+    const raw = localStorage.getItem(FEED_TAB_KEY);
+    if (raw === 'for_you' || raw === 'following' || raw === 'trending' || raw === 'county') {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'for_you';
+}
+
+export function saveFeedTab(nextTab: FeedTab): void {
+  try {
+    localStorage.setItem(FEED_TAB_KEY, nextTab);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function getHiddenPostIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(HIDDEN_POSTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function persistHiddenPostId(postId: string): void {
+  try {
+    const current = getHiddenPostIds();
+    current.add(postId);
+    const trimmed = Array.from(current).slice(-150);
+    localStorage.setItem(HIDDEN_POSTS_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const FEED_POST_SELECT =
   'id, user_id, class_id, media_url, media, caption, location, is_reel, comments_off, hide_likes, pinned, is_verified, saved_by_me, created_at, username, display_name, avatar_url, county, likes_count, comments_count, liked_by_me';
@@ -37,14 +91,15 @@ function scorePostForRanking(
   const comments = Math.max(0, Number(post.comments_count ?? 0));
   const engagement = likes * 2 + comments * 4;
 
-  if (mode === 'trending') {
-    return engagement * 10 + (post.is_verified ? 15 : 0);
-  }
-
   const createdMs = new Date(post.created_at).getTime();
   const ageHours = Number.isFinite(createdMs)
     ? Math.max(0, (Date.now() - createdMs) / 3_600_000)
     : 72;
+
+  if (mode === 'trending') {
+    const freshTrending = engagement / Math.pow(ageHours + 6, 0.35);
+    return freshTrending * 10 + (post.is_verified ? 6 : 0) + (post.is_boosted ? 12 : 0);
+  }
 
   // Exponential-style recency decay keeps fresh drops near the top while letting viral posts shine
   const recencyScore = 100 / Math.pow(ageHours + 2, 0.72);
@@ -99,28 +154,64 @@ export function useFeed(tab: FeedTab) {
   const viewerCounty = profile?.county?.trim() || null;
   const { showToast } = useToast();
 
+  const applyPendingOverlays = useCallback((items: FeedPost[], uid: string): FeedPost[] => {
+    const pendingLikes = getPendingLikesMap(uid);
+    const pendingSaves = getPendingSavesMap(uid);
+    if (pendingLikes.size === 0 && pendingSaves.size === 0) return items;
+    return items.map((p) => {
+      let next = p;
+      if (pendingLikes.has(p.id)) {
+        const wantLiked = pendingLikes.get(p.id)!;
+        if (Boolean(p.liked_by_me) !== wantLiked) {
+          next = {
+            ...next,
+            liked_by_me: wantLiked,
+            likes_count: Math.max(0, (next.likes_count ?? 0) + (wantLiked ? 1 : -1)),
+          };
+        }
+      }
+      if (pendingSaves.has(p.id)) {
+        const wantSaved = pendingSaves.get(p.id)!;
+        if (Boolean(p.saved_by_me) !== wantSaved) {
+          next = { ...next, saved_by_me: wantSaved };
+        }
+      }
+      return next;
+    });
+  }, []);
+
   const cachedInit = userId
-    ? getCached<FeedPost[]>(`feed_${userId}_${tab}`, FEED_CACHE_MAX_AGE)
+    ? getCachedOffline<FeedPost[]>(`feed_${userId}_${tab}`)
     : null;
 
-  const [posts, setPosts] = useState<FeedPost[]>(() => cachedInit ?? []);
+  const [posts, setPosts] = useState<FeedPost[]>(() => {
+    const hidden = getHiddenPostIds();
+    const filtered = (cachedInit ?? []).filter((p) => !hidden.has(p.id));
+    return userId ? applyPendingOverlays(filtered, userId) : filtered;
+  });
   const [loading, setLoading] = useState(!cachedInit);
   const [loadingMore, setLoadingMore] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [hasNewPosts, setHasNewPosts] = useState(false);
+  const [newPostsCount, setNewPostsCount] = useState(0);
 
-  const pageRef = useRef(0);
+  const nextOffsetRef = useRef(0);
   const postsRef = useRef<FeedPost[]>([]);
+  const blockedIdsRef = useRef<Set<string>>(new Set());
+  const followingIdsRef = useRef<Set<string>>(new Set());
   postsRef.current = posts;
 
   const fetchPage = useCallback(
-    async (pageIndex: number, mode: 'initial' | 'more' | 'refresh') => {
+    async (offset: number, mode: 'initial' | 'more' | 'refresh') => {
+      const hiddenIds = getHiddenPostIds();
+
       if (!isSupabaseConfigured || !userId) {
         const localPosts = getLocalFeedPosts();
         const seedFallback = getAllSeedFeedPosts().slice(0, 30);
-        const allFallback = [...localPosts, ...CURATED_FEED_POSTS, ...seedFallback];
+        const allFallback = [...localPosts, ...CURATED_FEED_POSTS, ...seedFallback].filter(
+          (p) => !hiddenIds.has(p.id)
+        );
         setPosts(rankWithDiversity(allFallback, tab, viewerCounty));
         setLoading(false);
         setRefreshing(false);
@@ -130,16 +221,26 @@ export function useFeed(tab: FeedTab) {
 
       const cachedFeed =
         mode === 'initial'
-          ? getCached<FeedPost[]>(`feed_${userId}_${tab}`, FEED_CACHE_MAX_AGE)
+          ? getCachedOffline<FeedPost[]>(`feed_${userId}_${tab}`)
           : null;
 
       if (mode === 'initial') {
-        if (cachedFeed && cachedFeed.length > 0) {
-          setPosts(cachedFeed);
+        const filteredCached = applyPendingOverlays(
+          cachedFeed?.filter((p) => !hiddenIds.has(p.id)) ?? [],
+          userId
+        );
+        if (filteredCached.length > 0) {
+          setPosts(filteredCached);
           setLoading(false);
         } else if (postsRef.current.length === 0) {
           setLoading(true);
         }
+      }
+      if (isOfflineNow()) {
+        setLoading(false);
+        setLoadingMore(false);
+        setRefreshing(false);
+        return;
       }
       if (mode === 'more') setLoadingMore(true);
       if (mode === 'refresh') setRefreshing(true);
@@ -154,6 +255,7 @@ export function useFeed(tab: FeedTab) {
         ]);
 
         const blockedIds = new Set((blockRows ?? []).map((b) => String(b.blocked_id)));
+        blockedIdsRef.current = blockedIds;
 
         let query = supabase
           .from('feed_posts')
@@ -169,6 +271,7 @@ export function useFeed(tab: FeedTab) {
 
         if (tab === 'following') {
           const followingIds = (followingRes.data ?? []).map((f) => String(f.following_id));
+          followingIdsRef.current = new Set(followingIds);
           const allowedIds = Array.from(new Set([userId, ...followingIds])).filter(
             (id) => !blockedIds.has(id)
           );
@@ -187,14 +290,14 @@ export function useFeed(tab: FeedTab) {
           query = query.ilike('county', viewerCounty);
         }
 
-        const isSmartInitial = pageIndex === 0 && (tab === 'for_you' || tab === 'trending');
+        const isSmartInitial = offset === 0 && (tab === 'for_you' || tab === 'trending');
         const batchSize = isSmartInitial ? SMART_POOL_SIZE : PAGE_SIZE;
-        const from = isSmartInitial ? 0 : pageIndex * PAGE_SIZE;
+        const from = offset;
         const to = from + batchSize - 1;
 
         const [{ data, error: fetchError }, boostedRes] = await Promise.all([
           query.range(from, to),
-          pageIndex === 0 && tab === 'for_you'
+          offset === 0 && tab === 'for_you'
             ? supabase.rpc('boosted_posts', { lim: 3 })
             : Promise.resolve({ data: null, error: null }),
         ]);
@@ -204,20 +307,23 @@ export function useFeed(tab: FeedTab) {
         }
 
         const rawRows = (data ?? []) as FeedPost[];
-        const cleanRows = rawRows.filter((row) => !blockedIds.has(row.user_id));
+        const cleanRows = rawRows.filter(
+          (row) => !blockedIds.has(row.user_id) && !hiddenIds.has(row.id)
+        );
 
         const boostedRows: FeedPost[] =
           !boostedRes.error && Array.isArray(boostedRes.data)
             ? (boostedRes.data as FeedPost[])
-                .filter((row) => !blockedIds.has(row.user_id))
+                .filter((row) => !blockedIds.has(row.user_id) && !hiddenIds.has(row.id))
                 .map((row) => ({ ...row, is_boosted: true }))
             : [];
 
-        setHasMore(isSmartInitial ? rawRows.length >= SMART_POOL_SIZE : rawRows.length === PAGE_SIZE);
-        pageRef.current = isSmartInitial ? Math.floor(rawRows.length / PAGE_SIZE) - 1 : pageIndex;
-        if (pageRef.current < 0) pageRef.current = 0;
+        setHasMore(rawRows.length >= batchSize);
+        nextOffsetRef.current = from + rawRows.length;
 
-        const localPosts = tab === 'county' ? [] : getLocalFeedPosts();
+        const localPosts = (tab === 'county' ? [] : getLocalFeedPosts()).filter(
+          (p) => !hiddenIds.has(p.id)
+        );
 
         if (mode === 'more') {
           requestProfileStyles(cleanRows.map((p) => p.user_id));
@@ -232,7 +338,9 @@ export function useFeed(tab: FeedTab) {
         } else {
           let combined = [...localPosts, ...boostedRows, ...cleanRows];
           if (combined.length === 0 && tab !== 'county' && tab !== 'following') {
-            combined = [...CURATED_FEED_POSTS, ...getAllSeedFeedPosts().slice(0, 24)];
+            combined = [...CURATED_FEED_POSTS, ...getAllSeedFeedPosts().slice(0, 24)].filter(
+              (p) => !hiddenIds.has(p.id)
+            );
           }
           const seen = new Set<string>();
           const deduped: FeedPost[] = [];
@@ -242,25 +350,33 @@ export function useFeed(tab: FeedTab) {
               deduped.push(item);
             }
           }
-          const ranked = rankWithDiversity(deduped, tab, viewerCounty);
+          const ranked = applyPendingOverlays(
+            rankWithDiversity(deduped, tab, viewerCounty),
+            userId
+          );
           requestProfileStyles(ranked.map((p) => p.user_id));
           setPosts(ranked);
-          setCached(`feed_${userId}_${tab}`, ranked.slice(0, PAGE_SIZE));
-          setHasNewPosts(false);
+          setCached(`feed_${userId}_${tab}`, ranked.slice(0, FEED_CACHE_SIZE));
+          setNewPostsCount(0);
         }
       } catch {
-        if (postsRef.current.length === 0) {
-          const localPosts = tab === 'county' ? [] : getLocalFeedPosts();
-          const fallback =
-            tab === 'county'
-              ? []
-              : [...localPosts, ...CURATED_FEED_POSTS, ...getAllSeedFeedPosts().slice(0, 24)];
-          setPosts(fallback);
-        }
         if (mode === 'more') {
           showToast('Could not load more posts right now.', 'error');
-        } else {
+        } else if (tab === 'county' || tab === 'following') {
+          if (postsRef.current.length === 0) {
+            setError('Could not load posts right now. Check your connection and try again.');
+          } else {
+            showToast('Could not refresh feed right now.', 'error');
+          }
+        } else if (postsRef.current.length === 0) {
+          const localPosts = getLocalFeedPosts().filter((p) => !hiddenIds.has(p.id));
+          const fallback = [...localPosts, ...CURATED_FEED_POSTS, ...getAllSeedFeedPosts().slice(0, 24)].filter(
+            (p) => !hiddenIds.has(p.id)
+          );
+          setPosts(fallback);
           setError(null);
+        } else {
+          showToast('Could not refresh feed right now.', 'error');
         }
       } finally {
         setLoading(false);
@@ -268,13 +384,13 @@ export function useFeed(tab: FeedTab) {
         setRefreshing(false);
       }
     },
-    [tab, userId, viewerCounty, showToast]
+    [applyPendingOverlays, tab, userId, viewerCounty, showToast]
   );
 
   useEffect(() => {
-    pageRef.current = 0;
+    nextOffsetRef.current = 0;
     setHasMore(true);
-    setHasNewPosts(false);
+    setNewPostsCount(0);
     fetchPage(0, 'initial');
   }, [fetchPage]);
 
@@ -288,11 +404,16 @@ export function useFeed(tab: FeedTab) {
         'postgres_changes',
         { event: 'INSERT', schema: 'public', table: 'posts' },
         (payload) => {
-          const newId = payload.new?.id ? String(payload.new.id) : null;
-          if (!newId) return;
+          const row = payload.new as Record<string, unknown> | undefined;
+          const newId = row?.id ? String(row.id) : null;
+          const authorId = row?.user_id ? String(row.user_id) : null;
+          if (!newId || authorId === userId) return;
+          if (authorId && blockedIdsRef.current.has(authorId)) return;
+          if (tab === 'following' && authorId && !followingIdsRef.current.has(authorId)) return;
+          if (tab === 'county') return;
           const alreadyExists = postsRef.current.some((p) => p.id === newId);
-          if (!alreadyExists) {
-            setHasNewPosts(true);
+          if (!alreadyExists && !getHiddenPostIds().has(newId)) {
+            setNewPostsCount((n) => n + 1);
           }
         }
       )
@@ -317,7 +438,7 @@ export function useFeed(tab: FeedTab) {
 
   const loadMore = useCallback(async () => {
     if (loading || loadingMore || refreshing || !hasMore) return;
-    await fetchPage(pageRef.current + 1, 'more');
+    await fetchPage(nextOffsetRef.current, 'more');
   }, [fetchPage, hasMore, loading, loadingMore, refreshing]);
 
   const toggleLike = useCallback(
@@ -344,6 +465,16 @@ export function useFeed(tab: FeedTab) {
         return;
       }
 
+      if (isOfflineNow()) {
+        enqueueOfflineAction({
+          userId: user.id,
+          type: 'like',
+          postId,
+          liked: nextLiked,
+        });
+        return;
+      }
+
       try {
         if (nextLiked) {
           const { error: likeErr } = await supabase
@@ -362,6 +493,16 @@ export function useFeed(tab: FeedTab) {
         const msg = String((err as { message?: string; code?: string })?.message ?? '');
         const code = String((err as { code?: string })?.code ?? '');
         if (postId.startsWith('b0000000-') && (code === '23503' || msg.toLowerCase().includes('foreign key'))) {
+          return;
+        }
+        if (isLikelyNetworkError(err)) {
+          enqueueOfflineAction({
+            userId: user.id,
+            type: 'like',
+            postId,
+            liked: nextLiked,
+          });
+          showToast('Saved offline — will sync when online 📡', 'info');
           return;
         }
         setPosts((prev) =>
@@ -396,6 +537,17 @@ export function useFeed(tab: FeedTab) {
         return;
       }
 
+      if (isOfflineNow()) {
+        enqueueOfflineAction({
+          userId: user.id,
+          type: 'save',
+          postId,
+          saved: nextSaved,
+        });
+        showToast(nextSaved ? 'Saved offline — will sync 🔖' : 'Removed offline — will sync', 'info');
+        return;
+      }
+
       try {
         if (nextSaved) {
           const { error: saveErr } = await supabase
@@ -421,6 +573,16 @@ export function useFeed(tab: FeedTab) {
           showToast(nextSaved ? 'Saved to bookmarks 🔖' : 'Removed from saved', 'info');
           return;
         }
+        if (isLikelyNetworkError(err)) {
+          enqueueOfflineAction({
+            userId: user.id,
+            type: 'save',
+            postId,
+            saved: nextSaved,
+          });
+          showToast('Saved offline — will sync when online 📡', 'info');
+          return;
+        }
         setPosts((prev) =>
           prev.map((p) =>
             p.id === postId ? { ...p, saved_by_me: target.saved_by_me } : p
@@ -437,6 +599,7 @@ export function useFeed(tab: FeedTab) {
   }, []);
 
   const hidePostLocal = useCallback((postId: string) => {
+    persistHiddenPostId(postId);
     setPosts((prev) => prev.filter((p) => p.id !== postId));
   }, []);
 
@@ -507,7 +670,8 @@ export function useFeed(tab: FeedTab) {
     refreshing,
     hasMore,
     error,
-    hasNewPosts,
+    hasNewPosts: newPostsCount > 0,
+    newPostsCount,
     refresh,
     loadMore,
     toggleLike,

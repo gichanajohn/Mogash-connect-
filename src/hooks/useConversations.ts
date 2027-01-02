@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { getCached, setCached, updateBadgeCounts } from '../lib/cache';
+import { getCachedOffline, isOfflineNow, setCached, updateBadgeCounts } from '../lib/cache';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { ConversationInboxItem } from '../lib/types';
 import { useAuth } from './useAuth';
 import { useToast } from './useToast';
-
-const INBOX_CACHE_MAX_AGE = 5 * 60 * 1000;
 
 export function notifyInboxRefresh() {
   if (typeof window !== 'undefined') {
@@ -29,7 +27,7 @@ export function useConversations() {
   const { showToast } = useToast();
   const cacheKey = userId ? `inbox_${userId}` : '';
   const initialCached = cacheKey
-    ? getCached<ConversationInboxItem[]>(cacheKey, INBOX_CACHE_MAX_AGE)
+    ? getCachedOffline<ConversationInboxItem[]>(cacheKey)
     : null;
 
   const [conversations, setConversations] = useState<ConversationInboxItem[]>(
@@ -49,6 +47,11 @@ export function useConversations() {
         return;
       }
 
+      if (isOfflineNow()) {
+        setLoading(false);
+        setRefreshing(false);
+        return;
+      }
       if (isRefresh) {
         setRefreshing(true);
       }
@@ -77,7 +80,7 @@ export function useConversations() {
       setLoading(false);
       return;
     }
-    const cached = getCached<ConversationInboxItem[]>(`inbox_${userId}`, INBOX_CACHE_MAX_AGE);
+    const cached = getCachedOffline<ConversationInboxItem[]>(`inbox_${userId}`);
     if (cached) {
       setConversations(cached);
       setLoading(false);

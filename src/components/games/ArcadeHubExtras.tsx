@@ -1,7 +1,8 @@
-import { Calendar, CheckCircle2, Flame, Loader2, Play, Sparkles, Trophy } from 'lucide-react';
+import { Calendar, CheckCircle2, Flame, Loader2, Play, RefreshCw, Sparkles, Trophy } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Avatar } from '../Avatar';
+import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../hooks/useToast';
 import {
   claimDailyArcadeChallenge,
@@ -26,6 +27,7 @@ interface ArcadeLeaderRow {
 
 export function ArcadeHubExtras() {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { showToast } = useToast();
   const [leaders, setLeaders] = useState<ArcadeLeaderRow[]>([]);
   const [lbLoading, setLbLoading] = useState(true);
@@ -40,58 +42,61 @@ export function ArcadeHubExtras() {
     () => getGamePersonalBest(daily.id).bestScore
   );
 
-  const hoursLeft = useMemo(() => {
+  const computeHoursLeft = () => {
     const now = new Date();
     const midnight = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
     return Math.max(1, Math.ceil((midnight - now.getTime()) / 3600000));
-  }, []);
+  };
+  const [hoursLeft, setHoursLeft] = useState(computeHoursLeft);
 
   const syncDaily = useCallback(async () => {
     setDailyStatus(getDailyArcadeLocalState());
     setDailyBestAllTime(getGamePersonalBest(daily.id).bestScore);
+    setHoursLeft(computeHoursLeft());
     const synced = await fetchDailyArcadeStatus();
     setDailyStatus(synced);
   }, [daily.id]);
+
+  const loadLeaderboard = useCallback(async () => {
+    if (!isSupabaseConfigured) {
+      setLbLoading(false);
+      return;
+    }
+    setLbLoading(true);
+    setSchemaMissing(false);
+    try {
+      const { data, error } = await supabase.rpc('get_arcade_hub_leaderboard', { p_limit: 10 });
+      if (error) {
+        setSchemaMissing(true);
+        setLeaders([]);
+      } else {
+        setLeaders((data ?? []) as ArcadeLeaderRow[]);
+      }
+    } catch {
+      setSchemaMissing(true);
+    } finally {
+      setLbLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     void syncDaily();
     const onUpdate = () => {
       void syncDaily();
     };
+    const tick = window.setInterval(() => setHoursLeft(computeHoursLeft()), 60_000);
     window.addEventListener('tc:daily-arcade-updated', onUpdate);
     window.addEventListener('focus', onUpdate);
     return () => {
+      window.clearInterval(tick);
       window.removeEventListener('tc:daily-arcade-updated', onUpdate);
       window.removeEventListener('focus', onUpdate);
     };
   }, [syncDaily]);
 
   useEffect(() => {
-    if (!isSupabaseConfigured) {
-      setLbLoading(false);
-      return;
-    }
-    let active = true;
-    void (async () => {
-      try {
-        const { data, error } = await supabase.rpc('get_arcade_hub_leaderboard', { p_limit: 10 });
-        if (!active) return;
-        if (error) {
-          setSchemaMissing(true);
-          setLeaders([]);
-        } else {
-          setLeaders((data ?? []) as ArcadeLeaderRow[]);
-        }
-      } catch {
-        if (active) setSchemaMissing(true);
-      } finally {
-        if (active) setLbLoading(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
-  }, []);
+    void loadLeaderboard();
+  }, [loadLeaderboard]);
 
   const handleClaimBonus = async () => {
     if (claimingXp) return;
@@ -220,9 +225,20 @@ export function ArcadeHubExtras() {
             <Trophy size={15} className="text-amber-500" />
             <span>Global Arcade Leaderboard</span>
           </span>
-          <span className="text-[11px] font-medium text-[#76768c] dark:text-[#9898b0]">
-            All games combined
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-medium text-[#76768c] dark:text-[#9898b0]">
+              All games combined
+            </span>
+            <button
+              type="button"
+              onClick={() => void loadLeaderboard()}
+              disabled={lbLoading}
+              aria-label="Refresh global leaderboard"
+              className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768c] hover:bg-black/6 dark:hover:bg-white/10 hover:text-[#0D0D14] dark:hover:text-white disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw size={13} className={lbLoading ? 'animate-spin' : ''} />
+            </button>
+          </div>
         </div>
 
         {lbLoading ? (
@@ -239,30 +255,40 @@ export function ArcadeHubExtras() {
           </p>
         ) : (
           <div className="space-y-1.5 max-h-[220px] overflow-y-auto pr-1">
-            {leaders.slice(0, 8).map((row, idx) => (
-              <div
-                key={row.user_id}
-                className="flex items-center justify-between gap-3 rounded-2xl bg-[#f6f6fa] dark:bg-[#0b0b12] px-3 py-2 text-xs"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span className="w-5 text-center font-extrabold tabular-nums text-[#76768c] dark:text-[#9898b0]">
-                    {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : idx + 1}
-                  </span>
-                  <Avatar src={row.avatar_url} name={row.display_name} size="sm" />
-                  <div className="min-w-0">
-                    <p className="font-bold text-[#0D0D14] dark:text-[#F6F6FB] truncate">
-                      {row.display_name}
-                    </p>
-                    <p className="text-[10px] text-[#76768c] dark:text-[#9898b0] tabular-nums">
-                      {row.games_mastered} games · {row.best_streak} best streak
-                    </p>
+            {leaders.slice(0, 8).map((row, idx) => {
+              const isMe = Boolean(user && row.user_id === user.id);
+              return (
+                <button
+                  key={row.user_id}
+                  type="button"
+                  onClick={() => navigate(`/profile/${row.user_id}`)}
+                  className={`flex w-full items-center justify-between gap-3 rounded-2xl border px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                    isMe
+                      ? 'border-[#EC4899]/45 bg-[#EC4899]/10'
+                      : 'border-transparent bg-[#f6f6fa] dark:bg-[#0b0b12] hover:border-black/10 dark:hover:border-white/12'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-5 text-center font-extrabold tabular-nums text-[#76768c] dark:text-[#9898b0]">
+                      {idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : idx + 1}
+                    </span>
+                    <Avatar src={row.avatar_url} name={row.display_name} size="sm" />
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#0D0D14] dark:text-[#F6F6FB] truncate">
+                        {row.display_name}
+                        {isMe ? ' (You)' : ''}
+                      </p>
+                      <p className="text-[10px] text-[#76768c] dark:text-[#9898b0] tabular-nums">
+                        {row.games_mastered} games · {row.best_streak} best streak
+                      </p>
+                    </div>
                   </div>
-                </div>
-                <span className="font-extrabold text-[#0D0D14] dark:text-[#F6F6FB] tabular-nums shrink-0">
-                  {Number(row.total_best_score).toLocaleString()}
-                </span>
-              </div>
-            ))}
+                  <span className="font-extrabold text-[#0D0D14] dark:text-[#F6F6FB] tabular-nums shrink-0">
+                    {Number(row.total_best_score).toLocaleString()}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         )}
       </div>

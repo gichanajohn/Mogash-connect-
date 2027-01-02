@@ -1,4 +1,4 @@
-import { Heart, Languages, Loader2, Send, ShieldAlert, Sparkles, Trash2, X } from 'lucide-react';
+import { Clock, Heart, Languages, Loader2, Send, ShieldAlert, Sparkles, Trash2, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import {
   useCallback,
@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { seedProfileStyles, useProfileStyle } from '../hooks/useProfileStyles';
 import { useToast } from '../hooks/useToast';
 import {
@@ -20,6 +21,16 @@ import {
   type ModerationResult,
   type TargetLang,
 } from '../lib/aiEngine';
+import {
+  getCachedOffline,
+  isLikelyNetworkError,
+  isOfflineNow,
+  setCached,
+} from '../lib/cache';
+import {
+  enqueueOfflineAction,
+  getPendingCommentsForPost,
+} from '../lib/offlineQueue';
 import { getSeedCommentsForPost } from '../lib/seedUsers200';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { formatTimeAgo } from '../lib/timeUtils';
@@ -60,6 +71,8 @@ export function CommentsSheet({
   const navigate = useNavigate();
   const { user, profile } = useAuth();
   const { showToast } = useToast();
+
+  useEscapeKey(Boolean(post), onClose);
 
   const [comments, setComments] = useState<PostComment[]>([]);
   const [loading, setLoading] = useState(true);
@@ -128,7 +141,43 @@ export function CommentsSheet({
       setLoading(false);
       return;
     }
-    setLoading(true);
+    const cacheKey = `comments_${postId}`;
+    const cachedComments = getCachedOffline<PostComment[]>(cacheKey) ?? [];
+    const pendingComments: PostComment[] = user
+      ? getPendingCommentsForPost(user.id, postId).map((q) => {
+          const uname = profile?.username || user.user_metadata?.username || 'you';
+          return {
+            id: q.tempId,
+            post_id: q.postId,
+            user_id: q.userId,
+            parent_id: q.parentId,
+            body: q.body,
+            created_at: q.createdAt,
+            username: uname,
+            display_name: profile?.display_name || uname,
+            avatar_url: profile?.avatar_url ?? null,
+            is_verified: profile?.is_verified ?? false,
+            likes_count: 0,
+            liked_by_me: false,
+            pending: true,
+          };
+        })
+      : [];
+
+    if (cachedComments.length > 0 || pendingComments.length > 0) {
+      const seen = new Set(cachedComments.map((c) => c.id));
+      setComments([...pendingComments.filter((p) => !seen.has(p.id)), ...cachedComments]);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
+    if (isOfflineNow()) {
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     setError(null);
     try {
       const { data, error: fetchErr } = await supabase
@@ -172,7 +221,9 @@ export function CommentsSheet({
 
       const finalComments =
         rows.length > 0 ? rows : postId.startsWith('b0000000-') ? getSeedCommentsForPost(postId) : [];
-      setComments(finalComments);
+      setCached(cacheKey, finalComments.slice(0, 50));
+      const seenIds = new Set(finalComments.map((c) => c.id));
+      setComments([...pendingComments.filter((p) => !seenIds.has(p.id)), ...finalComments]);
 
       // Auto-expand parent thread if deep-linking to a reply
       if (highlightCommentId) {
@@ -183,7 +234,9 @@ export function CommentsSheet({
       }
     } catch {
       const seedRows = postId.startsWith('b0000000-') ? getSeedCommentsForPost(postId) : [];
-      if (seedRows.length > 0) {
+      if (cachedComments.length > 0 || pendingComments.length > 0) {
+        // Keep cached comments visible offline
+      } else if (seedRows.length > 0) {
         setComments(seedRows);
       } else {
         setError('Could not load comments right now.');
@@ -191,7 +244,7 @@ export function CommentsSheet({
     } finally {
       setLoading(false);
     }
-  }, [highlightCommentId, postId]);
+  }, [highlightCommentId, postId, profile, user]);
 
   useEffect(() => {
     if (!postId) return;
@@ -324,6 +377,48 @@ export function CommentsSheet({
       return;
     }
 
+    const queueOfflineComment = () => {
+      const tempId = `temp-cmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const uname = profile?.username || user.user_metadata?.username || 'you';
+      const pendingComment: PostComment = {
+        id: tempId,
+        post_id: post.id,
+        user_id: user.id,
+        parent_id: replyTarget?.parentId ?? null,
+        body: trimmed,
+        created_at: new Date().toISOString(),
+        username: uname,
+        display_name: profile?.display_name || uname,
+        avatar_url: profile?.avatar_url ?? null,
+        is_verified: profile?.is_verified ?? false,
+        likes_count: 0,
+        liked_by_me: false,
+        pending: true,
+      };
+      enqueueOfflineAction({
+        userId: user.id,
+        type: 'comment',
+        tempId,
+        postId: post.id,
+        parentId: replyTarget?.parentId ?? null,
+        body: trimmed,
+      });
+      setComments((prev) => [pendingComment, ...prev]);
+      onCommentCountChangeRef.current?.(post.id, 1);
+      if (replyTarget?.parentId) {
+        setExpandedReplies((prev) => ({ ...prev, [replyTarget.parentId]: true }));
+      }
+      setBody('');
+      setReplyTarget(null);
+      setSmartReplies([]);
+      showToast('Comment queued — will post when back online 📡', 'info');
+    };
+
+    if (isOfflineNow()) {
+      queueOfflineComment();
+      return;
+    }
+
     setSending(true);
     try {
       if (!skipModerationOnceRef.current) {
@@ -406,6 +501,10 @@ export function CommentsSheet({
       setReplyTarget(null);
       setSmartReplies([]);
     } catch (err) {
+      if (isLikelyNetworkError(err)) {
+        queueOfflineComment();
+        return;
+      }
       console.error('COMMENT_ERROR', err);
       const code =
         err && typeof err === 'object' && 'code' in err
@@ -557,6 +656,12 @@ export function CommentsSheet({
             <span className="text-[11px] text-[#76768C] dark:text-[#9898B0] tabular-nums">
               {formatTimeAgo(c.created_at)}
             </span>
+            {c.pending && (
+              <span className="inline-flex items-center gap-0.5 text-[10.5px] font-semibold text-amber-500">
+                <Clock size={10} />
+                <span>Waiting for signal</span>
+              </span>
+            )}
           </div>
 
           <p className="text-sm leading-snug text-[#111118] dark:text-[#E8E8F2] break-words">

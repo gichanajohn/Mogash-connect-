@@ -51,13 +51,30 @@ export function WelcomePage() {
     }
   }, [refParam]);
 
+  const dismissSplash = () => {
+    setShowSplash(false);
+    try {
+      window.sessionStorage.setItem('tc_splash_seen', '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   useEffect(() => {
     if (!showSplash) return;
     const timer = window.setTimeout(() => {
-      setShowSplash(false);
-      window.sessionStorage.setItem('tc_splash_seen', '1');
+      dismissSplash();
     }, 1050);
-    return () => window.clearTimeout(timer);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
+        dismissSplash();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [showSplash]);
 
   return (
@@ -69,7 +86,8 @@ export function WelcomePage() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#FAFAFC] dark:bg-[#0B0B12] px-6 text-center"
+          onClick={dismissSplash}
+          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#FAFAFC] dark:bg-[#0B0B12] px-6 text-center cursor-pointer"
         >
           <motion.div
             initial={{ scale: 0.94, opacity: 0 }}
@@ -233,9 +251,21 @@ export function WelcomePage() {
                   <GradientButton variant="secondary" onClick={() => navigate('/login')}>
                     Log in
                   </GradientButton>
-                  <p className="pt-1 text-center text-xs text-[#76768C] dark:text-[#8E8EA8]">
-                    13+ only · Made for friends in Kenya
-                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 pt-1 text-xs text-[#76768C] dark:text-[#8E8EA8]">
+                    <span>13+ only · Made for friends in Kenya</span>
+                    <span aria-hidden="true">·</span>
+                    <Link to="/terms" className="hover:text-[#111118] dark:hover:text-white whitespace-nowrap">
+                      Terms
+                    </Link>
+                    <span aria-hidden="true">·</span>
+                    <Link to="/privacy" className="hover:text-[#111118] dark:hover:text-white whitespace-nowrap">
+                      Privacy
+                    </Link>
+                    <span aria-hidden="true">·</span>
+                    <Link to="/support" className="hover:text-[#111118] dark:hover:text-white whitespace-nowrap">
+                      Support
+                    </Link>
+                  </div>
                 </div>
               </div>
             </AuthSplitShell>

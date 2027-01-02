@@ -17,6 +17,7 @@ import {
 import { AnimatePresence } from 'motion/react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useToast } from '../../hooks/useToast';
 import { getAiCaptionIdeas } from '../../lib/aiEngine';
 import type { ShareCardPayload } from '../../lib/captionShareCard';
@@ -83,6 +84,10 @@ export function CaptionSubmitAndVote({
   const [celebratedId, setCelebratedId] = useState<string | null>(null);
   const [aiIdeas, setAiIdeas] = useState<string[]>([]);
   const [aiIdeasBusy, setAiIdeasBusy] = useState(false);
+
+  useEscapeKey(Boolean(reportTarget), () => {
+    if (!reporting) setReportTarget(null);
+  });
 
   useEffect(() => {
     setCaptionInput(mySubmission?.caption_text ?? '');
@@ -696,9 +701,10 @@ export function CaptionSubmitAndVote({
                 <h3 className="font-display text-base font-bold">Report Caption</h3>
                 <button
                   type="button"
+                  disabled={reporting}
                   onClick={() => setReportTarget(null)}
                   aria-label="Close report dialog"
-                  className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/10 cursor-pointer"
+                  className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-white/10 disabled:opacity-40 cursor-pointer"
                 >
                   <X size={18} />
                 </button>
@@ -728,8 +734,9 @@ export function CaptionSubmitAndVote({
               <div className="flex gap-2.5">
                 <button
                   type="button"
+                  disabled={reporting}
                   onClick={() => setReportTarget(null)}
-                  className="flex-1 min-h-[46px] rounded-xl border border-white/15 text-sm font-semibold text-slate-200 hover:bg-white/5 cursor-pointer"
+                  className="flex-1 min-h-[46px] rounded-xl border border-white/15 text-sm font-semibold text-slate-200 hover:bg-white/5 disabled:opacity-40 cursor-pointer"
                 >
                   Cancel
                 </button>

@@ -213,6 +213,313 @@ async function handleSetGamesLiveStreamFlag(
   res.json({ ok: true, enabled: saved.enabled, updatedAt: saved.updatedAt });
 }
 
+const MTAA_HUB_FLAG_FILE = path.resolve(FEATURE_FLAGS_DIR, 'mtaa_hub_flag.json');
+let mtaaHubFlagCache: GamesLiveStreamFlagRecord | null = null;
+
+function readMtaaHubFlag(): GamesLiveStreamFlagRecord {
+  if (mtaaHubFlagCache) return mtaaHubFlagCache;
+  try {
+    if (fs.existsSync(MTAA_HUB_FLAG_FILE)) {
+      const parsed = JSON.parse(
+        fs.readFileSync(MTAA_HUB_FLAG_FILE, 'utf8')
+      ) as Partial<GamesLiveStreamFlagRecord>;
+      if (typeof parsed.enabled === 'boolean') {
+        mtaaHubFlagCache = {
+          enabled: parsed.enabled,
+          updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : 0,
+        };
+        return mtaaHubFlagCache;
+      }
+    }
+  } catch {
+    // ignore read error
+  }
+  mtaaHubFlagCache = { enabled: true, updatedAt: 0 };
+  return mtaaHubFlagCache;
+}
+
+function writeMtaaHubFlag(enabled: boolean): GamesLiveStreamFlagRecord {
+  const next: GamesLiveStreamFlagRecord = { enabled, updatedAt: Date.now() };
+  mtaaHubFlagCache = next;
+  try {
+    fs.mkdirSync(FEATURE_FLAGS_DIR, { recursive: true });
+    fs.writeFileSync(MTAA_HUB_FLAG_FILE, JSON.stringify(next, null, 2), 'utf8');
+  } catch {
+    // ignore write restriction
+  }
+  return next;
+}
+
+async function handleGetMtaaHubFlag(
+  _req: express.Request,
+  res: express.Response
+): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(readMtaaHubFlag());
+}
+
+async function handleSetMtaaHubFlag(
+  req: express.Request,
+  res: express.Response
+): Promise<void> {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Vary', 'Origin');
+
+  const reqOrigin = req.headers.origin;
+  if (typeof reqOrigin === 'string') {
+    try {
+      const parsedOrigin = new URL(reqOrigin);
+      const isAllowedScheme =
+        parsedOrigin.protocol === 'https:' ||
+        parsedOrigin.hostname === 'localhost' ||
+        parsedOrigin.hostname === '127.0.0.1';
+      if (!isAllowedScheme) {
+        res.status(403).json({ error: 'forbidden_origin' });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', parsedOrigin.origin);
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    } catch {
+      res.status(403).json({ error: 'forbidden_origin' });
+      return;
+    }
+  }
+
+  const user = await verifySupabaseUser(String(req.headers.authorization || ''));
+  if (!user) {
+    res.status(401).json({ error: 'unauthorized', message: 'Sign in required.' });
+    return;
+  }
+  if (user.email !== FOUNDER_EMAIL) {
+    res.status(403).json({ error: 'forbidden', message: 'Founder Admin only.' });
+    return;
+  }
+
+  const body = req.body as { enabled?: unknown } | undefined;
+  if (!body || typeof body.enabled !== 'boolean') {
+    res.status(400).json({ error: 'invalid_payload', message: 'Expected boolean enabled flag.' });
+    return;
+  }
+
+  const saved = writeMtaaHubFlag(body.enabled);
+  res.json({ ok: true, enabled: saved.enabled, updatedAt: saved.updatedAt });
+}
+
+function quickServerMtaaSafetyCheck(text: string): {
+  flagged: boolean;
+  severity: 'low' | 'medium' | 'high';
+  reason: string;
+} {
+  const lower = text.toLowerCase();
+  const patterns: Array<{ re: RegExp; reason: string }> = [
+    {
+      re: /send\s+(deposit|fee|fare|mpesa|m-pesa)\s+first|pay\s+before\s+viewing/i,
+      reason: 'Asks buyers to send a deposit or fee before viewing.',
+    },
+    {
+      re: /double\s+your\s+money|guaranteed\s+returns?|quick\s+money|wash\s+wash/i,
+      reason: 'Matches high-risk money-doubling or investment scam language.',
+    },
+    {
+      re: /fake\s+(id|passport|receipt|mpesa|m-pesa|degrees?)|stolen\s+(phone|iphone|laptop)/i,
+      reason: 'References forged documents or stolen electronics.',
+    },
+    {
+      re: /crypto\s+multiplier|whatsapp\s+investment\s+group|send\s+pin|mpesa\s+pin/i,
+      reason: 'Contains suspicious financial or credential-harvesting language.',
+    },
+  ];
+  for (const p of patterns) {
+    if (p.re.test(lower)) {
+      return { flagged: true, severity: 'high', reason: p.reason };
+    }
+  }
+  return { flagged: false, severity: 'low', reason: '' };
+}
+
+async function handleAiMtaaPolish(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const kind = body.kind === 'event' ? 'event' : 'listing';
+  const draftTitle = String(body.title ?? '').trim().slice(0, 120);
+  const draftDesc = String(body.description ?? '').trim().slice(0, 900);
+  const category = String(body.category ?? 'general').trim().slice(0, 40);
+  const county = String(body.county ?? 'Nairobi').trim().slice(0, 40);
+  const vibe = body.vibe === 'sheng' ? 'sheng' : 'clean';
+  const rawBase64 = typeof body.imageBase64 === 'string' ? body.imageBase64.trim() : '';
+  const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : 'image/jpeg';
+  const validImage =
+    rawBase64.length > 100 &&
+    rawBase64.length < 1_400_000 &&
+    /^image\/(jpeg|jpg|png|webp)$/.test(rawMime);
+
+  if (!draftTitle && !draftDesc && !validImage) {
+    res.status(400).json({
+      error: 'invalid_input',
+      message: 'Add a quick title, note, or photo first so AI can polish it.',
+    });
+    return;
+  }
+
+  const localSafety = quickServerMtaaSafetyCheck(`${draftTitle} ${draftDesc}`);
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.status(503).json({
+      error: 'ai_not_configured',
+      message: 'AI assistant is not configured yet.',
+    });
+    return;
+  }
+
+  const styleGuide =
+    vibe === 'sheng'
+      ? 'natural, welcoming Kenyan Sheng blended smoothly with clear English (no profanity or unreadable slang)'
+      : 'clean, crisp, trustworthy everyday Kenyan English';
+
+  const promptText = `You are polishing a ${kind === 'event' ? 'local community event' : 'local marketplace listing'} for Mtaa Hub inside Theophilux Connect (Kenya).
+County: ${county}
+Category: ${category}
+Draft title: "${draftTitle || '(not provided)'}"
+Draft notes: "${draftDesc || '(not provided)'}"
+Tone: ${styleGuide}
+
+Return JSON with:
+- title: catchy concise headline (max 70 chars)
+- description: clear, honest 2-4 sentence description (max 420 chars) — never invent specs or prices not implied
+- tags: 3-4 short lowercase tags without #
+- suggestedPriceMin: realistic Kenya Shillings minimum price integer (or 0 if free event / unknown)
+- suggestedPriceMax: realistic Kenya Shillings maximum price integer (or 0 if free event / unknown)
+- altText: crisp accessibility description of the photo (or brief summary if no photo)
+- flagged: true ONLY if clearly fraudulent, illegal, asking deposit before viewing, or unsafe
+- flagReason: short explanation if flagged, otherwise empty string`;
+
+  const inputPayload: Parameters<GoogleGenAI['interactions']['create']>[0]['input'] = validImage
+    ? [
+        { type: 'text', text: promptText },
+        { type: 'image', data: rawBase64, mime_type: rawMime },
+      ]
+    : promptText;
+
+  try {
+    const parsed = await runAiJson<{
+      title?: unknown;
+      description?: unknown;
+      tags?: unknown;
+      suggestedPriceMin?: unknown;
+      suggestedPriceMax?: unknown;
+      altText?: unknown;
+      flagged?: unknown;
+      flagReason?: unknown;
+    }>(ai, {
+      system_instruction:
+        'You are a helpful Kenyan local marketplace editor and safety reviewer. Return ONLY valid JSON matching the requested schema.',
+      input: inputPayload,
+      schema: {
+        type: 'object',
+        properties: {
+          title: { type: 'string' },
+          description: { type: 'string' },
+          tags: { type: 'array', items: { type: 'string' } },
+          suggestedPriceMin: { type: 'number' },
+          suggestedPriceMax: { type: 'number' },
+          altText: { type: 'string' },
+          flagged: { type: 'boolean' },
+          flagReason: { type: 'string' },
+        },
+        required: ['title', 'description', 'tags', 'flagged', 'flagReason'],
+      },
+    });
+
+    const aiFlagged = Boolean(parsed.flagged) || localSafety.flagged;
+    const aiReason =
+      localSafety.flagged
+        ? localSafety.reason
+        : String(parsed.flagReason ?? '').trim().slice(0, 200);
+
+    res.json({
+      title: String(parsed.title ?? draftTitle).trim().slice(0, 90) || draftTitle,
+      description: String(parsed.description ?? draftDesc).trim().slice(0, 950) || draftDesc,
+      tags: Array.isArray(parsed.tags)
+        ? parsed.tags.map((t) => String(t ?? '').trim().toLowerCase().replace(/^#/, '')).filter(Boolean).slice(0, 5)
+        : [],
+      suggestedPriceMin:
+        typeof parsed.suggestedPriceMin === 'number' && Number.isFinite(parsed.suggestedPriceMin) && parsed.suggestedPriceMin > 0
+          ? Math.round(parsed.suggestedPriceMin)
+          : null,
+      suggestedPriceMax:
+        typeof parsed.suggestedPriceMax === 'number' && Number.isFinite(parsed.suggestedPriceMax) && parsed.suggestedPriceMax > 0
+          ? Math.round(parsed.suggestedPriceMax)
+          : null,
+      altText: String(parsed.altText ?? '').trim().slice(0, 180),
+      safetyFlag: {
+        flagged: aiFlagged,
+        reason: aiFlagged ? aiReason || 'Flagged for admin safety review.' : '',
+      },
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'AI polish unavailable.';
+    res.status(502).json({ error: 'ai_failed', message: msg.includes('TIMEOUT') ? 'AI took too long. Try again.' : 'Could not polish right now. Try again.' });
+  }
+}
+
+async function handleAiMtaaScan(req: express.Request, res: express.Response): Promise<void> {
+  const user = await authorizeAiRequest(req, res);
+  if (!user) return;
+
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const kind = body.kind === 'event' ? 'event' : 'listing';
+  const title = String(body.title ?? '').trim().slice(0, 120);
+  const description = String(body.description ?? '').trim().slice(0, 950);
+  const county = String(body.county ?? 'Nairobi').trim().slice(0, 40);
+  const category = String(body.category ?? 'general').trim().slice(0, 40);
+  const priceKes = Number.isFinite(Number(body.priceKes)) ? Math.max(0, Math.round(Number(body.priceKes))) : 0;
+
+  const localCheck = quickServerMtaaSafetyCheck(`${title} ${description}`);
+  if (localCheck.flagged) {
+    res.json(localCheck);
+    return;
+  }
+
+  const ai = getGeminiClient();
+  if (!ai) {
+    res.json(localCheck);
+    return;
+  }
+
+  try {
+    const parsed = await runAiJson<{
+      flagged?: unknown;
+      severity?: unknown;
+      reason?: unknown;
+    }>(ai, {
+      system_instruction:
+        'You are a silent trust-and-safety moderator for Mtaa Hub, a Kenyan local marketplace & events app. Flag ONLY clear scams (deposit/fare-before-viewing, money doubling, fake receipts/M-Pesa messages, stolen electronics, phishing, illegal goods, hate speech, harassment, or explicit adult solicitation). Normal second-hand sales, services, food, housing, and social events must NOT be flagged. Return ONLY valid JSON.',
+      input: `Kind: ${kind}\nCounty: ${county}\nCategory: ${category}\nPrice KES: ${priceKes}\nTitle: "${title}"\nDescription: "${description}"`,
+      schema: {
+        type: 'object',
+        properties: {
+          flagged: { type: 'boolean' },
+          severity: { type: 'string' },
+          reason: { type: 'string' },
+        },
+        required: ['flagged', 'severity', 'reason'],
+      },
+    });
+    const flagged = Boolean(parsed.flagged);
+    const rawSev = String(parsed.severity ?? 'low').toLowerCase();
+    const severity = rawSev === 'high' ? 'high' : rawSev === 'medium' ? 'medium' : 'low';
+    res.json({
+      flagged,
+      severity,
+      reason: flagged ? String(parsed.reason ?? 'Flagged for admin safety review.').trim().slice(0, 220) : '',
+    });
+  } catch {
+    res.json(localCheck);
+  }
+}
+
 async function handleTurnCredentialsRequest(
   req: express.Request,
   res: express.Response
@@ -2643,13 +2950,21 @@ async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
 
-  // Larger JSON body limit scoped to multimodal photo caption endpoint
+  // Larger JSON body limit scoped to multimodal photo endpoints
   app.post('/api/ai/vision-caption', express.json({ limit: '1.5mb' }), (req, res) => {
     void handleAiVisionCaption(req, res);
   });
 
+  app.post('/api/ai/mtaa-polish', express.json({ limit: '1.5mb' }), (req, res) => {
+    void handleAiMtaaPolish(req, res);
+  });
+
   // Generous 64kb JSON body limit for all text/game AI routes
   app.use('/api/ai', express.json({ limit: '64kb' }));
+
+  app.post('/api/ai/mtaa-scan', (req, res) => {
+    void handleAiMtaaScan(req, res);
+  });
 
   app.post('/api/ai/game-quiz', (req, res) => {
     void handleAiGameQuiz(req, res);
@@ -2675,6 +2990,14 @@ async function startServer(): Promise<void> {
 
   app.post('/api/admin/games-live-stream', (req, res) => {
     void handleSetGamesLiveStreamFlag(req, res);
+  });
+
+  app.get('/api/admin/mtaa-hub', (req, res) => {
+    void handleGetMtaaHubFlag(req, res);
+  });
+
+  app.post('/api/admin/mtaa-hub', (req, res) => {
+    void handleSetMtaaHubFlag(req, res);
   });
 
   app.get('/api/music/search', (req, res) => {

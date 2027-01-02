@@ -150,6 +150,9 @@ export function Studio() {
   const rafRef = useRef<number | null>(null);
   const lastFrameMsRef = useRef<number>(0);
   const lastPlayedTimeRef = useRef<number>(0);
+  const createdBlobUrlsRef = useRef<Set<string>>(new Set());
+  const exportedUrlRef = useRef<string | null>(null);
+  const locationTouchedRef = useRef(false);
 
   const [clips, setClips] = useState<StudioClip[]>([]);
   const [remixClip, setRemixClip] = useState<StudioClip | null>(null);
@@ -181,6 +184,7 @@ export function Studio() {
 
   const [activePanel, setActivePanel] = useState<ActivePanel>(null);
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
   const [editingTextLayer, setEditingTextLayer] = useState<StudioTextLayer | null>(null);
 
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
@@ -199,6 +203,8 @@ export function Studio() {
   const [location, setLocation] = useState(profile?.county || '');
   const [joinedClasses, setJoinedClasses] = useState<Array<{ id: string; name: string }>>([]);
   const [selectedClassId, setSelectedClassId] = useState('');
+
+  exportedUrlRef.current = exportedUrl;
 
   const { items: offsets, totalDurationSec } = useMemo(
     () => computeTimelineOffsets(clips),
@@ -228,10 +234,35 @@ export function Studio() {
     });
   };
 
-  // Stop global audio preview on mount
+  // Stop global audio preview on mount and release blob URLs on unmount
   useEffect(() => {
     stopAllMusic();
+    const blobUrls = createdBlobUrlsRef.current;
+    return () => {
+      blobUrls.forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // ignore
+        }
+      });
+      blobUrls.clear();
+      if (exportedUrlRef.current) {
+        try {
+          URL.revokeObjectURL(exportedUrlRef.current);
+        } catch {
+          // ignore
+        }
+      }
+    };
   }, []);
+
+  // Sync default county location once profile finishes loading
+  useEffect(() => {
+    if (!locationTouchedRef.current && !location && profile?.county) {
+      setLocation(profile.county);
+    }
+  }, [location, profile?.county]);
 
   // Load joined classes for optional Class publishing
   useEffect(() => {
@@ -440,6 +471,7 @@ export function Studio() {
     for (const file of files) {
       if (isVideoFile(file)) {
         const url = URL.createObjectURL(file);
+        createdBlobUrlsRef.current.add(url);
         let dur = 5;
         let thumbUrl: string | undefined;
         try {
@@ -465,6 +497,7 @@ export function Studio() {
         });
       } else if (isImageFile(file)) {
         const url = URL.createObjectURL(file);
+        createdBlobUrlsRef.current.add(url);
         newClips.push({
           id: `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           kind: 'image',
@@ -512,10 +545,12 @@ export function Studio() {
     }
     const start = Number(currentTimeSec.toFixed(1));
     const end = Number(Math.min(Math.max(4, totalDurationSec || 6), start + 4).toFixed(1));
+    const pipUrl = URL.createObjectURL(file);
+    createdBlobUrlsRef.current.add(pipUrl);
     const pip: StudioPipLayer = {
       id: `pip-${Date.now()}`,
       kind: isVideoFile(file) ? 'video' : 'image',
-      url: URL.createObjectURL(file),
+      url: pipUrl,
       name: file.name.slice(0, 18),
       x: 74,
       y: 26,
@@ -619,9 +654,14 @@ export function Studio() {
     setClips((prev) => {
       const next = prev.filter((c) => c.id !== selectedClip.id);
       setSelectedClipId(next[0]?.id ?? null);
+      if (next.length === 0) {
+        setCurrentTimeSec(0);
+      } else {
+        const nextTotal = computeTimelineOffsets(next).totalDurationSec;
+        setCurrentTimeSec((t) => Math.min(t, Math.max(0, nextTotal)));
+      }
       return next;
     });
-    setCurrentTimeSec(0);
   };
 
   const handleMoveClip = (dir: -1 | 1) => {
@@ -891,9 +931,14 @@ export function Studio() {
           savedByMe: false,
           county: profile?.county || 'Nairobi',
         };
-        const raw = localStorage.getItem('theophilux_user_reels');
-        const existing = raw ? JSON.parse(raw) : [];
-        localStorage.setItem('theophilux_user_reels', JSON.stringify([localReel, ...existing]));
+        try {
+          const raw = localStorage.getItem('theophilux_user_reels');
+          const parsed = raw ? JSON.parse(raw) : [];
+          const existing = Array.isArray(parsed) ? parsed : [];
+          localStorage.setItem('theophilux_user_reels', JSON.stringify([localReel, ...existing]));
+        } catch {
+          // ignore storage quota or corrupted local cache errors
+        }
       }
 
       removeCachedByPrefix('feed_');
@@ -912,6 +957,114 @@ export function Studio() {
     clips[0]?.thumbnailUrl ||
     clips[0]?.url ||
     '';
+
+  const hasUnsavedWork =
+    clips.length > 0 || textLayers.length > 0 || stickerLayers.length > 0 || pipLayers.length > 0;
+
+  const leaveStudio = () => {
+    setIsPlaying(false);
+    if (window.history.length > 1) navigate(-1);
+    else navigate('/reels');
+  };
+
+  const handleRequestExit = () => {
+    if (exporting) return;
+    if (hasUnsavedWork && !publishing) {
+      setIsPlaying(false);
+      setExitConfirmOpen(true);
+      return;
+    }
+    leaveStudio();
+  };
+
+  // Keep latest handlers in a ref for clean global keyboard shortcuts
+  const shortcutsRef = useRef({
+    clipsCount: clips.length,
+    undoCount: undoStack.length,
+    activePanel,
+    cameraOpen,
+    exitConfirmOpen,
+    selectedStickerId,
+    selectedPipId,
+    handleUndo,
+    handleSplitAtPlayhead,
+    pushUndo,
+  });
+  shortcutsRef.current = {
+    clipsCount: clips.length,
+    undoCount: undoStack.length,
+    activePanel,
+    cameraOpen,
+    exitConfirmOpen,
+    selectedStickerId,
+    selectedPipId,
+    handleUndo,
+    handleSplitAtPlayhead,
+    pushUndo,
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      const s = shortcutsRef.current;
+
+      if (e.key === 'Escape') {
+        if (s.exitConfirmOpen) {
+          setExitConfirmOpen(false);
+        } else if (s.cameraOpen) {
+          setCameraOpen(false);
+        } else if (s.activePanel) {
+          setEditingTextLayer(null);
+          setActivePanel(null);
+        }
+        return;
+      }
+
+      if (isTyping || s.cameraOpen || s.exitConfirmOpen) return;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
+        if (s.undoCount > 0) {
+          e.preventDefault();
+          s.handleUndo();
+        }
+        return;
+      }
+
+      if (s.activePanel && s.activePanel !== 'speed' && s.activePanel !== 'filters') {
+        return;
+      }
+
+      if (e.code === 'Space' && s.clipsCount > 0) {
+        e.preventDefault();
+        setIsPlaying((p) => !p);
+      } else if (e.key.toLowerCase() === 'm' && !e.metaKey && !e.ctrlKey) {
+        setMuted((m) => !m);
+      } else if (e.key.toLowerCase() === 's' && !e.metaKey && !e.ctrlKey && s.clipsCount > 0) {
+        s.handleSplitAtPlayhead();
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (s.selectedStickerId) {
+          e.preventDefault();
+          s.pushUndo();
+          setStickerLayers((prev) => prev.filter((item) => item.id !== s.selectedStickerId));
+          setSelectedStickerId(null);
+        } else if (s.selectedPipId) {
+          e.preventDefault();
+          setPipLayers((prev) => prev.filter((item) => item.id !== s.selectedPipId));
+          setSelectedPipId(null);
+        }
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   const toolButtons = [
     { id: 'add', label: 'Add', Icon: Plus, onClick: () => fileInputRef.current?.click() },
@@ -970,7 +1123,7 @@ export function Studio() {
         <div className="flex items-center gap-1.5">
           <button
             type="button"
-            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/reels'))}
+            onClick={handleRequestExit}
             aria-label="Exit Studio"
             className="flex h-10 w-10 items-center justify-center rounded-xl text-white/80 hover:bg-white/10 cursor-pointer"
           >
@@ -986,6 +1139,7 @@ export function Studio() {
             type="button"
             disabled={undoStack.length === 0}
             onClick={handleUndo}
+            title="Undo (Ctrl+Z)"
             aria-label="Undo"
             className="flex h-10 w-10 items-center justify-center rounded-xl text-white/75 hover:bg-white/10 disabled:opacity-30 cursor-pointer"
           >
@@ -994,6 +1148,7 @@ export function Studio() {
           <button
             type="button"
             onClick={() => setActivePanel('drafts')}
+            title="Drafts"
             aria-label="Drafts"
             className="flex h-10 w-10 items-center justify-center rounded-xl text-white/75 hover:bg-white/10 cursor-pointer"
           >
@@ -1096,6 +1251,7 @@ export function Studio() {
             type="button"
             disabled={clips.length === 0}
             onClick={() => setIsPlaying((p) => !p)}
+            title={isPlaying ? 'Pause (Space)' : 'Play (Space)'}
             aria-label={isPlaying ? 'Pause' : 'Play'}
             className="flex h-9 w-9 items-center justify-center rounded-lg bg-white text-[#09090D] disabled:opacity-35 cursor-pointer"
           >
@@ -1173,6 +1329,7 @@ export function Studio() {
           <button
             type="button"
             onClick={() => setMuted((m) => !m)}
+            title={muted ? 'Unmute (M)' : 'Mute (M)'}
             aria-label={muted ? 'Unmute preview' : 'Mute preview'}
             className="flex h-9 w-9 items-center justify-center rounded-lg text-white/75 hover:bg-white/10 cursor-pointer"
           >
@@ -1336,10 +1493,31 @@ export function Studio() {
             setMusicDraft(null);
           }}
           onVoiceoverRecorded={(vo) => {
+            if (voiceover?.url && voiceover.url !== vo.url && createdBlobUrlsRef.current.has(voiceover.url)) {
+              try {
+                URL.revokeObjectURL(voiceover.url);
+              } catch {
+                // ignore
+              }
+              createdBlobUrlsRef.current.delete(voiceover.url);
+            }
+            if (vo.url.startsWith('blob:')) {
+              createdBlobUrlsRef.current.add(vo.url);
+            }
             setVoiceover(vo);
             showToast(`Voiceover recorded (${vo.durationSec}s)`, 'success');
           }}
-          onRemoveVoiceover={() => setVoiceover(null)}
+          onRemoveVoiceover={() => {
+            if (voiceover?.url && createdBlobUrlsRef.current.has(voiceover.url)) {
+              try {
+                URL.revokeObjectURL(voiceover.url);
+              } catch {
+                // ignore
+              }
+              createdBlobUrlsRef.current.delete(voiceover.url);
+            }
+            setVoiceover(null);
+          }}
           onClose={() => setActivePanel(null)}
         />
       )}
@@ -1454,12 +1632,68 @@ export function Studio() {
           selectedClassId={selectedClassId}
           onCaptureCover={handleCaptureCover}
           onCaptionChange={setCaption}
-          onLocationChange={setLocation}
+          onLocationChange={(val) => {
+            locationTouchedRef.current = true;
+            setLocation(val);
+          }}
           onClassChange={setSelectedClassId}
           onDownload={handleDownloadExport}
           onPublish={() => void handlePublishReel()}
           onClose={() => setActivePanel(null)}
         />
+      )}
+
+      {exitConfirmOpen && (
+        <div
+          onClick={() => setExitConfirmOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-5"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-[340px] rounded-3xl border border-white/12 bg-[#15151F] p-5 text-center space-y-4 shadow-2xl"
+          >
+            <div className="space-y-1.5">
+              <h3 className="font-display text-base font-bold text-white">
+                Leave Video Studio?
+              </h3>
+              <p className="text-xs text-white/65">
+                You have unsaved clips or edits on your timeline. Save a draft first or discard them.
+              </p>
+            </div>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  handleSaveDraft();
+                  setExitConfirmOpen(false);
+                  leaveStudio();
+                }}
+                className="min-h-[44px] w-full rounded-full bg-[#EC4899] px-4 text-xs font-bold text-white hover:bg-[#DB2777] cursor-pointer"
+              >
+                Save draft &amp; leave
+              </button>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setExitConfirmOpen(false)}
+                  className="min-h-[42px] flex-1 rounded-full border border-white/15 text-xs font-bold text-white hover:bg-white/5 cursor-pointer"
+                >
+                  Keep editing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExitConfirmOpen(false);
+                    leaveStudio();
+                  }}
+                  className="min-h-[42px] flex-1 rounded-full bg-rose-600/90 text-xs font-bold text-white hover:bg-rose-600 cursor-pointer"
+                >
+                  Discard
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       <InAppCameraModal

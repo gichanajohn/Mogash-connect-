@@ -1,5 +1,5 @@
 import { Check, ExternalLink, Loader2, Sparkles, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useToast } from '../hooks/useToast';
@@ -68,9 +68,21 @@ export function BuySheet({
 
   const [customTitleInput, setCustomTitleInput] = useState(wallet.custom_title ?? '');
   const [postBuyBusy, setPostBuyBusy] = useState(false);
+  const walletCustomTitleRef = useRef(wallet.custom_title ?? '');
+  walletCustomTitleRef.current = wallet.custom_title ?? '';
 
   const needsPostTarget = item?.id === 'post_boost';
   const needsStoryTarget = item?.id === 'story_extend';
+  const itemId = item?.id ?? null;
+
+  useEffect(() => {
+    if (!itemId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !buying) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [buying, itemId, onClose]);
 
   useEffect(() => {
     setSelectedTarget(null);
@@ -78,13 +90,13 @@ export function BuySheet({
     setBoughtSuccess(false);
     setNewBalance(null);
     setBuyError(null);
-    setCustomTitleInput(wallet.custom_title ?? '');
+    setCustomTitleInput(walletCustomTitleRef.current);
     setPosts([]);
     setStories([]);
 
-    if (!item || !user || !isSupabaseConfigured) return;
+    if (!itemId || !user || !isSupabaseConfigured) return;
 
-    if (item.id === 'post_boost') {
+    if (itemId === 'post_boost') {
       let active = true;
       setTargetsLoading(true);
       (async () => {
@@ -112,7 +124,7 @@ export function BuySheet({
       };
     }
 
-    if (item.id === 'story_extend') {
+    if (itemId === 'story_extend') {
       let active = true;
       setTargetsLoading(true);
       (async () => {
@@ -137,7 +149,7 @@ export function BuySheet({
         active = false;
       };
     }
-  }, [item, user, wallet.custom_title]);
+  }, [itemId, user]);
 
   if (!item) return null;
 

@@ -1,6 +1,7 @@
 import { Shuffle, Sparkles, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useState } from 'react';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 
 type IcebreakerCategory = 'would_you_rather' | 'vibe_check' | 'two_truths';
 
@@ -94,6 +95,10 @@ export function DatingIcebreakerSheet({
 }: DatingIcebreakerSheetProps) {
   const [filter, setFilter] = useState<'all' | IcebreakerCategory>('all');
   const [sendingId, setSendingId] = useState<string | null>(null);
+
+  useEscapeKey(true, () => {
+    if (!sendingId) onClose();
+  });
 
   const visiblePrompts =
     filter === 'all'

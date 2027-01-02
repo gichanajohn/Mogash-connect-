@@ -28,6 +28,7 @@ import { MobileShell } from '../../components/MobileShell';
 import { SendToFriendSheet } from '../../components/SendToFriendSheet';
 import { useDuelRoom } from '../../hooks/useDuelRoom';
 import { useToast } from '../../hooks/useToast';
+import { copyTextSafe } from '../../lib/clipboard';
 import {
   playCorrectSfx,
   playLockSfx,
@@ -91,6 +92,13 @@ export function ImposterDuel() {
   const lastTickRef = useRef(-1);
   const decisionOpenedAtRef = useRef(0);
   const autoSubmitRef = useRef('');
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const duel = useDuelRoom('imposter', urlRoomCode, (evt) => {
     if (evt.type === 'clue:drop' && evt.userId !== duel.user?.id) {
@@ -259,12 +267,13 @@ export function ImposterDuel() {
 
   const handleCopyCode = async () => {
     if (!duel.room) return;
-    try {
-      await navigator.clipboard.writeText(duel.room.code);
+    const ok = await copyTextSafe(duel.room.code);
+    if (ok) {
       setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800);
       showToast('Duel code copied!', 'success');
-    } catch {
+    } else {
       showToast(`Code: ${duel.room.code}`, 'info');
     }
   };

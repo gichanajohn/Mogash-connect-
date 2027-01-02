@@ -1,5 +1,5 @@
 import { ArrowLeft, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { BottomNav } from '../components/BottomNav';
 import { GemsChip } from '../components/GemsChip';
@@ -32,6 +32,18 @@ function formatLedgerReason(reason: string, items: ShopItem[]): { label: string;
   if (reason === 'daily_reward') {
     return { label: 'Daily reward', emoji: '🎁' };
   }
+  if (reason === 'daily_challenge') {
+    return { label: 'Daily challenge bonus', emoji: '🔥' };
+  }
+  if (reason === 'game_win') {
+    return { label: 'Arcade win reward', emoji: '🎮' };
+  }
+  if (reason === 'gift_sent' || reason === 'live_gift') {
+    return { label: 'Live gift sent', emoji: '🎁' };
+  }
+  if (reason === 'gift_received') {
+    return { label: 'Live gift received', emoji: '💝' };
+  }
   if (reason.startsWith('buy:')) {
     const itemId = reason.slice(4);
     const found = items.find((i) => i.id === itemId);
@@ -41,12 +53,15 @@ function formatLedgerReason(reason: string, items: ShopItem[]): { label: string;
   return { label: reason.replace(/_/g, ' '), emoji: '💎' };
 }
 
+type HistoryFilter = 'all' | 'earned' | 'spent';
+
 export function GemHistory() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const { items } = useShopItems();
 
   const [entries, setEntries] = useState<GemLedgerEntry[]>([]);
+  const [filter, setFilter] = useState<HistoryFilter>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -63,6 +78,7 @@ export function GemHistory() {
       const { data, error: fetchErr } = await supabase
         .from('gem_ledger')
         .select('amount, reason, created_at')
+        .eq('user_id', user.id)
         .order('created_at', { ascending: false })
         .limit(100);
 
@@ -86,6 +102,22 @@ export function GemHistory() {
     void loadHistory();
   }, [loadHistory]);
 
+  const summary = useMemo(() => {
+    let earned = 0;
+    let spent = 0;
+    for (const e of entries) {
+      if (e.amount >= 0) earned += e.amount;
+      else spent += Math.abs(e.amount);
+    }
+    return { earned, spent, net: earned - spent };
+  }, [entries]);
+
+  const visibleEntries = useMemo(() => {
+    if (filter === 'earned') return entries.filter((e) => e.amount >= 0);
+    if (filter === 'spent') return entries.filter((e) => e.amount < 0);
+    return entries;
+  }, [entries, filter]);
+
   return (
     <MobileShell withBottomNavPadding>
       <div className="flex flex-1 flex-col">
@@ -93,7 +125,7 @@ export function GemHistory() {
           <div className="flex items-center gap-1 min-w-0">
             <button
               type="button"
-              onClick={() => navigate(-1)}
+              onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/shop'))}
               aria-label="Go back"
               className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
             >
@@ -105,7 +137,7 @@ export function GemHistory() {
           <GemsChip />
         </header>
 
-        <main className="flex-1 p-4 space-y-2.5">
+        <main className="flex-1 p-4 space-y-3">
           {loading ? (
             <div className="space-y-2.5">
               {Array.from({ length: 6 }).map((_, idx) => (
@@ -141,45 +173,118 @@ export function GemHistory() {
               </div>
             </div>
           ) : (
-            <div className="overflow-hidden rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] divide-y divide-black/6 dark:divide-white/8">
-              {entries.map((entry, idx) => {
-                const info = formatLedgerReason(entry.reason, items);
-                const isGain = entry.amount >= 0;
-                return (
-                  <div
-                    key={entry.id || idx}
-                    className="flex items-center justify-between gap-3 px-4 py-3.5"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <span
-                        className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-black/[0.04] dark:bg-white/[0.07] text-lg"
-                        aria-hidden="true"
-                      >
-                        {info.emoji}
-                      </span>
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-bold text-[#111118] dark:text-white">
-                          {info.label}
-                        </p>
-                        <p className="text-[11px] text-[#76768C] dark:text-[#9898B0]">
-                          {formatTimeAgo(entry.created_at)}
-                        </p>
-                      </div>
-                    </div>
+            <>
+              {/* Earned / Spent / Net Summary */}
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-3 text-center">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+                    Earned
+                  </p>
+                  <p className="mt-0.5 font-display text-sm font-extrabold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    +{summary.earned.toLocaleString()}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-3 text-center">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+                    Spent
+                  </p>
+                  <p className="mt-0.5 font-display text-sm font-extrabold text-rose-500 tabular-nums">
+                    -{summary.spent.toLocaleString()}
+                  </p>
+                </div>
+                <div className="rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-3 text-center">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+                    Net
+                  </p>
+                  <p className="mt-0.5 font-display text-sm font-extrabold text-[#111118] dark:text-white tabular-nums">
+                    {summary.net >= 0 ? '+' : ''}
+                    {summary.net.toLocaleString()}
+                  </p>
+                </div>
+              </div>
 
-                    <span
-                      className={`shrink-0 font-display text-sm font-extrabold tabular-nums ${
-                        isGain
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-rose-500'
+              {/* Filter Pills */}
+              <div className="grid grid-cols-3 gap-1 rounded-2xl border border-black/6 dark:border-white/8 bg-black/6 dark:bg-[#15151F] p-1">
+                {(
+                  [
+                    { id: 'all', label: 'All' },
+                    { id: 'earned', label: 'Earned' },
+                    { id: 'spent', label: 'Spent' },
+                  ] as const
+                ).map((tab) => {
+                  const active = filter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setFilter(tab.id)}
+                      className={`min-h-[36px] rounded-xl text-xs font-bold transition-all cursor-pointer ${
+                        active
+                          ? 'bg-brand-gradient text-white shadow-sm'
+                          : 'text-[#525266] dark:text-[#9898B0]'
                       }`}
                     >
-                      {isGain ? `+${entry.amount}` : entry.amount} 💎
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {visibleEntries.length === 0 ? (
+                <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center space-y-2">
+                  <p className="font-display text-sm font-bold text-[#111118] dark:text-white">
+                    No {filter === 'earned' ? 'earned' : 'spent'} transactions yet
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setFilter('all')}
+                    className="text-xs font-bold text-[#EC4899] hover:underline cursor-pointer"
+                  >
+                    Show all activity
+                  </button>
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] divide-y divide-black/6 dark:divide-white/8">
+                  {visibleEntries.map((entry, idx) => {
+                    const info = formatLedgerReason(entry.reason, items);
+                    const isGain = entry.amount >= 0;
+                    return (
+                      <div
+                        key={entry.id || idx}
+                        className="flex items-center justify-between gap-3 px-4 py-3.5"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span
+                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-black/[0.04] dark:bg-white/[0.07] text-lg"
+                            aria-hidden="true"
+                          >
+                            {info.emoji}
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-bold text-[#111118] dark:text-white">
+                              {info.label}
+                            </p>
+                            <p className="text-[11px] text-[#76768C] dark:text-[#9898B0]">
+                              {formatTimeAgo(entry.created_at)}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span
+                          className={`shrink-0 font-display text-sm font-extrabold tabular-nums ${
+                            isGain
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-500'
+                          }`}
+                        >
+                          {isGain ? `+${entry.amount}` : entry.amount} 💎
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
           )}
         </main>
       </div>

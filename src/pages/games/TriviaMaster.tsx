@@ -11,7 +11,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { GameLeaderboardModal } from '../../components/GameLeaderboardModal';
 import { GradientButton } from '../../components/GradientButton';
@@ -303,6 +303,40 @@ export function TriviaMaster() {
     }
   };
 
+  const selectRef = useRef(handleSelectOption);
+  selectRef.current = handleSelectOption;
+  const nextRef = useRef(handleNext);
+  nextRef.current = handleNext;
+
+  useEffect(() => {
+    if (!current || finished || loadingQuiz || !selectedDifficulty) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (selectedOption === null && ['1', '2', '3', '4'].includes(e.key)) {
+        const opt = current.options[Number(e.key) - 1];
+        if (opt !== undefined) {
+          e.preventDefault();
+          selectRef.current(opt);
+        }
+      } else if (selectedOption !== null && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        nextRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [current, finished, loadingQuiz, selectedDifficulty, selectedOption]);
+
   const handleResetLevel = () => {
     setSelectedDifficulty(null);
     setQuestions([]);
@@ -573,7 +607,7 @@ export function TriviaMaster() {
                 </h2>
 
                 <div className="space-y-2.5">
-                  {current.options.map((opt) => {
+                  {current.options.map((opt, optIdx) => {
                     const isSelected = selectedOption === opt;
                     const isCorrect = opt === current.answer;
                     let btnStyle =
@@ -595,9 +629,14 @@ export function TriviaMaster() {
                         type="button"
                         disabled={selectedOption !== null}
                         onClick={() => handleSelectOption(opt)}
-                        className={`flex min-h-[50px] w-full items-center justify-between rounded-2xl border px-4 py-2 text-left text-sm font-semibold transition-all cursor-pointer ${btnStyle}`}
+                        className={`flex min-h-[50px] w-full items-center justify-between gap-2 rounded-2xl border px-4 py-2 text-left text-sm font-semibold transition-all cursor-pointer ${btnStyle}`}
                       >
-                        <span className="leading-snug">{opt}</span>
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span className="hidden sm:inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-black/10 dark:border-white/15 text-[10px] font-bold text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                            {optIdx + 1}
+                          </span>
+                          <span className="leading-snug">{opt}</span>
+                        </span>
                         {selectedOption !== null && isCorrect && (
                           <CheckCircle2 size={18} className="text-emerald-500 shrink-0 ml-2" />
                         )}

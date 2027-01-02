@@ -1,9 +1,11 @@
 import {
   Flame,
   Hash,
+  MapPin,
   Radio,
   Search,
   Sparkles,
+  Store,
   UserCheck,
   UserPlus,
   Users,
@@ -16,6 +18,7 @@ import { useToast } from '../hooks/useToast';
 import { getLevelInfo } from '../lib/levels';
 import type { LiveBroadcastMeta } from '../lib/liveBroadcast';
 import { acquireLiveLobbyBus } from '../lib/liveLobbyBus';
+import { fetchMtaaHubFlag, subscribeMtaaHubFlag } from '../lib/mtaaHub';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { HashtagItem } from '../lib/types';
 import { Avatar } from './Avatar';
@@ -40,8 +43,11 @@ export function HomeRightRail() {
   const [people, setPeople] = useState<SuggestedPerson[]>([]);
   const [followedIds, setFollowedIds] = useState<Set<string>>(new Set());
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [mtaaEnabled, setMtaaEnabled] = useState(true);
+  const [mtaaCounts, setMtaaCounts] = useState<{ listings: number; events: number } | null>(null);
 
   const level = getLevelInfo(profile?.xp ?? 0);
+  const viewerCounty = profile?.county?.trim() || null;
 
   // Subscribe to real active live streams via shared lobby bus
   useEffect(() => {
@@ -86,8 +92,15 @@ export function HomeRightRail() {
           .limit(24);
 
         if (!cancelled && !candErr && Array.isArray(candidates)) {
+          const viewerCountyLower = viewerCounty?.toLowerCase() ?? null;
           const fresh = (candidates as SuggestedPerson[])
             .filter((p) => !excluded.has(p.id) && p.username)
+            .sort((a, b) => {
+              if (!viewerCountyLower) return 0;
+              const aLocal = a.county?.trim().toLowerCase() === viewerCountyLower ? 1 : 0;
+              const bLocal = b.county?.trim().toLowerCase() === viewerCountyLower ? 1 : 0;
+              return bLocal - aLocal;
+            })
             .slice(0, 4);
           setPeople(fresh);
         }
@@ -100,7 +113,59 @@ export function HomeRightRail() {
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, viewerCounty]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchMtaaHubFlag().then((enabled) => {
+      if (!cancelled) setMtaaEnabled(enabled);
+    });
+    const off = subscribeMtaaHubFlag((enabled) => setMtaaEnabled(enabled));
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!mtaaEnabled || !isSupabaseConfigured || !user) {
+      setMtaaCounts(null);
+      return;
+    }
+    let cancelled = false;
+    const loadMtaa = async () => {
+      try {
+        let listingsQ = supabase
+          .from('mtaa_listings')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'active');
+        let eventsQ = supabase
+          .from('mtaa_events')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'active')
+          .gte('starts_at', new Date().toISOString());
+
+        if (viewerCounty) {
+          listingsQ = listingsQ.ilike('county', viewerCounty);
+          eventsQ = eventsQ.ilike('county', viewerCounty);
+        }
+
+        const [lRes, eRes] = await Promise.all([listingsQ, eventsQ]);
+        if (!cancelled && !lRes.error && !eRes.error) {
+          setMtaaCounts({
+            listings: lRes.count ?? 0,
+            events: eRes.count ?? 0,
+          });
+        }
+      } catch {
+        // ignore if table not migrated yet
+      }
+    };
+    void loadMtaa();
+    return () => {
+      cancelled = true;
+    };
+  }, [mtaaEnabled, user, viewerCounty]);
 
   const handleFollow = async (target: SuggestedPerson) => {
     if (!user || busyId === target.id || followedIds.has(target.id)) return;
@@ -341,6 +406,35 @@ export function HomeRightRail() {
               })}
             </div>
           </section>
+        )}
+
+        {/* Mtaa Hub Local Discovery Card */}
+        {mtaaEnabled && (
+          <button
+            type="button"
+            onClick={() => navigate('/mtaa')}
+            className="flex items-center gap-3 rounded-3xl border border-amber-500/25 bg-gradient-to-br from-amber-500/10 via-orange-500/6 to-emerald-500/10 p-4 text-left hover:brightness-105 transition-all cursor-pointer"
+          >
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-white shadow-sm">
+              <Store size={18} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="flex items-center gap-1.5 text-xs font-extrabold text-[#111118] dark:text-white">
+                <span>Mtaa Hub</span>
+                {viewerCounty && (
+                  <span className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300 truncate">
+                    <MapPin size={10} className="shrink-0" />
+                    <span className="truncate">{viewerCounty.split(' ')[0]}</span>
+                  </span>
+                )}
+              </p>
+              <p className="text-[11px] text-[#525266] dark:text-[#B4B4C7] tabular-nums">
+                {mtaaCounts && (mtaaCounts.listings > 0 || mtaaCounts.events > 0)
+                  ? `${mtaaCounts.listings} soko · ${mtaaCounts.events} events nearby`
+                  : 'Local soko drops, plugs & events'}
+              </p>
+            </div>
+          </button>
         )}
 
         {/* Quick Studio Banner */}

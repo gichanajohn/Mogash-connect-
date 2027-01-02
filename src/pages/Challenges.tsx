@@ -1,4 +1,4 @@
-import { CheckCircle2, Flame, Search, ShieldCheck, Sparkles, Target } from 'lucide-react';
+import { CheckCircle2, Flame, Search, ShieldCheck, Sparkles, Target, X } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
@@ -83,6 +83,19 @@ export function Challenges() {
   };
 
   const [subTab, setSubTab] = useState<ChallengesSubTab>(resolveInitialSubTab);
+
+  const selectSubTab = (next: ChallengesSubTab) => {
+    setSubTab(next);
+    const params = new URLSearchParams(searchParams);
+    params.delete('tab');
+    params.delete('filter');
+    if (next === 'for_me') {
+      params.delete('sub');
+    } else {
+      params.set('sub', next);
+    }
+    setSearchParams(params, { replace: true });
+  };
 
   useEffect(() => {
     if (rawSub === 'sent') {
@@ -189,7 +202,9 @@ export function Challenges() {
         </header>
 
         {activeTab === 'leaderboard' ? (
-          <Leaderboard />
+          <main className="flex-1 px-4 pt-4 pb-6">
+            <Leaderboard />
+          </main>
         ) : activeTab === 'games' ? (
           <main className="flex-1 px-4 pt-4 pb-6">
             <Games />
@@ -247,7 +262,7 @@ export function Challenges() {
                 type="button"
                 role="tab"
                 aria-selected={subTab === 'for_me'}
-                onClick={() => setSubTab('for_me')}
+                onClick={() => selectSubTab('for_me')}
                 className={`relative flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                   subTab === 'for_me'
                     ? 'bg-brand-gradient text-white shadow-sm'
@@ -270,7 +285,7 @@ export function Challenges() {
                 type="button"
                 role="tab"
                 aria-selected={subTab === 'sent'}
-                onClick={() => setSubTab('sent')}
+                onClick={() => selectSubTab('sent')}
                 className={`relative flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                   subTab === 'sent'
                     ? 'bg-brand-gradient text-white shadow-sm'
@@ -293,7 +308,7 @@ export function Challenges() {
                 type="button"
                 role="tab"
                 aria-selected={subTab === 'explore'}
-                onClick={() => setSubTab('explore')}
+                onClick={() => selectSubTab('explore')}
                 className={`flex min-h-[42px] items-center justify-center rounded-xl px-2 text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
                   subTab === 'explore'
                     ? 'bg-brand-gradient text-white shadow-sm'
@@ -312,7 +327,7 @@ export function Challenges() {
                 onRefresh={() => void refreshAssignments()}
                 onRespond={respondAssignment}
                 onSubmitProof={submitAssignment}
-                onBrowseExplore={() => setSubTab('explore')}
+                onBrowseExplore={() => selectSubTab('explore')}
               />
             ) : subTab === 'sent' ? (
               <Sent
@@ -322,7 +337,7 @@ export function Challenges() {
                 error={assignmentsError}
                 onRefresh={() => void refreshAssignments()}
                 onApprove={approveAssignment}
-                onBrowseExplore={() => setSubTab('explore')}
+                onBrowseExplore={() => selectSubTab('explore')}
               />
             ) : (
               /* EXPLORE TAB */
@@ -330,7 +345,7 @@ export function Challenges() {
                 {/* Daily Challenge Hero Card */}
                 {challengesLoading ? (
                   <div className="h-40 animate-pulse rounded-3xl bg-black/10 dark:bg-white/10" />
-                ) : dailyChallenge ? (
+                ) : dailyChallenge && !searchText.trim() ? (
                   <section className="relative overflow-hidden rounded-3xl bg-brand-gradient p-5 text-white shadow-brand-glow space-y-3">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-white/90">
@@ -421,6 +436,16 @@ export function Challenges() {
                     onChange={(e) => setSearchText(e.target.value)}
                     className="w-full min-h-[42px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
                   />
+                  {searchText && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchText('')}
+                      aria-label="Clear search"
+                      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                    >
+                      <X size={14} />
+                    </button>
+                  )}
                 </div>
 
                 {/* Challenges List */}
@@ -442,11 +467,25 @@ export function Challenges() {
                     </GradientButton>
                   </div>
                 ) : filteredChallenges.length === 0 ? (
-                  <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center space-y-2">
+                  <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-8 text-center space-y-3">
                     <p className="font-display text-base font-bold">No challenges found 🔍</p>
                     <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
                       Try another category or clear your search filter.
                     </p>
+                    {(selectedCategory !== 'All' || searchText.trim()) && (
+                      <div className="pt-1 flex justify-center">
+                        <GradientButton
+                          variant="secondary"
+                          fullWidth={false}
+                          onClick={() => {
+                            setSelectedCategory('All');
+                            setSearchText('');
+                          }}
+                        >
+                          Clear filters
+                        </GradientButton>
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="space-y-3">

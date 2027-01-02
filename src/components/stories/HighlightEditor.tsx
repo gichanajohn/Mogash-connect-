@@ -1,6 +1,7 @@
 import { Check, Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../hooks/useAuth';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useToast } from '../../hooks/useToast';
 import { isSupabaseConfigured, supabase } from '../../lib/supabase';
 import type { HighlightGroup, HighlightItem, StoryItem } from '../../lib/types';
@@ -31,6 +32,10 @@ export function HighlightEditor({
   const [coverUrl, setCoverUrl] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  useEscapeKey(open, () => {
+    if (!saving) onClose();
+  });
 
   useEffect(() => {
     if (!open || !user || !isSupabaseConfigured) return;

@@ -1,7 +1,7 @@
 import confetti from 'canvas-confetti';
 import { Bell, BellRing, CheckCircle2, ExternalLink, PartyPopper, RefreshCw, Share } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import signupCommunityImg from '../assets/images/auth_signup_community_1798091534489.jpg';
 import { AuthSplitShell } from '../components/AuthSplitShell';
@@ -116,6 +116,25 @@ export function SignUpPage() {
     }
   }, [urlRefParam]);
 
+  const prevAvatarPreviewRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const prev = prevAvatarPreviewRef.current;
+    if (prev && prev !== form.avatarPreviewUrl && prev.startsWith('blob:')) {
+      URL.revokeObjectURL(prev);
+    }
+    prevAvatarPreviewRef.current = form.avatarPreviewUrl;
+  }, [form.avatarPreviewUrl]);
+
+  useEffect(() => {
+    return () => {
+      const current = prevAvatarPreviewRef.current;
+      if (current && current.startsWith('blob:')) {
+        URL.revokeObjectURL(current);
+      }
+    };
+  }, []);
+
   const updateForm = (patch: Partial<SignUpFormData>) => {
     setForm((prev) => ({ ...prev, ...patch }));
     setErrors({});
@@ -227,6 +246,7 @@ export function SignUpPage() {
   };
 
   const handleBack = () => {
+    if (submitting) return;
     if (step > 1) {
       setStep((s) => s - 1);
       setErrors({});

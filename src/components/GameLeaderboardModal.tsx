@@ -1,6 +1,6 @@
-import { Trophy, X } from 'lucide-react';
+import { RefreshCw, Trophy, X } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -25,33 +25,35 @@ export function GameLeaderboardModal({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
+  const loadLeaderboard = useCallback(async () => {
     if (!gameId || !isSupabaseConfigured) {
       setLoading(false);
       return;
     }
-
-    let active = true;
-    (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const { data, error: rpcErr } = await supabase.rpc('game_leaderboard', { gid: gameId });
-        if (rpcErr) throw rpcErr;
-        if (active) {
-          setRows((data ?? []) as GameLeaderboardEntry[]);
-        }
-      } catch {
-        if (active) setError('Could not load top players right now.');
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-
-    return () => {
-      active = false;
-    };
+    setLoading(true);
+    setError(null);
+    try {
+      const { data, error: rpcErr } = await supabase.rpc('game_leaderboard', { gid: gameId });
+      if (rpcErr) throw rpcErr;
+      setRows((data ?? []) as GameLeaderboardEntry[]);
+    } catch {
+      setError('Could not load top players right now.');
+    } finally {
+      setLoading(false);
+    }
   }, [gameId]);
+
+  useEffect(() => {
+    void loadLeaderboard();
+  }, [loadLeaderboard]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   return (
     <motion.div
@@ -97,7 +99,17 @@ export function GameLeaderboardModal({
               ))}
             </div>
           ) : error ? (
-            <p className="py-10 text-center text-sm text-rose-500">{error}</p>
+            <div className="py-10 text-center space-y-3">
+              <p className="text-sm text-rose-500">{error}</p>
+              <button
+                type="button"
+                onClick={() => void loadLeaderboard()}
+                className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-black/12 dark:border-white/15 px-4 text-xs font-bold text-[#111118] dark:text-white hover:bg-black/5 dark:hover:bg-white/8 cursor-pointer"
+              >
+                <RefreshCw size={13} />
+                <span>Try again</span>
+              </button>
+            </div>
           ) : rows.length === 0 ? (
             <p className="py-12 text-center text-sm text-[#76768C] dark:text-[#9898B0]">
               No scores yet — be the first to claim #1! 🏆
@@ -105,6 +117,8 @@ export function GameLeaderboardModal({
           ) : (
             rows.map((entry) => {
               const isMe = Boolean(user && entry.user_id === user.id);
+              const medal =
+                entry.pos === 1 ? '🥇' : entry.pos === 2 ? '🥈' : entry.pos === 3 ? '🥉' : `#${entry.pos}`;
               return (
                 <button
                   key={`${entry.user_id}-${entry.pos}`}
@@ -119,8 +133,8 @@ export function GameLeaderboardModal({
                       : 'border-black/6 dark:border-white/8 hover:bg-black/[0.02] dark:hover:bg-white/[0.03]'
                   }`}
                 >
-                  <span className="w-6 shrink-0 text-center font-display text-sm font-extrabold text-[#F59E0B] tabular-nums">
-                    #{entry.pos}
+                  <span className="w-7 shrink-0 text-center font-display text-sm font-extrabold text-[#F59E0B] tabular-nums">
+                    {medal}
                   </span>
                   <Avatar
                     src={entry.avatar_url}
@@ -130,13 +144,14 @@ export function GameLeaderboardModal({
                   <div className="min-w-0 flex-1">
                     <p className="truncate text-sm font-bold">
                       {entry.display_name || entry.username}
+                      {isMe ? ' (You)' : ''}
                     </p>
                     <p className="truncate text-xs text-[#76768C] dark:text-[#9898B0]">
                       @{entry.username}
                     </p>
                   </div>
                   <span className="font-display text-sm font-extrabold tabular-nums">
-                    {entry.best_score}
+                    {Number(entry.best_score).toLocaleString()}
                   </span>
                 </button>
               );

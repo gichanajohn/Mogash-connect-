@@ -31,8 +31,12 @@ function getSystemTheme(): ResolvedTheme {
 export function ThemeProvider({ children }: { children: ReactNode }) {
   const [theme, setTheme] = useState<ThemePreference>(() => {
     if (typeof window === 'undefined') return 'dark';
-    const saved = window.localStorage.getItem(STORAGE_KEY);
-    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    try {
+      const saved = window.localStorage.getItem(STORAGE_KEY);
+      if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    } catch {
+      // ignore storage access errors
+    }
     return 'dark';
   });
 
@@ -65,7 +69,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       metaTheme.setAttribute('content', resolvedTheme === 'dark' ? '#0B0B12' : '#F6F6FA');
     }
 
-    window.localStorage.setItem(STORAGE_KEY, theme);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, theme);
+    } catch {
+      // ignore storage quota/access errors
+    }
   }, [resolvedTheme, theme]);
 
   const setThemeMode = useCallback((mode: ThemePreference) => {

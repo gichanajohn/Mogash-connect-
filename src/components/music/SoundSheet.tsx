@@ -1,6 +1,7 @@
 import { Loader2, Music, Pause, Play, Sparkles, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useMusicStatus } from '../../hooks/useMusicStatus';
 import { useToast } from '../../hooks/useToast';
 import {
@@ -49,6 +50,11 @@ export function SoundSheet({
   });
 
   const sheetKey = `sound-sheet-${songId}`;
+
+  useEscapeKey(true, () => {
+    stopAllMusic();
+    onClose();
+  });
 
   useEffect(() => {
     return subscribeAudioPlayback(setPlayback);

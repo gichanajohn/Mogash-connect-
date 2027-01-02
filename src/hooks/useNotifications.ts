@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getCached, setCached, updateBadgeCounts } from '../lib/cache';
+import { getCachedOffline, isOfflineNow, setCached, updateBadgeCounts } from '../lib/cache';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { FollowRelationStatus, NotificationItem } from '../lib/types';
 import { useAuth } from './useAuth';
@@ -13,7 +13,7 @@ import {
 } from './useFollow';
 import { useToast } from './useToast';
 
-const NOTIF_CACHE_MAX_AGE = 5 * 60 * 1000;
+
 
 let globalNotificationsRefreshTick = 0;
 const refreshListeners = new Set<() => void>();
@@ -29,7 +29,7 @@ export function useNotifications() {
   const { showToast } = useToast();
 
   const initialCached = userId
-    ? getCached<NotificationItem[]>(`notifs_${userId}`, NOTIF_CACHE_MAX_AGE)
+    ? getCachedOffline<NotificationItem[]>(`notifs_${userId}`)
     : null;
 
   const [notifications, setNotifications] = useState<NotificationItem[]>(
@@ -59,7 +59,7 @@ export function useNotifications() {
   }, []);
 
   const fetchNotifications = useCallback(async () => {
-    if (!userId || !isSupabaseConfigured) {
+    if (!userId || !isSupabaseConfigured || isOfflineNow()) {
       setLoading(false);
       return;
     }
@@ -94,7 +94,7 @@ export function useNotifications() {
 
   useEffect(() => {
     if (userId) {
-      const cached = getCached<NotificationItem[]>(`notifs_${userId}`, NOTIF_CACHE_MAX_AGE);
+      const cached = getCachedOffline<NotificationItem[]>(`notifs_${userId}`);
       if (cached) {
         setNotifications(cached);
         setUnreadCount(cached.filter((n) => !n.is_read).length);
@@ -154,22 +154,48 @@ export function useNotifications() {
     async (id: string) => {
       if (!userId || !isSupabaseConfigured) return;
       const prevList = notifications;
-      setNotifications((curr) => curr.filter((n) => n.id !== id));
-      setUnreadCount((curr) => {
-        const target = prevList.find((n) => n.id === id);
-        return target && !target.is_read ? Math.max(0, curr - 1) : curr;
-      });
+      const prevUnread = unreadCount;
+      const nextList = prevList.filter((n) => n.id !== id);
+      const target = prevList.find((n) => n.id === id);
+      setNotifications(nextList);
+      setCached(`notifs_${userId}`, nextList);
+      setUnreadCount((curr) => (target && !target.is_read ? Math.max(0, curr - 1) : curr));
 
       try {
         const { error: delErr } = await supabase.from('notifications').delete().eq('id', id);
         if (delErr) throw delErr;
       } catch {
         setNotifications(prevList);
+        setUnreadCount(prevUnread);
+        setCached(`notifs_${userId}`, prevList);
         showToast('Could not remove notification right now.', 'error');
       }
     },
-    [notifications, showToast, userId]
+    [notifications, showToast, unreadCount, userId]
   );
+
+  const clearAllNotifications = useCallback(async () => {
+    if (!userId || !isSupabaseConfigured || notifications.length === 0) return;
+    const prevList = notifications;
+    const prevUnread = unreadCount;
+    setNotifications([]);
+    setUnreadCount(0);
+    setCached(`notifs_${userId}`, []);
+
+    try {
+      const { error: delErr } = await supabase
+        .from('notifications')
+        .delete()
+        .eq('user_id', userId);
+      if (delErr) throw delErr;
+      showToast('Notifications cleared.', 'info');
+    } catch {
+      setNotifications(prevList);
+      setUnreadCount(prevUnread);
+      setCached(`notifs_${userId}`, prevList);
+      showToast('Could not clear notifications right now.', 'error');
+    }
+  }, [notifications, showToast, unreadCount, userId]);
 
   const toggleFollowBack = useCallback(
     async (actorId: string, currentlyFollowing: boolean) => {
@@ -253,6 +279,7 @@ export function useNotifications() {
     refresh: fetchNotifications,
     markAllRead,
     deleteNotification,
+    clearAllNotifications,
     toggleFollowBack,
     respondToFollowRequestNotification,
   };

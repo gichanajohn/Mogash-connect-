@@ -2,8 +2,11 @@ import {
   ArrowDown,
   ArrowLeft,
   Ban,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Dices,
+  Download,
   Flag,
   ImagePlus,
   Loader2,
@@ -11,6 +14,7 @@ import {
   Pencil,
   Phone,
   Radio,
+  Search,
   Send,
   Share2,
   ShieldCheck,
@@ -34,7 +38,7 @@ import {
   type KeyboardEvent,
   type TouchEvent,
 } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AvatarRing } from '../components/AvatarRing';
 import { ChatBubble } from '../components/ChatBubble';
 import { ReactionBar } from '../components/chat/ReactionBar';
@@ -58,6 +62,7 @@ import { isFounderIdentity, useSuperProgress } from '../hooks/useSuperPerks';
 import { getSuperPerkById } from '../lib/superPerks';
 import { useToast } from '../hooks/useToast';
 import { useTyping } from '../hooks/useTyping';
+import { copyTextSafe } from '../lib/clipboard';
 import {
   getChatSmartRepliesWithAi,
   rewriteChatDraftWithAi,
@@ -115,7 +120,21 @@ export function ChatRoom() {
   const [classId, setClassId] = useState<string | null>(null);
   const [metaLoading, setMetaLoading] = useState(true);
 
-  const [draft, setDraft] = useState('');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [draft, setDraft] = useState(() => {
+    const initial = searchParams.get('draft') || '';
+    return initial.slice(0, 400);
+  });
+
+  useEffect(() => {
+    if (searchParams.has('draft')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('draft');
+      setSearchParams(next, { replace: true });
+    }
+    // run once when opening the room with a pre-filled inquiry
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const [groupInfoOpen, setGroupInfoOpen] = useState(false);
   const [replyingTo, setReplyingTo] = useState<ChatMessage | null>(null);
@@ -125,6 +144,10 @@ export function ChatRoom() {
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [voiceRecordingLockedOrActive, setVoiceRecordingLockedOrActive] = useState(false);
   const [showScrollLatest, setShowScrollLatest] = useState(false);
+  const [unseenIncomingCount, setUnseenIncomingCount] = useState(0);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatchIdx, setSearchMatchIdx] = useState(0);
 
   // Read state & New messages divider
   const [otherReadAtMap, setOtherReadAtMap] = useState<Record<string, string>>({});
@@ -196,10 +219,10 @@ export function ChatRoom() {
 
   const handleCopyChatLink = async () => {
     const url = buildAppShareUrl(`/chats/${encodeURIComponent(conversationId)}`);
-    try {
-      await navigator.clipboard.writeText(url);
+    const ok = await copyTextSafe(url);
+    if (ok) {
       showToast('Chat link copied!', 'success');
-    } catch {
+    } else {
       showToast('Could not copy link right now.', 'error');
     }
     setChatShareOpen(false);
@@ -302,6 +325,9 @@ export function ChatRoom() {
     onIncomingMessage: () => {
       markRead();
       fetchReadState();
+      if (!isNearBottomRef.current) {
+        setUnseenIncomingCount((c) => c + 1);
+      }
     },
   });
 
@@ -533,6 +559,7 @@ export function ChatRoom() {
       behavior: smooth ? 'smooth' : 'auto',
     });
     setShowScrollLatest(false);
+    setUnseenIncomingCount(0);
     isNearBottomRef.current = true;
   }, []);
 
@@ -558,6 +585,9 @@ export function ChatRoom() {
     const nearBottom = distanceFromBottom < 140;
     isNearBottomRef.current = nearBottom;
     setShowScrollLatest(distanceFromBottom > 200);
+    if (nearBottom) {
+      setUnseenIncomingCount(0);
+    }
 
     if (el.scrollTop < 60 && hasMoreOlder && !loadingOlder) {
       const prevScrollHeight = el.scrollHeight;
@@ -573,7 +603,7 @@ export function ChatRoom() {
     }
   };
 
-  const handleJumpToMessage = (messageId: string) => {
+  const handleJumpToMessage = useCallback((messageId: string) => {
     const target = msgRefs.current[messageId];
     if (!target) {
       showToast('Original message is further up in history.', 'info');
@@ -584,7 +614,73 @@ export function ChatRoom() {
     window.setTimeout(() => {
       setHighlightedMsgId((curr) => (curr === messageId ? null : curr));
     }, 1500);
-  };
+  }, [showToast]);
+
+  const searchMatches = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    return messages
+      .filter((m) => Boolean(m.body && m.body.toLowerCase().includes(q)))
+      .map((m) => m.id)
+      .reverse();
+  }, [messages, searchQuery]);
+
+  useEffect(() => {
+    setSearchMatchIdx(0);
+    if (searchMatches.length > 0 && searchOpen) {
+      handleJumpToMessage(searchMatches[0]);
+    }
+  }, [handleJumpToMessage, searchMatches, searchOpen]);
+
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (voiceRecordingLockedOrActive) return;
+      if (lightboxUrl) {
+        setLightboxUrl(null);
+        setLightboxScale(1);
+      } else if (confirmDeleteMsg) {
+        setConfirmDeleteMsg(null);
+      } else if (reportOpen) {
+        setReportOpen(false);
+      } else if (confirmUnmatchOpen) {
+        setConfirmUnmatchOpen(false);
+      } else if (confirmWhatsappOpen) {
+        setConfirmWhatsappOpen(false);
+      } else if (matchProfileModal) {
+        setMatchProfileModal(null);
+      } else if (chatShareOpen) {
+        setChatShareOpen(false);
+      } else if (actionTargetMsg) {
+        setActionTargetMsg(null);
+      } else if (datingMenuOpen) {
+        setDatingMenuOpen(false);
+      } else if (searchOpen) {
+        setSearchOpen(false);
+        setSearchQuery('');
+      } else if (emojiOpen) {
+        setEmojiOpen(false);
+      } else if (aiRewriteOpen) {
+        setAiRewriteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    actionTargetMsg,
+    aiRewriteOpen,
+    chatShareOpen,
+    confirmDeleteMsg,
+    confirmUnmatchOpen,
+    confirmWhatsappOpen,
+    datingMenuOpen,
+    emojiOpen,
+    lightboxUrl,
+    matchProfileModal,
+    reportOpen,
+    searchOpen,
+    voiceRecordingLockedOrActive,
+  ]);
 
   const handleDraftChange = (value: string) => {
     setDraft(value);
@@ -950,21 +1046,40 @@ export function ChatRoom() {
               <>
                 <button
                   type="button"
+                  onClick={() => {
+                    setSearchOpen((prev) => {
+                      const next = !prev;
+                      if (!next) setSearchQuery('');
+                      return next;
+                    });
+                  }}
+                  aria-label="Search messages in chat"
+                  title="Search chat"
+                  className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer ${
+                    searchOpen
+                      ? 'bg-[#EC4899]/15 text-[#EC4899]'
+                      : 'text-[#111118] dark:text-white hover:bg-black/5 dark:hover:bg-white/10'
+                  }`}
+                >
+                  <Search size={18} />
+                </button>
+                <button
+                  type="button"
                   disabled={metaLoading || !hasCallableParticipant}
                   onClick={() => handleStartCall('audio')}
                   aria-label="Start audio call"
-                  className="flex h-11 w-11 items-center justify-center rounded-full text-[#111118] dark:text-white hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-[#111118] dark:text-white hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
                 >
-                  <Phone size={20} />
+                  <Phone size={19} />
                 </button>
                 <button
                   type="button"
                   disabled={metaLoading || !hasCallableParticipant}
                   onClick={() => handleStartCall('video')}
                   aria-label="Start video call"
-                  className="flex h-11 w-11 items-center justify-center rounded-full text-[#111118] dark:text-white hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
+                  className="flex h-10 w-10 items-center justify-center rounded-full text-[#111118] dark:text-white hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-35 cursor-pointer"
                 >
-                  <Video size={21} />
+                  <Video size={20} />
                 </button>
               </>
             )}
@@ -1058,6 +1173,66 @@ export function ChatRoom() {
             )}
           </div>
         </header>
+
+        {/* In-Chat Search Bar */}
+        {searchOpen && (
+          <div className="flex items-center gap-2 border-b border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 py-2">
+            <Search size={15} className="shrink-0 text-[#76768C]" />
+            <input
+              type="search"
+              autoFocus
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search in conversation..."
+              className="min-w-0 flex-1 bg-transparent text-sm text-[#111118] dark:text-white placeholder:text-[#76768C] focus:outline-none"
+            />
+            {searchQuery.trim() && (
+              <span className="shrink-0 text-[11px] font-semibold text-[#76768C] tabular-nums">
+                {searchMatches.length === 0 ? '0' : `${searchMatchIdx + 1}/${searchMatches.length}`}
+              </span>
+            )}
+            {searchMatches.length > 1 && (
+              <div className="flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextIdx = (searchMatchIdx + 1) % searchMatches.length;
+                    setSearchMatchIdx(nextIdx);
+                    handleJumpToMessage(searchMatches[nextIdx]);
+                  }}
+                  aria-label="Older match"
+                  className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <ChevronUp size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextIdx =
+                      (searchMatchIdx - 1 + searchMatches.length) % searchMatches.length;
+                    setSearchMatchIdx(nextIdx);
+                    handleJumpToMessage(searchMatches[nextIdx]);
+                  }}
+                  aria-label="Newer match"
+                  className="flex h-8 w-8 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <ChevronDown size={16} />
+                </button>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setSearchOpen(false);
+                setSearchQuery('');
+              }}
+              aria-label="Close search"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
 
         {/* Active Member LIVE Banner */}
         {memberLive && (
@@ -1234,6 +1409,9 @@ export function ChatRoom() {
                     onOpenActions={setActionTargetMsg}
                     onToggleReaction={toggleReaction}
                     onJumpToMessage={handleJumpToMessage}
+                    onCallBack={
+                      hasCallableParticipant ? (mode) => handleStartCall(mode) : undefined
+                    }
                     bubbleMineClass={activeChatTheme?.bubbleMineClass}
                     bubbleOtherClass={activeChatTheme?.bubbleOtherClass}
                   />
@@ -1252,7 +1430,11 @@ export function ChatRoom() {
               className="pointer-events-auto absolute bottom-3 flex min-h-[36px] items-center gap-1.5 rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-3.5 py-1.5 text-xs font-semibold shadow-lg cursor-pointer"
             >
               <ArrowDown size={14} className="text-[#EC4899]" />
-              <span>Scroll to latest</span>
+              <span>
+                {unseenIncomingCount > 0
+                  ? `${unseenIncomingCount} new ${unseenIncomingCount === 1 ? 'message' : 'messages'}`
+                  : 'Scroll to latest'}
+              </span>
             </button>
           </div>
         )}
@@ -1492,10 +1674,10 @@ export function ChatRoom() {
             }}
             onCopy={async () => {
               if (!actionTargetMsg.body) return;
-              try {
-                await navigator.clipboard.writeText(actionTargetMsg.body);
+              const ok = await copyTextSafe(actionTargetMsg.body);
+              if (ok) {
                 showToast('Copied to clipboard', 'info');
-              } catch {
+              } else {
                 showToast('Could not copy text.', 'error');
               }
             }}
@@ -1529,14 +1711,27 @@ export function ChatRoom() {
           }}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/94 p-4 touch-none select-none"
         >
-          <button
-            type="button"
-            onClick={() => setLightboxUrl(null)}
-            aria-label="Close image"
-            className="absolute right-4 top-4 z-10 flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
-          >
-            <X size={22} />
-          </button>
+          <div className="absolute right-4 top-4 z-10 flex items-center gap-2">
+            <a
+              href={lightboxUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              download
+              onClick={(e) => e.stopPropagation()}
+              aria-label="Open or download image"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+            >
+              <Download size={20} />
+            </a>
+            <button
+              type="button"
+              onClick={() => setLightboxUrl(null)}
+              aria-label="Close image"
+              className="flex h-11 w-11 items-center justify-center rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
+            >
+              <X size={22} />
+            </button>
+          </div>
           <img
             src={lightboxUrl}
             alt="Full screen attachment"

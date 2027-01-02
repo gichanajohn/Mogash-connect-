@@ -4,6 +4,7 @@ import {
   Bell,
   Bookmark,
   ChevronRight,
+  Database,
   Download,
   HelpCircle,
   History,
@@ -13,6 +14,8 @@ import {
   Monitor,
   Moon,
   Palette,
+  RefreshCw,
+  Search,
   Shield,
   Smartphone,
   Star,
@@ -41,8 +44,18 @@ import { useMusicStatus } from '../hooks/useMusicStatus';
 import { useTheme } from '../hooks/useTheme';
 import { useToast } from '../hooks/useToast';
 import { useWallet } from '../hooks/useWallet';
+import {
+  clearOfflineMediaCache,
+  clearOfflineReadCaches,
+  getOfflineCacheBytes,
+} from '../lib/cache';
 import { APP_VERSION } from '../lib/config';
 import { exportMyData } from '../lib/exportMyData';
+import {
+  flushOfflineQueue,
+  getOfflineQueueCount,
+  subscribeOfflineQueue,
+} from '../lib/offlineQueue';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { BlockedUserItem, ThemePreference, UserSettings, WhatsappVisibility } from '../lib/types';
 import { validateStrongPassword } from '../lib/validators';
@@ -62,6 +75,31 @@ export function Settings() {
   const setThemeModeRef = useRef(setThemeMode);
   setThemeModeRef.current = setThemeMode;
   const { showToast } = useToast();
+
+  const [offlineBytes, setOfflineBytes] = useState(() => getOfflineCacheBytes());
+  const [cachedPhotosCount, setCachedPhotosCount] = useState<number>(0);
+  const [pendingOfflineCount, setPendingOfflineCount] = useState(() =>
+    getOfflineQueueCount(userId)
+  );
+  const [syncingOffline, setSyncingOffline] = useState(false);
+
+  useEffect(() => {
+    setOfflineBytes(getOfflineCacheBytes());
+    setPendingOfflineCount(getOfflineQueueCount(userId));
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      window.caches
+        .open('tc-media-v1')
+        .then((c) => c.keys())
+        .then((keys) => setCachedPhotosCount(keys.length))
+        .catch(() => {});
+    }
+    return subscribeOfflineQueue((uid, count) => {
+      if (uid === userId) {
+        setPendingOfflineCount(count);
+        setOfflineBytes(getOfflineCacheBytes());
+      }
+    });
+  }, [userId]);
   const { refreshWallet } = useWallet();
   const [devRefreshingWallet, setDevRefreshingWallet] = useState(false);
   const [isPrivateAccount, setIsPrivateAccount] = useState(Boolean(profile?.is_private));
@@ -92,6 +130,7 @@ export function Settings() {
   const [blockedModalOpen, setBlockedModalOpen] = useState(false);
   const [closeFriendsOpen, setCloseFriendsOpen] = useState(false);
   const [unblockingId, setUnblockingId] = useState<string | null>(null);
+  const [blockedSearch, setBlockedSearch] = useState('');
 
   // Change password modal
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
@@ -112,6 +151,41 @@ export function Settings() {
   useEffect(() => {
     setIsPrivateAccount(Boolean(profile?.is_private));
   }, [profile?.is_private]);
+
+  useEffect(() => {
+    if (!blockedModalOpen && !passwordModalOpen && !problemModalOpen && !deleteModalOpen && !closeFriendsOpen) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (deleteModalOpen) {
+        if (!deletingAccount) setDeleteModalOpen(false);
+      } else if (passwordModalOpen) {
+        if (!savingPassword) {
+          setPasswordModalOpen(false);
+          setNewPassword('');
+          setConfirmPassword('');
+        }
+      } else if (problemModalOpen) {
+        if (!sendingProblem) setProblemModalOpen(false);
+      } else if (blockedModalOpen) {
+        setBlockedModalOpen(false);
+      } else if (closeFriendsOpen) {
+        setCloseFriendsOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    blockedModalOpen,
+    closeFriendsOpen,
+    deleteModalOpen,
+    deletingAccount,
+    passwordModalOpen,
+    problemModalOpen,
+    savingPassword,
+    sendingProblem,
+  ]);
 
   useEffect(() => {
     if (loading) return;
@@ -235,6 +309,7 @@ export function Settings() {
   }, [userId]);
 
   const updateSettingsPatch = async (patch: Partial<UserSettings>) => {
+    const prev = settings;
     const next = { ...settings, ...patch };
     setSettings(next);
 
@@ -261,6 +336,7 @@ export function Settings() {
         if (baseErr) throw baseErr;
       }
     } catch {
+      setSettings(prev);
       showToast('Could not save setting right now.', 'error');
     }
   };
@@ -271,6 +347,7 @@ export function Settings() {
   };
 
   const handleWhatsappVisibilityChange = async (vis: WhatsappVisibility) => {
+    const prev = whatsappVisibility;
     setWhatsappVisibility(vis);
     if (!user || !isSupabaseConfigured) return;
     try {
@@ -280,6 +357,7 @@ export function Settings() {
       if (error) throw error;
       showToast('WhatsApp visibility updated', 'success');
     } catch {
+      setWhatsappVisibility(prev);
       showToast('Could not update WhatsApp visibility.', 'error');
     }
   };
@@ -410,7 +488,7 @@ export function Settings() {
         <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-black/6 dark:border-white/8 bg-[#F6F6FA]/95 dark:bg-[#0B0B12]/95 px-4 backdrop-blur-md">
           <button
             type="button"
-            onClick={() => navigate(-1)}
+            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/profile'))}
             aria-label="Go back"
             className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >
@@ -609,6 +687,66 @@ export function Settings() {
                     className="mt-1 h-5 w-5 shrink-0 accent-[#EC4899] cursor-pointer"
                   />
                 </label>
+
+                <div className="px-4 py-3.5 space-y-2.5">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2 text-sm font-semibold">
+                        <Database size={15} className="text-emerald-500" />
+                        <span>Offline Mode &amp; Cache</span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-[#76768C] dark:text-[#9898B0]">
+                        Saved feed, chats &amp; comments stay readable offline.{' '}
+                        {offlineBytes > 0
+                          ? `${Math.max(1, Math.round(offlineBytes / 1024))} KB data`
+                          : 'No saved data yet'}
+                        {cachedPhotosCount > 0 ? ` · ${cachedPhotosCount} cached photos` : ''}
+                        {pendingOfflineCount > 0 ? ` · ${pendingOfflineCount} queued` : ''}.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {pendingOfflineCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={syncingOffline || !userId}
+                        onClick={async () => {
+                          if (!userId) return;
+                          setSyncingOffline(true);
+                          const res = await flushOfflineQueue(userId);
+                          setSyncingOffline(false);
+                          setPendingOfflineCount(res.remaining);
+                          showToast(
+                            res.synced > 0
+                              ? `Synced ${res.synced} queued ${res.synced === 1 ? 'change' : 'changes'}`
+                              : res.remaining > 0
+                                ? 'Still waiting for a connection.'
+                                : 'Everything is up to date.',
+                            res.synced > 0 ? 'success' : 'info'
+                          );
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-bold text-white cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw size={13} className={syncingOffline ? 'animate-spin' : ''} />
+                        <span>{syncingOffline ? 'Syncing...' : `Sync now (${pendingOfflineCount})`}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        clearOfflineReadCaches();
+                        await clearOfflineMediaCache();
+                        setOfflineBytes(0);
+                        setCachedPhotosCount(0);
+                        showToast('Offline cache cleared', 'info');
+                      }}
+                      className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-black/10 dark:border-white/15 px-3 text-xs font-semibold text-[#525266] dark:text-[#C8C8DA] hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+                    >
+                      <Trash2 size={13} />
+                      <span>Clear offline cache</span>
+                    </button>
+                  </div>
+                </div>
 
                 <div className="p-4 space-y-2">
                   <p className="text-sm font-semibold">WhatsApp visibility</p>
@@ -903,23 +1041,64 @@ export function Settings() {
             className="flex max-h-[75dvh] w-full max-w-[420px] flex-col rounded-t-3xl sm:rounded-3xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] p-5 pb-safe space-y-3 shadow-2xl"
           >
             <div className="flex items-center justify-between">
-              <h3 className="font-display text-base font-bold">Blocked accounts</h3>
+              <h3 className="font-display text-base font-bold">
+                Blocked accounts{blockedUsers.length > 0 ? ` (${blockedUsers.length})` : ''}
+              </h3>
               <button
                 type="button"
                 onClick={() => setBlockedModalOpen(false)}
-                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                aria-label="Close blocked accounts"
+                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
+
+            {blockedUsers.length > 4 && (
+              <div className="flex items-center rounded-full border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] px-3 focus-within:border-[#EC4899]">
+                <Search size={14} className="shrink-0 text-[#76768C]" />
+                <input
+                  type="search"
+                  placeholder="Search blocked accounts..."
+                  value={blockedSearch}
+                  onChange={(e) => setBlockedSearch(e.target.value)}
+                  className="min-h-[38px] flex-1 bg-transparent px-2 text-xs focus:outline-none"
+                />
+                {blockedSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setBlockedSearch('')}
+                    aria-label="Clear search"
+                    className="text-[#76768C] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            )}
 
             <div className="flex-1 overflow-y-auto space-y-2">
               {blockedUsers.length === 0 ? (
                 <p className="py-10 text-center text-sm text-[#76768C] dark:text-[#9898B0]">
                   You have not blocked anyone.
                 </p>
-              ) : (
-                blockedUsers.map((b) => (
+              ) : (() => {
+                const q = blockedSearch.trim().toLowerCase();
+                const visible = q
+                  ? blockedUsers.filter(
+                      (b) =>
+                        b.display_name.toLowerCase().includes(q) ||
+                        b.username.toLowerCase().includes(q)
+                    )
+                  : blockedUsers;
+                if (visible.length === 0) {
+                  return (
+                    <p className="py-8 text-center text-xs text-[#76768C] dark:text-[#9898B0]">
+                      No blocked accounts match &ldquo;{blockedSearch.trim()}&rdquo;.
+                    </p>
+                  );
+                }
+                return visible.map((b) => (
                   <div
                     key={b.blocked_id}
                     className="flex items-center justify-between gap-3 rounded-2xl border border-black/8 dark:border-white/10 p-2.5"
@@ -937,13 +1116,13 @@ export function Settings() {
                       type="button"
                       disabled={unblockingId === b.blocked_id}
                       onClick={() => handleUnblock(b.blocked_id)}
-                      className="min-h-[36px] rounded-full border border-black/15 dark:border-white/20 px-3.5 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                      className="min-h-[36px] rounded-full border border-black/15 dark:border-white/20 px-3.5 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer disabled:opacity-50"
                     >
                       {unblockingId === b.blocked_id ? '...' : 'Unblock'}
                     </button>
                   </div>
-                ))
-              )}
+                ));
+              })()}
             </div>
           </div>
         </div>
@@ -955,7 +1134,13 @@ export function Settings() {
           role="dialog"
           aria-modal="true"
           aria-label="Change password"
-          onClick={() => setPasswordModalOpen(false)}
+          onClick={() => {
+            if (!savingPassword) {
+              setPasswordModalOpen(false);
+              setNewPassword('');
+              setConfirmPassword('');
+            }
+          }}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
         >
           <div
@@ -966,8 +1151,14 @@ export function Settings() {
               <h3 className="font-display text-base font-bold">Change password</h3>
               <button
                 type="button"
-                onClick={() => setPasswordModalOpen(false)}
-                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                disabled={savingPassword}
+                onClick={() => {
+                  setPasswordModalOpen(false);
+                  setNewPassword('');
+                  setConfirmPassword('');
+                }}
+                aria-label="Close change password"
+                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -993,11 +1184,25 @@ export function Settings() {
                 placeholder="Confirm new password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !savingPassword) {
+                    e.preventDefault();
+                    void handleUpdatePassword();
+                  }
+                }}
               />
             </div>
 
             <div className="flex gap-2.5">
-              <GradientButton variant="secondary" onClick={() => setPasswordModalOpen(false)}>
+              <GradientButton
+                variant="secondary"
+                disabled={savingPassword}
+                onClick={() => {
+                  setPasswordModalOpen(false);
+                  setNewPassword('');
+                  setConfirmPassword('');
+                }}
+              >
                 Cancel
               </GradientButton>
               <GradientButton onClick={handleUpdatePassword} loading={savingPassword}>
@@ -1014,7 +1219,7 @@ export function Settings() {
           role="dialog"
           aria-modal="true"
           aria-label="Report a problem"
-          onClick={() => setProblemModalOpen(false)}
+          onClick={() => !sendingProblem && setProblemModalOpen(false)}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/70 backdrop-blur-sm p-4"
         >
           <div
@@ -1025,24 +1230,35 @@ export function Settings() {
               <h3 className="font-display text-base font-bold">Report a problem</h3>
               <button
                 type="button"
+                disabled={sendingProblem}
                 onClick={() => setProblemModalOpen(false)}
-                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                aria-label="Close report dialog"
+                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <textarea
-              rows={4}
-              maxLength={400}
-              placeholder="Tell us what went wrong or how we can improve..."
-              value={problemText}
-              onChange={(e) => setProblemText(e.target.value)}
-              className="w-full rounded-2xl border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] p-3.5 text-sm focus:border-[#EC4899] focus:outline-none resize-none"
-            />
+            <div className="space-y-1.5">
+              <textarea
+                rows={4}
+                maxLength={400}
+                placeholder="Tell us what went wrong or how we can improve..."
+                value={problemText}
+                onChange={(e) => setProblemText(e.target.value)}
+                className="w-full rounded-2xl border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] p-3.5 text-sm focus:border-[#EC4899] focus:outline-none resize-none"
+              />
+              <p className="text-right text-[11px] text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                {problemText.length} / 400
+              </p>
+            </div>
 
             <div className="flex gap-2.5">
-              <GradientButton variant="secondary" onClick={() => setProblemModalOpen(false)}>
+              <GradientButton
+                variant="secondary"
+                disabled={sendingProblem}
+                onClick={() => setProblemModalOpen(false)}
+              >
                 Cancel
               </GradientButton>
               <GradientButton
@@ -1063,7 +1279,7 @@ export function Settings() {
           role="dialog"
           aria-modal="true"
           aria-label="Delete my account"
-          onClick={() => setDeleteModalOpen(false)}
+          onClick={() => !deletingAccount && setDeleteModalOpen(false)}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
         >
           <div

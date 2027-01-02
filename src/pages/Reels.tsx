@@ -14,8 +14,10 @@ import {
   Music,
   Pause,
   Play,
+  Repeat1,
   Scissors,
   Send,
+  SkipForward,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -166,11 +168,15 @@ function ReelSlide({
   musicAttachment,
   isActive,
   isNextPreload,
+  isOnlyReel,
+  autoScroll,
   modalPaused,
   dataSaver,
   muted,
   followStatus,
   currentUserId,
+  onToggleAutoScroll,
+  onVideoEnded,
   onToggleMute,
   onToggleLike,
   onToggleSave,
@@ -184,11 +190,15 @@ function ReelSlide({
   musicAttachment?: ContentMusicAttachment | null;
   isActive: boolean;
   isNextPreload: boolean;
+  isOnlyReel: boolean;
+  autoScroll: boolean;
   modalPaused: boolean;
   dataSaver: boolean;
   muted: boolean;
   followStatus: FollowRelationStatus;
   currentUserId?: string;
+  onToggleAutoScroll: () => void;
+  onVideoEnded: (id: string) => void;
   onToggleMute: () => void;
   onToggleLike: (id: string) => void;
   onToggleSave: (id: string) => void;
@@ -203,6 +213,7 @@ function ReelSlide({
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const prevVidTimeRef = useRef(0);
   const retriedExpiredRef = useRef(false);
+  const hasEndedRef = useRef(false);
 
   const [pausedByUser, setPausedByUser] = useState(false);
   const [userStartedInDataSaver, setUserStartedInDataSaver] = useState(false);
@@ -216,6 +227,17 @@ function ReelSlide({
   const [useAmbientFit, setUseAmbientFit] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<1 | 1.5 | 2>(1);
   const lastTapRef = useRef(0);
+  const singleTapTimerRef = useRef<number | null>(null);
+  const heartTimerRef = useRef<number | null>(null);
+  const iconTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
+      if (heartTimerRef.current) window.clearTimeout(heartTimerRef.current);
+      if (iconTimerRef.current) window.clearTimeout(iconTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -332,19 +354,43 @@ function ReelSlide({
       setPausedByUser(false);
       setUserStartedInDataSaver(false);
       setExpandedCaption(false);
+      setProgress(0);
+      prevVidTimeRef.current = 0;
+      hasEndedRef.current = false;
+      if (videoRef.current) {
+        videoRef.current.pause();
+        try {
+          videoRef.current.currentTime = 0;
+        } catch {
+          // ignore if metadata not loaded
+        }
+      }
       if (audioRef.current) {
         audioRef.current.pause();
+        try {
+          audioRef.current.currentTime =
+            hasSoundstripe && musicAttachment ? musicAttachment.start_sec : 0;
+        } catch {
+          // ignore if metadata not loaded
+        }
       }
+    } else {
+      hasEndedRef.current = false;
     }
-  }, [isActive]);
+  }, [hasSoundstripe, isActive, musicAttachment]);
 
   const handleScreenTap = (e: React.MouseEvent<HTMLDivElement>) => {
     const now = Date.now();
     if (now - lastTapRef.current < 280) {
       lastTapRef.current = 0;
+      if (singleTapTimerRef.current) {
+        window.clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
       const rect = e.currentTarget.getBoundingClientRect();
       setHeartAnim({ x: e.clientX - rect.left, y: e.clientY - rect.top, id: now });
-      window.setTimeout(() => setHeartAnim(null), 820);
+      if (heartTimerRef.current) window.clearTimeout(heartTimerRef.current);
+      heartTimerRef.current = window.setTimeout(() => setHeartAnim(null), 820);
 
       if (!reel.liked_by_me) {
         onToggleLike(reel.id);
@@ -358,19 +404,23 @@ function ReelSlide({
       });
     } else {
       lastTapRef.current = now;
-      window.setTimeout(() => {
-        if (Date.now() - lastTapRef.current >= 280 && lastTapRef.current !== 0) {
+      if (singleTapTimerRef.current) window.clearTimeout(singleTapTimerRef.current);
+      singleTapTimerRef.current = window.setTimeout(() => {
+        singleTapTimerRef.current = null;
+        if (lastTapRef.current !== 0) {
           if (dataSaver && !userStartedInDataSaver) {
             setUserStartedInDataSaver(true);
             setPausedByUser(false);
             setShowPlayPauseIcon('play');
-            window.setTimeout(() => setShowPlayPauseIcon(null), 550);
+            if (iconTimerRef.current) window.clearTimeout(iconTimerRef.current);
+            iconTimerRef.current = window.setTimeout(() => setShowPlayPauseIcon(null), 550);
             return;
           }
           setPausedByUser((prev) => {
             const nextPaused = !prev;
             setShowPlayPauseIcon(nextPaused ? 'pause' : 'play');
-            window.setTimeout(() => setShowPlayPauseIcon(null), 550);
+            if (iconTimerRef.current) window.clearTimeout(iconTimerRef.current);
+            iconTimerRef.current = window.setTimeout(() => setShowPlayPauseIcon(null), 550);
             return nextPaused;
           });
         }
@@ -379,7 +429,13 @@ function ReelSlide({
   };
 
   const isMine = currentUserId === reel.user_id;
-  const preloadMode = dataSaver && !isActive && !isNextPreload ? 'none' : 'metadata';
+  const shouldLoopVideo = !autoScroll || isOnlyReel || modalPaused;
+  const preloadMode =
+    dataSaver && !isActive && !isNextPreload
+      ? 'none'
+      : isNextPreload && !dataSaver
+      ? 'auto'
+      : 'metadata';
 
   return (
     <section className="relative h-full w-full shrink-0 snap-start overflow-hidden bg-black">
@@ -444,7 +500,7 @@ function ReelSlide({
                   poster={reel.posterUrl}
                   preload={preloadMode}
                   playsInline
-                  loop
+                  loop={shouldLoopVideo}
                   muted={muted}
                   style={computedReelFilter ? { filter: computedReelFilter.cssFilter } : undefined}
                   onLoadedMetadata={(e) => {
@@ -466,6 +522,15 @@ function ReelSlide({
                       }
                     }
                     prevVidTimeRef.current = v.currentTime;
+                  }}
+                  onEnded={() => {
+                    if (!isActive || modalPaused || pausedByUser || !autoScroll || isOnlyReel) {
+                      return;
+                    }
+                    if (hasEndedRef.current) return;
+                    hasEndedRef.current = true;
+                    setProgress(100);
+                    onVideoEnded(reel.id);
                   }}
                   className={`relative h-full w-full ${
                     useAmbientFit ? 'object-contain' : 'object-cover object-[50%_28%]'
@@ -582,8 +647,32 @@ function ReelSlide({
           )}
         </AnimatePresence>
 
-        {/* Speed & Mute Controls */}
+        {/* Auto-scroll, Speed & Mute Controls */}
         <div className="absolute right-4 top-16 z-20 flex items-center gap-2">
+          {!socialEmbed && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onToggleAutoScroll();
+              }}
+              aria-pressed={autoScroll}
+              aria-label={
+                autoScroll
+                  ? 'Auto-scroll is on: moves to next video when finished'
+                  : 'Loop is on: repeats current video'
+              }
+              title={autoScroll ? 'Auto-scroll next video (ON)' : 'Loop current video (ON)'}
+              className={`flex h-9 items-center gap-1 rounded-full px-2.5 text-[11px] font-bold backdrop-blur-md border transition-colors cursor-pointer ${
+                autoScroll
+                  ? 'bg-[#EC4899]/85 border-[#EC4899]/60 text-white'
+                  : 'bg-black/55 border-white/15 text-white/85 hover:bg-black/75'
+              }`}
+            >
+              {autoScroll ? <SkipForward size={13} /> : <Repeat1 size={13} />}
+              <span>{autoScroll ? 'Auto' : 'Loop'}</span>
+            </button>
+          )}
           {!socialEmbed && (
             <button
               type="button"
@@ -675,10 +764,14 @@ function ReelSlide({
 
           <div className="flex flex-wrap items-center gap-2.5 text-xs text-white/85">
             {reel.location && (
-              <span className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => navigate(`/explore?q=${encodeURIComponent(reel.location!)}`)}
+                className="inline-flex items-center gap-1 hover:text-[#EC4899] transition-colors cursor-pointer"
+              >
                 <MapPin size={12} className="text-[#EC4899]" />
                 <span>{reel.location}</span>
-              </span>
+              </button>
             )}
             {hasSoundstripe && musicAttachment ? (
               <MusicChip
@@ -819,6 +912,14 @@ export function Reels() {
   const [activeIndex, setActiveIndex] = useState(0);
   const { dataSaver } = useDataSaver();
   const [muted, setMuted] = useState(() => getGlobalMediaMuted());
+  const [autoScroll, setAutoScroll] = useState(() => {
+    try {
+      const saved = localStorage.getItem('tc_reels_auto_scroll');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
 
   const [followStateMap, setFollowStateMap] = useState<Record<string, FollowRelationStatus>>({});
   const [activeCommentsPost, setActiveCommentsPost] = useState<FeedPost | null>(null);
@@ -847,6 +948,19 @@ export function Reels() {
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const skipRef = useRef(0);
+  const programmaticScrollRef = useRef<{ target: number; timer: number | null }>({
+    target: -1,
+    timer: null,
+  });
+  const pendingAdvanceRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (programmaticScrollRef.current.timer) {
+        window.clearTimeout(programmaticScrollRef.current.timer);
+      }
+    };
+  }, []);
 
   const fetchReelsPage = useCallback(
     async (skip: number, append: boolean) => {
@@ -920,10 +1034,82 @@ export function Reels() {
       const el = containerRef.current;
       if (!el || visibleReels.length === 0) return;
       const clamped = Math.max(0, Math.min(visibleReels.length - 1, targetIdx));
-      el.scrollTo({ top: clamped * el.clientHeight, behavior: 'smooth' });
+      if (programmaticScrollRef.current.timer) {
+        window.clearTimeout(programmaticScrollRef.current.timer);
+      }
+      programmaticScrollRef.current.target = clamped;
+      programmaticScrollRef.current.timer = window.setTimeout(() => {
+        programmaticScrollRef.current.target = -1;
+        programmaticScrollRef.current.timer = null;
+      }, 750);
       setActiveIndex(clamped);
+      el.scrollTo({ top: clamped * el.clientHeight, behavior: 'smooth' });
+      if (feedTab === 'for_you' && clamped >= visibleReels.length - 3 && hasMore && !loadingMore) {
+        void fetchReelsPage(skipRef.current, true);
+      }
     },
-    [visibleReels.length]
+    [feedTab, fetchReelsPage, hasMore, loadingMore, visibleReels.length]
+  );
+
+  // If user reached the last loaded reel while more were fetching, auto-advance once appended
+  useEffect(() => {
+    if (!pendingAdvanceRef.current || loadingMore) return;
+    pendingAdvanceRef.current = false;
+    if (activeIndex < visibleReels.length - 1) {
+      scrollToReelIndex(activeIndex + 1);
+    } else if (visibleReels.length > 1) {
+      scrollToReelIndex(0);
+    }
+  }, [activeIndex, loadingMore, scrollToReelIndex, visibleReels.length]);
+
+  const handleToggleAutoScroll = useCallback(() => {
+    setAutoScroll((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('tc_reels_auto_scroll', next ? '1' : '0');
+      } catch {
+        // ignore storage errors
+      }
+      showToast(
+        next ? 'Auto-scroll ON · Next video plays automatically' : 'Loop ON · Current video repeats',
+        'info'
+      );
+      return next;
+    });
+  }, [showToast]);
+
+  const handleVideoEnded = useCallback(
+    (endedReelId: string) => {
+      if (!autoScroll) return;
+      if (activeSound || menuPost || activeCommentsPost || sharePost) return;
+      const idx = visibleReels.findIndex((r) => r.id === endedReelId);
+      if (idx === -1 || idx !== activeIndex) return;
+
+      if (idx < visibleReels.length - 1) {
+        scrollToReelIndex(idx + 1);
+      } else if (feedTab === 'for_you' && hasMore) {
+        pendingAdvanceRef.current = true;
+        if (!loadingMore) {
+          void fetchReelsPage(skipRef.current, true);
+        }
+      } else if (visibleReels.length > 1) {
+        scrollToReelIndex(0);
+      }
+    },
+    [
+      activeCommentsPost,
+      activeIndex,
+      activeSound,
+      autoScroll,
+      feedTab,
+      fetchReelsPage,
+      hasMore,
+      loadingMore,
+      menuPost,
+      scrollToReelIndex,
+      sharePost,
+      visibleReels,
+    ]
   );
 
   useEffect(() => {
@@ -951,10 +1137,21 @@ export function Reels() {
     const el = containerRef.current;
     if (!el || el.clientHeight === 0) return;
     const idx = Math.round(el.scrollTop / el.clientHeight);
+    if (programmaticScrollRef.current.target !== -1) {
+      if (idx === programmaticScrollRef.current.target) {
+        if (programmaticScrollRef.current.timer) {
+          window.clearTimeout(programmaticScrollRef.current.timer);
+          programmaticScrollRef.current.timer = null;
+        }
+        programmaticScrollRef.current.target = -1;
+      }
+      return;
+    }
     if (idx !== activeIndex && idx >= 0 && idx < visibleReels.length) {
+      pendingAdvanceRef.current = false;
       setActiveIndex(idx);
-      if (feedTab === 'for_you' && idx >= visibleReels.length - 2 && hasMore && !loadingMore) {
-        fetchReelsPage(skipRef.current, true);
+      if (feedTab === 'for_you' && idx >= visibleReels.length - 3 && hasMore && !loadingMore) {
+        void fetchReelsPage(skipRef.current, true);
       }
     }
   };
@@ -979,11 +1176,26 @@ export function Reels() {
 
     try {
       if (nextLiked) {
-        await supabase.from('post_likes').insert({ post_id: reelId, user_id: user.id });
+        const { error } = await supabase.from('post_likes').insert({ post_id: reelId, user_id: user.id });
+        if (error) throw error;
       } else {
-        await supabase.from('post_likes').delete().eq('post_id', reelId).eq('user_id', user.id);
+        const { error } = await supabase
+          .from('post_likes')
+          .delete()
+          .eq('post_id', reelId)
+          .eq('user_id', user.id);
+        if (error) throw error;
       }
-    } catch {}
+    } catch {
+      setReels((prev) =>
+        prev.map((r) =>
+          r.id === reelId
+            ? { ...r, liked_by_me: target.liked_by_me, likes_count: target.likes_count }
+            : r
+        )
+      );
+      showToast('Could not update like right now.', 'error');
+    }
   };
 
   const handleToggleSave = async (reelId: string) => {
@@ -1064,6 +1276,7 @@ export function Reels() {
               onClick={() => {
                 setFeedTab('for_you');
                 setActiveIndex(0);
+                containerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
               }}
               className={`relative py-1 whitespace-nowrap cursor-pointer ${
                 feedTab === 'for_you' ? 'text-white' : 'text-white/55 hover:text-white/85'
@@ -1079,6 +1292,7 @@ export function Reels() {
               onClick={() => {
                 setFeedTab('following');
                 setActiveIndex(0);
+                containerRef.current?.scrollTo({ top: 0, behavior: 'auto' });
               }}
               className={`relative py-1 whitespace-nowrap cursor-pointer ${
                 feedTab === 'following' ? 'text-white' : 'text-white/55 hover:text-white/85'
@@ -1133,6 +1347,8 @@ export function Reels() {
                 }
                 isActive={idx === activeIndex}
                 isNextPreload={idx === activeIndex + 1}
+                isOnlyReel={visibleReels.length <= 1 && !hasMore}
+                autoScroll={autoScroll}
                 modalPaused={Boolean(activeSound || menuPost || activeCommentsPost || sharePost)}
                 dataSaver={dataSaver}
                 muted={muted}
@@ -1140,6 +1356,8 @@ export function Reels() {
                   followStateMap[reel.user_id] ?? (reel.isFollowing ? 'following' : 'none')
                 }
                 currentUserId={user?.id}
+                onToggleAutoScroll={handleToggleAutoScroll}
+                onVideoEnded={handleVideoEnded}
                 onToggleMute={() => setGlobalMediaMuted(!muted)}
                 onToggleLike={handleToggleLike}
                 onToggleSave={handleToggleSave}
@@ -1156,7 +1374,7 @@ export function Reels() {
 
       {/* Desktop Theater Up/Down Navigation Controls */}
       {visibleReels.length > 1 && (
-        <div className="hidden md:flex fixed right-6 top-1/2 -translate-y-1/2 z-30 flex-col gap-2.5">
+        <div className="hidden md:flex fixed right-6 top-1/2 -translate-y-1/2 z-30 flex-col items-center gap-2.5">
           <button
             type="button"
             disabled={activeIndex <= 0}
@@ -1167,6 +1385,9 @@ export function Reels() {
           >
             <ChevronUp size={22} />
           </button>
+          <span className="rounded-full bg-black/60 px-2.5 py-0.5 text-[10.5px] font-bold text-white/85 tabular-nums backdrop-blur-sm">
+            {activeIndex + 1}/{visibleReels.length}
+          </span>
           <button
             type="button"
             disabled={activeIndex >= visibleReels.length - 1}
@@ -1238,7 +1459,18 @@ export function Reels() {
           onUserBlocked={(blockedId) =>
             setReels((prev) => prev.filter((r) => r.user_id !== blockedId))
           }
-          onNotInterested={(id) => setReels((prev) => prev.filter((r) => r.id !== id))}
+          onNotInterested={(id) => {
+            try {
+              const raw = localStorage.getItem('tc_hidden_post_ids');
+              const list = raw ? (JSON.parse(raw) as string[]) : [];
+              if (!list.includes(id)) {
+                localStorage.setItem('tc_hidden_post_ids', JSON.stringify([...list, id].slice(-150)));
+              }
+            } catch {
+              // ignore storage errors
+            }
+            setReels((prev) => prev.filter((r) => r.id !== id));
+          }}
         />
       )}
 

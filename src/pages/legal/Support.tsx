@@ -1,7 +1,10 @@
-import { ArrowLeft, HelpCircle, Mail, Settings } from 'lucide-react';
+import { ArrowLeft, Check, Copy, HelpCircle, Mail, Settings } from 'lucide-react';
+import { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { GradientButton } from '../../components/GradientButton';
 import { MobileShell } from '../../components/MobileShell';
+import { useToast } from '../../hooks/useToast';
+import { copyTextSafe } from '../../lib/clipboard';
 import { APP_VERSION, SUPPORT_EMAIL } from '../../lib/config';
 
 const FAQS = [
@@ -25,6 +28,19 @@ const FAQS = [
 
 export function SupportPage() {
   const navigate = useNavigate();
+  const { showToast } = useToast();
+  const [copiedEmail, setCopiedEmail] = useState(false);
+
+  const handleCopyEmail = async () => {
+    const ok = await copyTextSafe(SUPPORT_EMAIL);
+    if (ok) {
+      setCopiedEmail(true);
+      showToast('Support email copied!', 'success');
+      window.setTimeout(() => setCopiedEmail(false), 2000);
+    } else {
+      showToast(`Email us at ${SUPPORT_EMAIL}`, 'info');
+    }
+  };
 
   return (
     <MobileShell>
@@ -32,7 +48,7 @@ export function SupportPage() {
         <header className="flex items-center gap-3 pb-4 border-b border-black/6 dark:border-white/8">
           <button
             type="button"
-            onClick={() => navigate(-1)}
+            onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/'))}
             aria-label="Go back"
             className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
           >
@@ -61,13 +77,23 @@ export function SupportPage() {
                 </span>
               </GradientButton>
             </a>
-            <Link
-              to="/settings?section=help"
-              className="flex min-h-[44px] items-center justify-center gap-2 rounded-full border border-black/10 dark:border-white/12 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/5"
-            >
-              <Settings size={14} />
-              <span>Open Settings</span>
-            </Link>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopyEmail()}
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-black/10 dark:border-white/12 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+              >
+                {copiedEmail ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
+                <span>{copiedEmail ? 'Copied email' : 'Copy email'}</span>
+              </button>
+              <Link
+                to="/settings?section=help"
+                className="flex min-h-[44px] items-center justify-center gap-1.5 rounded-full border border-black/10 dark:border-white/12 text-xs font-bold hover:bg-black/5 dark:hover:bg-white/5"
+              >
+                <Settings size={14} />
+                <span>Open Settings</span>
+              </Link>
+            </div>
           </div>
 
           <section className="space-y-2.5">
@@ -87,6 +113,38 @@ export function SupportPage() {
                 </p>
               </div>
             ))}
+          </section>
+
+          <section className="space-y-2.5">
+            <h2 className="px-1 text-xs font-bold uppercase tracking-wider text-[#76768C] dark:text-[#9898B0]">
+              Policies &amp; Safety
+            </h2>
+            <div className="grid grid-cols-2 gap-2">
+              <Link
+                to="/guidelines"
+                className="flex min-h-[42px] items-center justify-center rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 text-xs font-bold hover:border-[#EC4899]/40"
+              >
+                Community Guidelines
+              </Link>
+              <Link
+                to="/safety-tips"
+                className="flex min-h-[42px] items-center justify-center rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 text-xs font-bold hover:border-[#EC4899]/40"
+              >
+                Safety Tips
+              </Link>
+              <Link
+                to="/terms"
+                className="flex min-h-[42px] items-center justify-center rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 text-xs font-bold hover:border-[#EC4899]/40"
+              >
+                Terms of Service
+              </Link>
+              <Link
+                to="/privacy"
+                className="flex min-h-[42px] items-center justify-center rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 text-xs font-bold hover:border-[#EC4899]/40"
+              >
+                Privacy Policy
+              </Link>
+            </div>
           </section>
         </main>
       </div>

@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useIsAdultUser } from '../../hooks/useDating';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useMusicStatus } from '../../hooks/useMusicStatus';
 import {
   pauseCurrentMusic,
@@ -441,6 +442,20 @@ export function MusicPicker({
       stopAllMusic();
     };
   }, []);
+
+  useEscapeKey(enabled && !termsGateOpen, () => {
+    if (directoryOpen) {
+      setDirectoryOpen(false);
+      return;
+    }
+    if (step === 'trim') {
+      stopAllMusic();
+      setStep('browse');
+      return;
+    }
+    stopAllMusic();
+    onClose();
+  });
 
   // Debounce search input (350ms, max 200 chars)
   useEffect(() => {

@@ -2,8 +2,10 @@ import { Check, Clapperboard, Copy, Home, Menu, Plus, Search, X } from 'lucide-r
 import { useCallback, useEffect, useState } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useToast } from '../hooks/useToast';
 import { buildAppShareUrl, getBadgeCounts, subscribeBadgeCounts } from '../lib/cache';
+import { copyTextSafe } from '../lib/clipboard';
 import { CreateSheet } from './CreateSheet';
 import { GradientButton } from './GradientButton';
 import { MoreSheet } from './MoreSheet';
@@ -31,6 +33,8 @@ export function BottomNav() {
     setBadges(getBadgeCounts());
     return subscribeBadgeCounts(setBadges);
   }, []);
+
+  useEscapeKey(inviteModalOpen, () => setInviteModalOpen(false));
 
   const inviteShareUrl = profile?.username
     ? buildAppShareUrl(`/?ref=${encodeURIComponent(profile.username)}`)
@@ -88,12 +92,12 @@ export function BottomNav() {
 
   const handleCopyInvite = async () => {
     if (!inviteShareUrl) return;
-    try {
-      await navigator.clipboard.writeText(inviteShareUrl);
+    const ok = await copyTextSafe(inviteShareUrl);
+    if (ok) {
       setCopiedInvite(true);
       showToast('Profile link copied!', 'success');
       window.setTimeout(() => setCopiedInvite(false), 1800);
-    } catch {
+    } else {
       showToast('Copy failed. Share manually.', 'error');
     }
   };

@@ -1,5 +1,5 @@
-import { ArrowLeft, Check, RefreshCw, UserCheck, Users, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { ArrowLeft, Check, RefreshCw, Search, UserCheck, Users, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
 import { BottomNav } from '../components/BottomNav';
@@ -22,6 +22,18 @@ export function FollowRequests() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [busyMap, setBusyMap] = useState<Record<string, boolean>>({});
+  const [requestSearch, setRequestSearch] = useState('');
+  const [confirmingAll, setConfirmingAll] = useState(false);
+
+  const visibleRequests = useMemo(() => {
+    const q = requestSearch.trim().toLowerCase();
+    if (!q) return requests;
+    return requests.filter(
+      (r) =>
+        r.display_name.toLowerCase().includes(q) ||
+        r.username.toLowerCase().includes(q)
+    );
+  }, [requestSearch, requests]);
 
   const loadRequests = useCallback(async () => {
     if (!user || !isSupabaseConfigured) {
@@ -63,6 +75,38 @@ export function FollowRequests() {
     }
   };
 
+  const handleConfirmAll = async () => {
+    if (!user || !isSupabaseConfigured || confirmingAll || requests.length === 0) return;
+    setConfirmingAll(true);
+    const snapshot = [...requests];
+    try {
+      const results = await Promise.allSettled(
+        snapshot.map((r) => respondFollowRequestRpc(r.user_id, true))
+      );
+      const acceptedIds = new Set<string>();
+      results.forEach((res, idx) => {
+        if (res.status === 'fulfilled') acceptedIds.add(snapshot[idx].user_id);
+      });
+      if (acceptedIds.size > 0) {
+        setRequests((prev) => {
+          const next = prev.filter((r) => !acceptedIds.has(r.user_id));
+          updateBadgeCounts({ pendingFollowRequests: next.length });
+          return next;
+        });
+        showToast(
+          acceptedIds.size === snapshot.length
+            ? `Accepted ${acceptedIds.size} follow requests! 🤝`
+            : `Accepted ${acceptedIds.size} of ${snapshot.length} requests.`,
+          'success'
+        );
+      } else {
+        showToast('Could not accept follow requests right now.', 'error');
+      }
+    } finally {
+      setConfirmingAll(false);
+    }
+  };
+
   return (
     <MobileShell withBottomNavPadding>
       <div className="flex flex-1 flex-col">
@@ -70,7 +114,7 @@ export function FollowRequests() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => navigate(-1)}
+              onClick={() => (window.history.length > 1 ? navigate(-1) : navigate('/profile'))}
               aria-label="Go back"
               className="flex h-11 w-11 -ml-2 items-center justify-center rounded-full text-[#525266] dark:text-[#B4B4C7] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
             >
@@ -118,8 +162,53 @@ export function FollowRequests() {
             </div>
           ) : (
             <div className="space-y-2.5">
-              {requests.map((req) => {
-                const busy = Boolean(busyMap[req.user_id]);
+              {(requests.length >= 2 || requests.length > 3) && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                  {requests.length > 3 ? (
+                    <div className="flex min-w-[180px] flex-1 items-center rounded-full border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3 focus-within:border-[#EC4899]">
+                      <Search size={14} className="shrink-0 text-[#76768C]" />
+                      <input
+                        type="search"
+                        placeholder="Search requests..."
+                        value={requestSearch}
+                        onChange={(e) => setRequestSearch(e.target.value)}
+                        className="min-h-[38px] flex-1 bg-transparent px-2 text-xs focus:outline-none"
+                      />
+                      {requestSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setRequestSearch('')}
+                          aria-label="Clear search"
+                          className="text-[#76768C] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <span className="text-xs font-medium text-[#76768C] dark:text-[#9898B0]">
+                      {requests.length} pending requests
+                    </span>
+                  )}
+                  {requests.length >= 2 && (
+                    <button
+                      type="button"
+                      disabled={confirmingAll}
+                      onClick={() => void handleConfirmAll()}
+                      className="min-h-[36px] shrink-0 rounded-full border border-[#EC4899]/40 bg-[#EC4899]/10 px-3.5 text-xs font-bold text-[#EC4899] hover:bg-[#EC4899]/15 disabled:opacity-50 cursor-pointer"
+                    >
+                      {confirmingAll ? 'Confirming...' : 'Confirm all'}
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {visibleRequests.length === 0 ? (
+                <p className="py-8 text-center text-xs text-[#76768C] dark:text-[#9898B0]">
+                  No requests match &ldquo;{requestSearch.trim()}&rdquo;.
+                </p>
+              ) : visibleRequests.map((req) => {
+                const busy = confirmingAll || Boolean(busyMap[req.user_id]);
                 return (
                   <div
                     key={req.user_id}

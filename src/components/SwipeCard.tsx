@@ -1,6 +1,7 @@
 import { Ban, Flag, Info, MapPin, MoreVertical, Star, X } from 'lucide-react';
 import { motion, useMotionValue, useTransform, type PanInfo } from 'motion/react';
 import { useState, type MouseEvent } from 'react';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { getIntentLabel } from '../lib/datingConstants';
 import type { DatingCandidate } from '../lib/types';
 
@@ -27,6 +28,14 @@ export function SwipeCard({
   const [imgError, setImgError] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [expanded, setExpanded] = useState(false);
+
+  useEscapeKey(expanded || menuOpen, () => {
+    if (expanded) {
+      setExpanded(false);
+      return;
+    }
+    setMenuOpen(false);
+  });
 
   const x = useMotionValue(0);
   const y = useMotionValue(0);

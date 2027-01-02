@@ -1,6 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  getCachedOffline,
+  isLikelyNetworkError,
+  isOfflineNow,
+  setCached,
+} from '../lib/cache';
 import { deleteMedia } from '../lib/mediaDelete';
 import { MediaUploadError, uploadMedia } from '../lib/mediaUpload';
+import {
+  enqueueOfflineAction,
+  getPendingMessagesForConversation,
+} from '../lib/offlineQueue';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import type { ChatMessage, MessageReaction } from '../lib/types';
 import { useAuth } from './useAuth';
@@ -36,6 +46,23 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
   const onIncomingRef = useRef(onIncomingMessage);
   onIncomingRef.current = onIncomingMessage;
 
+  const tempAudioUrlsRef = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    const map = tempAudioUrlsRef.current;
+    return () => {
+      map.forEach((url) => URL.revokeObjectURL(url));
+      map.clear();
+    };
+  }, []);
+
+  const revokeTempAudioUrl = useCallback((tempId: string) => {
+    const url = tempAudioUrlsRef.current.get(tempId);
+    if (url) {
+      URL.revokeObjectURL(url);
+      tempAudioUrlsRef.current.delete(tempId);
+    }
+  }, []);
+
   const loadReactionsForIds = useCallback(async (messageIds: string[]) => {
     if (messageIds.length === 0 || !isSupabaseConfigured) return;
     try {
@@ -60,12 +87,34 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
             emoji: String(r.emoji),
           });
         }
+        if (conversationId) {
+          setCached(`chat_rx_${conversationId}`, next);
+        }
         return next;
       });
     } catch {
       // Non-blocking
     }
-  }, []);
+  }, [conversationId]);
+
+  const buildQueuedMessages = useCallback(
+    (uid: string, convId: string): ChatMessage[] =>
+      getPendingMessagesForConversation(uid, convId).map((q) => ({
+        id: q.tempId,
+        conversation_id: q.conversationId,
+        sender_id: q.userId,
+        body: q.body,
+        media_url: null,
+        audio_url: null,
+        audio_seconds: null,
+        reply_to: q.replyTo,
+        story_id: q.storyId,
+        post_id: q.postId,
+        created_at: q.createdAt,
+        clientStatus: 'queued' as const,
+      })),
+    []
+  );
 
   const loadLatest = useCallback(async () => {
     if (!conversationId || !user || !isSupabaseConfigured) {
@@ -73,7 +122,27 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
       return;
     }
 
-    setLoading(true);
+    const msgCacheKey = `chat_msgs_${conversationId}`;
+    const rxCacheKey = `chat_rx_${conversationId}`;
+    const cachedMsgs = getCachedOffline<ChatMessage[]>(msgCacheKey) ?? [];
+    const cachedRx = getCachedOffline<Record<string, MessageReaction[]>>(rxCacheKey);
+    const pendingMsgs = buildQueuedMessages(user.id, conversationId);
+
+    if (cachedMsgs.length > 0 || pendingMsgs.length > 0) {
+      const seen = new Set(cachedMsgs.map((m) => m.id));
+      setMessages([...cachedMsgs, ...pendingMsgs.filter((p) => !seen.has(p.id))]);
+      if (cachedRx) setReactionsByMsg(cachedRx);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
+    if (isOfflineNow()) {
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     setError(null);
     try {
       const { data, error: fetchErr } = await supabase
@@ -86,19 +155,32 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
       if (fetchErr) throw fetchErr;
 
       const rows = ((data ?? []) as ChatMessage[]).reverse();
-      setMessages(rows);
+      setCached(msgCacheKey, rows.slice(-60));
+      const latestPending = buildQueuedMessages(user.id, conversationId);
+      const seenIds = new Set(rows.map((r) => r.id));
+      setMessages([...rows, ...latestPending.filter((p) => !seenIds.has(p.id))]);
       setHasMoreOlder((data ?? []).length === PAGE_SIZE);
       await loadReactionsForIds(rows.map((r) => r.id));
     } catch {
-      setError('Could not load messages right now.');
+      if (cachedMsgs.length === 0 && pendingMsgs.length === 0) {
+        setError('Could not load messages right now.');
+      }
     } finally {
       setLoading(false);
     }
-  }, [conversationId, loadReactionsForIds, user]);
+  }, [buildQueuedMessages, conversationId, loadReactionsForIds, user]);
 
   useEffect(() => {
     setReactionsByMsg({});
     loadLatest();
+  }, [loadLatest]);
+
+  useEffect(() => {
+    const onOfflineSynced = () => {
+      void loadLatest();
+    };
+    window.addEventListener('tc:offline-synced', onOfflineSynced);
+    return () => window.removeEventListener('tc:offline-synced', onOfflineSynced);
   }, [loadLatest]);
 
   // Realtime subscription for messages and reactions
@@ -281,12 +363,17 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
         if (insertErr) throw insertErr;
 
         const saved = inserted as ChatMessage;
+        revokeTempAudioUrl(tempId);
         setMessages((prev) => {
           const withoutTemp = prev.filter((m) => m.id !== tempId);
-          if (withoutTemp.some((m) => m.id === saved.id)) {
-            return withoutTemp;
-          }
-          return [...withoutTemp, saved];
+          const next = withoutTemp.some((m) => m.id === saved.id)
+            ? withoutTemp
+            : [...withoutTemp, saved];
+          setCached(
+            `chat_msgs_${conversationId}`,
+            next.filter((m) => !m.clientStatus).slice(-60)
+          );
+          return next;
         });
         notifyInboxRefresh();
       } catch (err) {
@@ -296,12 +383,34 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
             showToast(err.message, 'warning');
           }
         }
+        if (
+          !params.mediaBlob &&
+          !params.audioBlob &&
+          params.body?.trim() &&
+          isLikelyNetworkError(err)
+        ) {
+          enqueueOfflineAction({
+            userId: user.id,
+            type: 'message',
+            tempId,
+            conversationId,
+            body: params.body.trim(),
+            replyTo: params.replyTo ?? null,
+            storyId: params.storyId ?? null,
+            postId: params.postId ?? null,
+          });
+          setMessages((prev) =>
+            prev.map((m) => (m.id === tempId ? { ...m, clientStatus: 'queued' } : m))
+          );
+          showToast('Message queued — will send when back online 📡', 'info');
+          return;
+        }
         setMessages((prev) =>
           prev.map((m) => (m.id === tempId ? { ...m, clientStatus: 'failed' } : m))
         );
       }
     },
-    [conversationId, showToast, user]
+    [conversationId, revokeTempAudioUrl, showToast, user]
   );
 
   const sendMessage = useCallback(
@@ -321,13 +430,18 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
       if (!trimmedBody && !params.mediaBlob && !params.audioBlob && !params.postId) return;
 
       const tempId = `temp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      let tempAudioUrl: string | null = null;
+      if (params.audioBlob) {
+        tempAudioUrl = URL.createObjectURL(params.audioBlob);
+        tempAudioUrlsRef.current.set(tempId, tempAudioUrl);
+      }
       const optimisticMsg: ChatMessage = {
         id: tempId,
         conversation_id: conversationId,
         sender_id: user.id,
         body: trimmedBody,
         media_url: null,
-        audio_url: params.audioBlob ? URL.createObjectURL(params.audioBlob) : null,
+        audio_url: tempAudioUrl,
         audio_seconds: params.audioSeconds ?? null,
         reply_to: params.replyTo ?? null,
         story_id: params.storyId ?? null,
@@ -339,6 +453,22 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
         created_at: new Date().toISOString(),
         clientStatus: 'sending',
       };
+
+      if (isOfflineNow() && !params.mediaBlob && !params.audioBlob && trimmedBody) {
+        enqueueOfflineAction({
+          userId: user.id,
+          type: 'message',
+          tempId,
+          conversationId,
+          body: trimmedBody,
+          replyTo: params.replyTo ?? null,
+          storyId: params.storyId ?? null,
+          postId: params.postId ?? null,
+        });
+        setMessages((prev) => [...prev, { ...optimisticMsg, clientStatus: 'queued' }]);
+        showToast('Message queued — will send when back online 📡', 'info');
+        return;
+      }
 
       setMessages((prev) => [...prev, optimisticMsg]);
       await executeSend(tempId, {
@@ -352,7 +482,7 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
         postId: params.postId,
       });
     },
-    [conversationId, executeSend, user]
+    [conversationId, executeSend, showToast, user]
   );
 
   const retryMessage = useCallback(
@@ -412,6 +542,7 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
     async (messageId: string) => {
       if (!user || !isSupabaseConfigured) return;
       if (messageId.startsWith('temp-')) {
+        revokeTempAudioUrl(messageId);
         setMessages((prev) => prev.filter((m) => m.id !== messageId));
         return;
       }
@@ -436,7 +567,7 @@ export function useMessages({ conversationId, onIncomingMessage }: UseMessagesOp
         showToast('Could not delete that message right now.', 'error');
       }
     },
-    [showToast, user]
+    [revokeTempAudioUrl, showToast, user]
   );
 
   const toggleReaction = useCallback(

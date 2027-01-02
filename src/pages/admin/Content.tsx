@@ -63,6 +63,8 @@ export function AdminContent() {
 
   const [stories, setStories] = useState<AdminStoryItem[]>([]);
   const [storiesLoading, setStoriesLoading] = useState(false);
+  const [storyQuery, setStoryQuery] = useState('');
+  const [storyFilter, setStoryFilter] = useState<'all' | 'live' | 'archived'>('all');
 
   const [pending, setPending] = useState<PendingContentAction | null>(null);
   const [captionDraft, setCaptionDraft] = useState('');
@@ -211,11 +213,38 @@ export function AdminContent() {
     }
   }, [loadStories, section]);
 
+  useEffect(() => {
+    if (!pending) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !modalBusy) {
+        setPending(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalBusy, pending]);
+
   const filteredPosts = useMemo(() => {
     if (postFilter === 'reels') return posts.filter((p) => p.is_reel);
     if (postFilter === 'pinned') return posts.filter((p) => p.pinned);
     return posts;
   }, [postFilter, posts]);
+
+  const filteredStories = useMemo(() => {
+    const now = Date.now();
+    const q = storyQuery.trim().toLowerCase();
+    return stories.filter((st) => {
+      const isActive = new Date(st.expires_at).getTime() > now;
+      if (storyFilter === 'live' && !isActive) return false;
+      if (storyFilter === 'archived' && isActive) return false;
+      if (!q) return true;
+      return (
+        st.username.toLowerCase().includes(q) ||
+        st.display_name.toLowerCase().includes(q) ||
+        (st.caption ?? '').toLowerCase().includes(q)
+      );
+    });
+  }, [stories, storyFilter, storyQuery]);
 
   const handleTogglePin = async (post: AdminPostItem) => {
     if (busyId) return;
@@ -340,13 +369,23 @@ export function AdminContent() {
             >
               <Search size={15} className="shrink-0 text-[#76768C]" />
               <input
-                type="search"
+                type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search posts by caption or @username…"
                 aria-label="Search posts"
                 className="w-full min-h-[42px] bg-transparent px-2 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
               />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Clear post search"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              )}
             </form>
             <button
               type="button"
@@ -534,18 +573,68 @@ export function AdminContent() {
 
       {section === 'stories' && (
         <div className="space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-xs font-semibold text-[#76768C] dark:text-[#9898B0]">
-              Recent stories ({stories.length})
-            </p>
+          <div className="flex items-center gap-2">
+            <div className="flex flex-1 items-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] px-3.5 focus-within:border-[#EC4899]">
+              <Search size={15} className="shrink-0 text-[#76768C]" />
+              <input
+                type="text"
+                value={storyQuery}
+                onChange={(e) => setStoryQuery(e.target.value)}
+                placeholder="Search stories by @user or caption…"
+                aria-label="Search stories"
+                className="w-full min-h-[42px] bg-transparent px-2 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
+              />
+              {storyQuery && (
+                <button
+                  type="button"
+                  onClick={() => setStoryQuery('')}
+                  aria-label="Clear story search"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
             <button
               type="button"
               onClick={() => void loadStories()}
-              className="inline-flex min-h-[34px] items-center gap-1.5 rounded-full border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] px-3 text-xs font-bold cursor-pointer"
+              aria-label="Refresh stories"
+              className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-2xl border border-black/10 dark:border-white/10 bg-white dark:bg-[#15151F] cursor-pointer"
             >
-              <RefreshCw size={12} className={storiesLoading ? 'animate-spin' : ''} />
-              <span>Refresh</span>
+              <RefreshCw size={15} className={storiesLoading ? 'animate-spin' : ''} />
             </button>
+          </div>
+
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                { id: 'all', label: `All (${stories.length})` },
+                {
+                  id: 'live',
+                  label: `Live (${stories.filter((s) => new Date(s.expires_at).getTime() > Date.now()).length})`,
+                },
+                {
+                  id: 'archived',
+                  label: `Archived (${stories.filter((s) => new Date(s.expires_at).getTime() <= Date.now()).length})`,
+                },
+              ] as const
+            ).map((f) => {
+              const active = storyFilter === f.id;
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setStoryFilter(f.id)}
+                  className={`min-h-[34px] rounded-xl text-[11px] font-bold transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-[#7C3AED]/15 text-[#7C3AED] dark:text-[#C4B5FD] border border-[#7C3AED]/40'
+                      : 'border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] text-[#76768C]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              );
+            })}
           </div>
 
           {storiesLoading ? (
@@ -554,14 +643,14 @@ export function AdminContent() {
                 <div key={i} className="h-24 animate-pulse rounded-2xl bg-black/8 dark:bg-white/8" />
               ))}
             </div>
-          ) : stories.length === 0 ? (
+          ) : filteredStories.length === 0 ? (
             <div className="rounded-3xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] p-10 text-center space-y-2">
               <Clock size={24} className="mx-auto text-[#7C3AED]" />
               <p className="font-display text-sm font-bold">No stories found</p>
             </div>
           ) : (
             <div className="space-y-2.5">
-              {stories.map((st) => {
+              {filteredStories.map((st) => {
                 const isActive = new Date(st.expires_at).getTime() > Date.now();
                 return (
                   <div
@@ -729,7 +818,7 @@ export function AdminContent() {
             )}
 
             <div className="flex gap-2.5">
-              <GradientButton variant="secondary" onClick={() => setPending(null)}>
+              <GradientButton variant="secondary" disabled={modalBusy} onClick={() => setPending(null)}>
                 Cancel
               </GradientButton>
               <GradientButton loading={modalBusy} onClick={handleConfirmModal}>

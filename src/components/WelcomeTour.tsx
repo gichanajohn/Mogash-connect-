@@ -2,6 +2,7 @@ import { ArrowRight, ShieldCheck, Sparkles, Target, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState } from 'react';
 import { useIsAdultUser } from '../hooks/useDating';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import {
   APP_VERSION,
   LAST_SEEN_VERSION_KEY,
@@ -28,8 +29,6 @@ export function WelcomeTour() {
     }
   }, [adultReady]);
 
-  if (!open || !adultReady) return null;
-
   const finishTour = () => {
     setOpen(false);
     try {
@@ -40,6 +39,10 @@ export function WelcomeTour() {
       // ignore storage errors
     }
   };
+
+  useEscapeKey(open && adultReady, finishTour);
+
+  if (!open || !adultReady) return null;
 
   const slides = [
     {

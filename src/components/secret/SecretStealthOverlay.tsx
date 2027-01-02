@@ -1,5 +1,6 @@
 import { FileText, Lock, Unlock } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { loadStealthNotes, saveStealthNotes } from '../../lib/secretRoom';
 
 interface SecretStealthOverlayProps {
@@ -17,6 +18,12 @@ export function SecretStealthOverlay({
   const [notes, setNotes] = useState(() => loadStealthNotes());
   const [pinEntry, setPinEntry] = useState('');
   const [pinError, setPinError] = useState('');
+
+  useEscapeKey(open && mode === 'pin', () => {
+    setMode('notes');
+    setPinEntry('');
+    setPinError('');
+  });
 
   useEffect(() => {
     if (open) {

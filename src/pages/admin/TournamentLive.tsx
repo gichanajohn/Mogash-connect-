@@ -577,6 +577,17 @@ export function AdminTournamentLive({
     }
   }, [attachVideoElement, focusModal, isSelfPeer, liveAudioEnabled, screenActive, slot1Peer, slot2Peer]);
 
+  useEffect(() => {
+    if (!focusModal) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setFocusModal(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [focusModal]);
+
   // Keep refs fresh for composite MediaRecorder loop
   useEffect(() => {
     challengeRef.current = activeChallenge;

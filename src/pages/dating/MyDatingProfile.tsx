@@ -1,5 +1,5 @@
 import { Edit3, EyeOff, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { GradientButton } from '../../components/GradientButton';
 import { LoungeMemberCard } from '../../components/dating/LoungeMemberCard';
 import { useAuth } from '../../hooks/useAuth';
@@ -27,6 +27,17 @@ export function MyDatingProfile({
   const [togglingPause, setTogglingPause] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    if (!confirmDeleteOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleting) {
+        setConfirmDeleteOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [confirmDeleteOpen, deleting]);
 
   const ageCheck = calculateAgeFromDob(profile?.date_of_birth ?? '');
   const ageYears = Math.max(18, ageCheck.valid ? ageCheck.age : 18);
@@ -158,7 +169,11 @@ export function MyDatingProfile({
       />
 
       <div className="space-y-3 pt-1">
-        <label className="flex min-h-[60px] items-center justify-between gap-3 rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D] px-4 py-3 cursor-pointer">
+        <label
+          className={`flex min-h-[60px] items-center justify-between gap-3 rounded-2xl border border-black/8 dark:border-white/10 bg-white dark:bg-[#14141D] px-4 py-3 ${
+            togglingPause ? 'opacity-65 cursor-wait' : 'cursor-pointer'
+          }`}
+        >
           <div className="min-w-0">
             <p className="text-sm font-semibold">Pause my Lounge card</p>
             <p className="text-xs text-[#76768C] dark:text-[#9898B0]">
@@ -189,7 +204,7 @@ export function MyDatingProfile({
           role="dialog"
           aria-modal="true"
           aria-label="Delete Lounge card"
-          onClick={() => setConfirmDeleteOpen(false)}
+          onClick={() => !deleting && setConfirmDeleteOpen(false)}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
         >
           <div

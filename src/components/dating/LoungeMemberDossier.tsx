@@ -14,7 +14,8 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import {
   buildOpeningLines,
   getCleanIntentLabel,
@@ -68,8 +69,35 @@ export function LoungeMemberDossier({
         : [];
   const [photoIdx, setPhotoIdx] = useState(0);
   const [customNote, setCustomNote] = useState('');
+
+  useEscapeKey(true, onClose);
   const safeIdx = photos.length > 0 ? photoIdx % photos.length : 0;
   const activePhoto = photos[safeIdx] ?? null;
+
+  useEffect(() => {
+    setPhotoIdx(0);
+    setCustomNote('');
+  }, [member.user_id]);
+
+  useEffect(() => {
+    if (photos.length <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      setPhotoIdx((p) => (p + (e.key === 'ArrowRight' ? 1 : -1) + photos.length) % photos.length);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [photos.length]);
 
   const openingLines = buildOpeningLines(member, affinity);
   const sharedNorm = new Set(
@@ -421,7 +449,10 @@ export function LoungeMemberDossier({
           <button
             type="button"
             disabled={waveBusy}
-            onClick={() => onWave(member, trimmedNote || undefined)}
+            onClick={() => {
+              onWave(member, trimmedNote || undefined);
+              if (trimmedNote) setCustomNote('');
+            }}
             className={`inline-flex min-h-[46px] flex-1 items-center justify-center gap-2 rounded-full border text-xs font-semibold cursor-pointer ${
               waved
                 ? 'border-[#D4AF37]/60 bg-[#D4AF37]/12 text-[#8F6500] dark:text-[#F3D98B]'

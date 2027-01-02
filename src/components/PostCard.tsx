@@ -15,11 +15,12 @@ import {
   X,
 } from 'lucide-react';
 import { motion } from 'motion/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { usePostMusicMap } from '../hooks/useContentMusic';
 import { useDataSaver } from '../hooks/useDataSaver';
+import { useEscapeKey } from '../hooks/useEscapeKey';
 import { useProfileStyle } from '../hooks/useProfileStyles';
 import { useToast } from '../hooks/useToast';
 import {
@@ -69,7 +70,7 @@ interface PostCardProps {
   onNotInterested?: (postId: string) => void;
 }
 
-export function PostCard({
+export const PostCard = memo(function PostCard({
   post,
   musicAttachment,
   onMusicUpdated,
@@ -113,6 +114,15 @@ export function PostCard({
   const [translating, setTranslating] = useState(false);
   const [translatedText, setTranslatedText] = useState<string | null>(null);
   const [translatedLang, setTranslatedLang] = useState<TargetLang | null>(null);
+
+  useEscapeKey(tagsModalOpen, () => setTagsModalOpen(false));
+
+  useEffect(() => {
+    setTranslateMenuOpen(false);
+    setTranslatedText(null);
+    setTranslatedLang(null);
+    setCaptionExpanded(false);
+  }, [post.id, post.caption]);
 
   // Legacy [audio:title|artist|url] fallback ONLY when 3rd field is an actual audio URL
   const legacyAudioMatch = post.caption?.match(/\[audio:([^|\]]*)\|([^|\]]*)\|([^|\]]+)\]/);
@@ -236,7 +246,12 @@ export function PostCard({
 
   // Fetch tagged users on this post if remote post
   useEffect(() => {
-    if (!isSupabaseConfigured || post.id.startsWith('seed-') || post.id.startsWith('local-')) {
+    if (
+      !isSupabaseConfigured ||
+      post.id.startsWith('seed-') ||
+      post.id.startsWith('local-') ||
+      post.id.startsWith('b0000000-')
+    ) {
       return;
     }
     let cancelled = false;
@@ -244,8 +259,8 @@ export function PostCard({
       .from('post_tags')
       .select('user_id, profiles:user_id(username, display_name, avatar_url, is_verified)')
       .eq('post_id', post.id)
-      .then(({ data }) => {
-        if (cancelled || !data) return;
+      .then(({ data, error }) => {
+        if (cancelled || error || !data) return;
         const mapped: PostTagUser[] = [];
         for (const row of data as Array<Record<string, unknown>>) {
           const rawProf = row.profiles as
@@ -454,15 +469,53 @@ export function PostCard({
 
               <div className="flex flex-wrap items-center gap-1 text-xs text-[#76768C] dark:text-[#9898B0]">
                 {post.location ? (
-                  <span className="inline-flex items-center gap-0.5 truncate max-w-[175px] font-medium text-[#525266] dark:text-[#B4B4C7]">
+                  <span
+                    role="link"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigate(`/explore?q=${encodeURIComponent(post.location!)}`);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        navigate(`/explore?q=${encodeURIComponent(post.location!)}`);
+                      }
+                    }}
+                    className="inline-flex items-center gap-0.5 truncate max-w-[175px] font-medium text-[#525266] dark:text-[#B4B4C7] hover:text-[#EC4899] transition-colors cursor-pointer"
+                  >
                     <MapPin size={10} className="shrink-0 text-[#EC4899]" />
                     <span className="truncate">{post.location}</span>
                   </span>
                 ) : post.county ? (
-                  <span className="truncate">{post.county}</span>
+                  <span
+                    role="link"
+                    tabIndex={0}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigate(`/explore?q=${encodeURIComponent(post.county!)}`);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        navigate(`/explore?q=${encodeURIComponent(post.county!)}`);
+                      }
+                    }}
+                    className="truncate hover:text-[#EC4899] transition-colors cursor-pointer"
+                  >
+                    {post.county}
+                  </span>
                 ) : null}
                 {(post.location || post.county) && <span aria-hidden="true">·</span>}
-                <span className="tabular-nums">{formatTimeAgo(post.created_at)}</span>
+                <time
+                  dateTime={post.created_at}
+                  title={new Date(post.created_at).toLocaleString()}
+                  className="tabular-nums"
+                >
+                  {formatTimeAgo(post.created_at)}
+                </time>
               </div>
             </div>
           </button>
@@ -693,7 +746,7 @@ export function PostCard({
         <p className="text-sm font-bold tabular-nums text-[#111118] dark:text-white">
           {post.hide_likes && !isMine
             ? 'Liked by others'
-            : `${post.likes_count} ${post.likes_count === 1 ? 'like' : 'likes'}`}
+            : `${Number(post.likes_count ?? 0).toLocaleString()} ${post.likes_count === 1 ? 'like' : 'likes'}`}
         </p>
 
         {/* Quick Emoji Reaction Bar */}
@@ -717,6 +770,7 @@ export function PostCard({
               {shouldTruncate && !translatedText && (
                 <button
                   type="button"
+                  aria-expanded={captionExpanded}
                   onClick={() => setCaptionExpanded(true)}
                   className="text-xs font-semibold text-[#76768C] dark:text-[#9898B0] hover:text-[#111118] dark:hover:text-white cursor-pointer"
                 >
@@ -842,7 +896,8 @@ export function PostCard({
               <button
                 type="button"
                 onClick={() => setTagsModalOpen(false)}
-                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                aria-label="Close tagged people"
+                className="flex h-9 w-9 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -913,4 +968,4 @@ export function PostCard({
       )}
     </article>
   );
-}
+});

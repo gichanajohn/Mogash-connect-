@@ -1,5 +1,5 @@
-import { Ban, Flag, ShieldCheck, UserCheck, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { Ban, Flag, Search, ShieldCheck, UserCheck, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Avatar } from '../../components/Avatar';
 import { GradientButton } from '../../components/GradientButton';
 import { useAuth } from '../../hooks/useAuth';
@@ -37,7 +37,7 @@ const SAFETY_TIPS = [
   {
     emoji: '🚨',
     title: 'Trust your gut & report',
-    body: 'If something feels off, leave immediately and block/report the profile.',
+    body: 'If something feels off, leave immediately and block/report the profile. In an emergency, call 999 or 112 right away.',
   },
 ] as const;
 
@@ -49,11 +49,47 @@ export function Safety() {
   const [blocksLoading, setBlocksLoading] = useState(true);
   const [unblockingId, setUnblockingId] = useState<string | null>(null);
   const [showBlockList, setShowBlockList] = useState(false);
+  const [blockQuery, setBlockQuery] = useState('');
 
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] = useState<string>(DATING_REPORT_REASONS[0]);
   const [reportDetails, setReportDetails] = useState('');
   const [reportBusy, setReportBusy] = useState(false);
+
+  const closeReportModal = useCallback(() => {
+    setReportOpen(false);
+    setReportReason(DATING_REPORT_REASONS[0]);
+    setReportDetails('');
+  }, []);
+
+  const closeBlockList = useCallback(() => {
+    setShowBlockList(false);
+    setBlockQuery('');
+  }, []);
+
+  useEffect(() => {
+    if (!showBlockList && !reportOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (reportOpen) {
+        if (!reportBusy) closeReportModal();
+        return;
+      }
+      if (showBlockList) {
+        closeBlockList();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeBlockList, closeReportModal, reportBusy, reportOpen, showBlockList]);
+
+  const filteredBlockedUsers = useMemo(() => {
+    const q = blockQuery.trim().toLowerCase();
+    if (!q) return blockedUsers;
+    return blockedUsers.filter((p) =>
+      `${p.display_name} ${p.username}`.toLowerCase().includes(q)
+    );
+  }, [blockQuery, blockedUsers]);
 
   const loadBlocks = useCallback(async () => {
     if (!user || !isSupabaseConfigured) {
@@ -150,8 +186,7 @@ export function Safety() {
       });
       if (repErr) throw repErr;
 
-      setReportOpen(false);
-      setReportDetails('');
+      closeReportModal();
       showToast('Report received. Our safety team will review it 💜', 'success');
     } catch {
       showToast('Could not send report right now.', 'error');
@@ -215,7 +250,7 @@ export function Safety() {
           role="dialog"
           aria-modal="true"
           aria-label="Block list"
-          onClick={() => setShowBlockList(false)}
+          onClick={closeBlockList}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm sm:p-4"
         >
           <div
@@ -223,16 +258,43 @@ export function Safety() {
             className="flex h-[70dvh] w-full max-w-[440px] flex-col rounded-t-3xl sm:rounded-3xl border-t sm:border border-white/12 bg-white dark:bg-[#15151F] shadow-2xl"
           >
             <div className="flex items-center justify-between border-b border-black/6 dark:border-white/8 px-4 py-3">
-              <h3 className="font-display text-base font-bold">Blocked accounts</h3>
+              <h3 className="font-display text-base font-bold">
+                Blocked accounts ({blockedUsers.length})
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowBlockList(false)}
+                onClick={closeBlockList}
                 aria-label="Close block list"
-                className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
               >
                 <X size={18} />
               </button>
             </div>
+
+            {blockedUsers.length > 3 && (
+              <div className="border-b border-black/6 dark:border-white/8 px-4 py-2.5">
+                <div className="flex items-center rounded-full border border-black/10 dark:border-white/10 bg-[#F6F6FA] dark:bg-[#0B0B12] px-3 focus-within:border-[#EC4899]">
+                  <Search size={14} className="shrink-0 text-[#76768C]" />
+                  <input
+                    type="search"
+                    value={blockQuery}
+                    onChange={(e) => setBlockQuery(e.target.value)}
+                    placeholder="Search blocked accounts…"
+                    className="min-h-[38px] w-full bg-transparent px-2 text-sm focus:outline-none"
+                  />
+                  {blockQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setBlockQuery('')}
+                      aria-label="Clear search"
+                      className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="flex-1 overflow-y-auto p-4 space-y-2.5">
               {blocksLoading ? (
@@ -252,8 +314,19 @@ export function Safety() {
                     Anyone you block will appear here so you can unblock them later.
                   </p>
                 </div>
+              ) : filteredBlockedUsers.length === 0 ? (
+                <div className="py-12 text-center space-y-2">
+                  <p className="text-sm font-semibold">No matching blocked accounts</p>
+                  <button
+                    type="button"
+                    onClick={() => setBlockQuery('')}
+                    className="text-xs font-semibold text-[#EC4899] hover:underline cursor-pointer"
+                  >
+                    Clear search
+                  </button>
+                </div>
               ) : (
-                blockedUsers.map((person) => (
+                filteredBlockedUsers.map((person) => (
                   <div
                     key={person.blocked_id}
                     className="flex items-center gap-3 rounded-2xl border border-black/6 dark:border-white/8 p-2.5"
@@ -291,7 +364,7 @@ export function Safety() {
           role="dialog"
           aria-modal="true"
           aria-label="Report a problem"
-          onClick={() => setReportOpen(false)}
+          onClick={() => !reportBusy && closeReportModal()}
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-4"
         >
           <div
@@ -302,9 +375,10 @@ export function Safety() {
               <h3 className="font-display text-base font-bold">Report a safety issue</h3>
               <button
                 type="button"
-                onClick={() => setReportOpen(false)}
+                disabled={reportBusy}
+                onClick={closeReportModal}
                 aria-label="Close report"
-                className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                className="flex h-10 w-10 items-center justify-center rounded-full hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-50 cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -327,17 +401,26 @@ export function Safety() {
               ))}
             </div>
 
-            <textarea
-              rows={3}
-              maxLength={300}
-              placeholder="Tell us what happened (optional)..."
-              value={reportDetails}
-              onChange={(e) => setReportDetails(e.target.value)}
-              className="w-full rounded-2xl border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] px-3.5 py-2.5 text-sm focus:border-[#EC4899] focus:outline-none resize-none"
-            />
+            <div className="space-y-1">
+              <textarea
+                rows={3}
+                maxLength={300}
+                placeholder="Tell us what happened (optional)..."
+                value={reportDetails}
+                onChange={(e) => setReportDetails(e.target.value)}
+                className="w-full rounded-2xl border border-black/10 dark:border-white/12 bg-[#F6F6FA] dark:bg-[#0B0B12] px-3.5 py-2.5 text-sm focus:border-[#EC4899] focus:outline-none resize-none"
+              />
+              <p className="text-right text-[11px] text-[#76768C] tabular-nums">
+                {reportDetails.length} / 300
+              </p>
+            </div>
 
             <div className="flex gap-2.5">
-              <GradientButton variant="secondary" onClick={() => setReportOpen(false)}>
+              <GradientButton
+                variant="secondary"
+                disabled={reportBusy}
+                onClick={closeReportModal}
+              >
                 Cancel
               </GradientButton>
               <GradientButton onClick={handleSubmitProblem} loading={reportBusy}>

@@ -8,12 +8,14 @@ import {
   Loader2,
   MessageCircle,
   Play,
+  RefreshCw,
   Search as SearchIcon,
+  Store,
   UserCheck,
   UserPlus,
   X,
 } from 'lucide-react';
-import { AnimatePresence } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { AvatarRing } from '../components/AvatarRing';
@@ -46,15 +48,67 @@ import type {
 
 type SearchTab = 'top' | 'posts' | 'accounts' | 'tags';
 const PAGE_SIZE = 18;
+const RECENT_SEARCHES_KEY = 'tc_explore_recent_searches';
+const HIDDEN_POSTS_KEY = 'tc_hidden_post_ids';
+
+function readRecentSearches(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_SEARCHES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.map(String).filter(Boolean).slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentSearch(term: string): string[] {
+  const clean = term.trim();
+  if (clean.length < 2) return readRecentSearches();
+  const next = [clean, ...readRecentSearches().filter((t) => t.toLowerCase() !== clean.toLowerCase())].slice(0, 6);
+  try {
+    localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+function readHiddenPostIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(HIDDEN_POSTS_KEY);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function persistHiddenPost(postId: string): void {
+  try {
+    const current = readHiddenPostIds();
+    current.add(postId);
+    localStorage.setItem(HIDDEN_POSTS_KEY, JSON.stringify(Array.from(current).slice(-150)));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function Explore() {
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { user } = useAuth();
   const { showToast } = useToast();
 
-  const [query, setQuery] = useState(() => searchParams.get('q') ?? '');
+  const urlQuery = searchParams.get('q') ?? '';
+  const [query, setQuery] = useState(urlQuery);
   const [tab, setTab] = useState<SearchTab>('top');
+  const [recentSearches, setRecentSearches] = useState<string[]>(() => readRecentSearches());
+
+  useEffect(() => {
+    setQuery(urlQuery);
+  }, [urlQuery]);
 
   // Idle Explore state
   const [trendingTags, setTrendingTags] = useState<HashtagItem[]>([]);
@@ -168,12 +222,15 @@ export function Explore() {
       }
 
       if (!postsRes.error && Array.isArray(postsRes.data) && postsRes.data.length > 0) {
-        const rows = (postsRes.data as FeedPost[]).map((p) => ({
-          ...p,
-          is_boosted: p.is_boosted || boostedIdsRef.current.has(p.id),
-        }));
-        setHasMore(rows.length === PAGE_SIZE);
-        skipRef.current = skip + rows.length;
+        const hiddenIds = readHiddenPostIds();
+        const rows = (postsRes.data as FeedPost[])
+          .filter((p) => !hiddenIds.has(p.id))
+          .map((p) => ({
+            ...p,
+            is_boosted: p.is_boosted || boostedIdsRef.current.has(p.id),
+          }));
+        setHasMore((postsRes.data as FeedPost[]).length === PAGE_SIZE);
+        skipRef.current = skip + (postsRes.data as FeedPost[]).length;
         setExplorePosts((prev) => {
           if (!append) return rows;
           const seen = new Set(prev.map((p) => p.id));
@@ -237,7 +294,8 @@ export function Explore() {
           stripEmbeddedAudioTag(p.caption).toLowerCase().includes(qLower) ||
           p.username.toLowerCase().includes(qLower) ||
           p.display_name.toLowerCase().includes(qLower) ||
-          (p.location || '').toLowerCase().includes(qLower)
+          (p.location || '').toLowerCase().includes(qLower) ||
+          (p.county || '').toLowerCase().includes(qLower)
       );
     };
 
@@ -272,7 +330,7 @@ export function Explore() {
               'id, user_id, class_id, media_url, media, caption, location, is_reel, comments_off, hide_likes, pinned, is_verified, saved_by_me, created_at, username, display_name, avatar_url, county, likes_count, comments_count, liked_by_me'
             )
             .or(
-              `caption.ilike.%${clean}%,username.ilike.%${clean}%,display_name.ilike.%${clean}%,location.ilike.%${clean}%`
+              `caption.ilike.%${clean}%,username.ilike.%${clean}%,display_name.ilike.%${clean}%,location.ilike.%${clean}%,county.ilike.%${clean}%`
             )
             .order('created_at', { ascending: false })
             .limit(30),
@@ -384,15 +442,24 @@ export function Explore() {
     };
   }, [explorePosts, query, user]);
 
-  // Scroll viewer to tapped post
+  // Scroll viewer to tapped post & close on Escape
   useEffect(() => {
     if (viewerIndex === null) return;
     const timer = window.setTimeout(() => {
       const target = document.getElementById(`explore-viewer-post-${viewerIndex}`);
       target?.scrollIntoView({ behavior: 'auto', block: 'start' });
     }, 30);
-    return () => window.clearTimeout(timer);
-  }, [viewerIndex]);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !activeCommentsPost) {
+        setViewerIndex(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [activeCommentsPost, viewerIndex]);
 
   const handleToggleFollow = async (targetId: string) => {
     if (!user || !isSupabaseConfigured || followBusyMap[targetId]) return;
@@ -502,21 +569,44 @@ export function Explore() {
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search posts, people, or #tags..."
-                aria-label="Search posts, people, or tags"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && query.trim().length >= 2) {
+                    const saved = saveRecentSearch(query);
+                    setRecentSearches(saved);
+                    setSearchParams({ q: query.trim() }, { replace: true });
+                  }
+                }}
+                placeholder="Search posts, counties, people, or #tags..."
+                aria-label="Search posts, counties, people, or tags"
                 className="w-full min-h-[42px] bg-transparent px-2.5 text-sm text-[#111118] dark:text-[#F5F5FA] placeholder:text-[#76768C] focus:outline-none"
               />
               {query && (
                 <button
                   type="button"
-                  onClick={() => setQuery('')}
+                  onClick={() => {
+                    setQuery('');
+                    if (searchParams.has('q')) setSearchParams({}, { replace: true });
+                  }}
                   aria-label="Clear search"
-                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10"
+                  className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
                 >
                   <X size={14} />
                 </button>
               )}
             </div>
+
+            {!isTyping && (
+              <button
+                type="button"
+                onClick={() => void fetchTrendingAndExplore(0, false)}
+                disabled={exploreLoading}
+                aria-label="Refresh explore"
+                title="Refresh explore"
+                className="flex h-[42px] w-[42px] shrink-0 items-center justify-center rounded-2xl border border-black/10 dark:border-white/12 bg-white dark:bg-[#15151F] text-[#525266] dark:text-[#B4B4C7] hover:border-[#EC4899]/50 cursor-pointer"
+              >
+                <RefreshCw size={17} className={exploreLoading ? 'animate-spin text-[#EC4899]' : ''} />
+              </button>
+            )}
 
             <button
               type="button"
@@ -533,10 +623,10 @@ export function Explore() {
           <div role="tablist" className="grid grid-cols-4">
             {(
               [
-                { id: 'top', label: 'Top' },
-                { id: 'posts', label: 'Posts' },
-                { id: 'accounts', label: 'Accounts' },
-                { id: 'tags', label: 'Tags' },
+                { id: 'top', label: 'Top', count: null },
+                { id: 'posts', label: 'Posts', count: isTyping && !searching ? postResults.length : null },
+                { id: 'accounts', label: 'Accounts', count: isTyping && !searching ? accountResults.length : null },
+                { id: 'tags', label: 'Tags', count: isTyping && !searching ? tagResults.length : null },
               ] as const
             ).map((item) => {
               const active = tab === item.id;
@@ -547,15 +637,24 @@ export function Explore() {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setTab(item.id)}
-                  className={`relative flex min-h-[42px] items-center justify-center text-xs font-bold transition-colors cursor-pointer ${
+                  className={`relative flex min-h-[42px] items-center justify-center gap-1 text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
                     active
                       ? 'text-[#111118] dark:text-white'
                       : 'text-[#76768C] dark:text-[#9898B0]'
                   }`}
                 >
                   <span>{item.label}</span>
+                  {item.count !== null && item.count > 0 && (
+                    <span className="text-[10.5px] font-semibold text-[#76768C] dark:text-[#9898B0] tabular-nums">
+                      {item.count}
+                    </span>
+                  )}
                   {active && (
-                    <span className="absolute bottom-0 left-5 right-5 h-[2.5px] rounded-full bg-brand-gradient" />
+                    <motion.span
+                      layoutId="explore-search-tab-indicator"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="absolute bottom-0 left-5 right-5 h-[2.5px] rounded-full bg-brand-gradient"
+                    />
                   )}
                 </button>
               );
@@ -772,7 +871,65 @@ export function Explore() {
             </div>
           ) : (
             <div className="space-y-3 pt-3">
-              {/* Trending Hashtags + People Directory shortcut */}
+              {/* Recent Searches */}
+              {recentSearches.length > 0 && (
+                <div className="space-y-1.5 px-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-bold text-[#76768C] dark:text-[#9898B0]">
+                      Recent searches
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRecentSearches([]);
+                        try {
+                          localStorage.removeItem(RECENT_SEARCHES_KEY);
+                        } catch {
+                          // ignore
+                        }
+                      }}
+                      className="text-[11px] font-semibold text-[#EC4899] hover:underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+                    {recentSearches.map((term) => (
+                      <div
+                        key={term}
+                        className="inline-flex shrink-0 items-center rounded-full border border-black/8 dark:border-white/10 bg-white dark:bg-[#15151F] text-xs"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setQuery(term)}
+                          className="flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 font-medium text-[#111118] dark:text-[#E8E8F2] hover:text-[#EC4899] cursor-pointer"
+                        >
+                          <Clock size={11} className="text-[#76768C]" />
+                          <span>{term}</span>
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${term}`}
+                          onClick={() => {
+                            const next = recentSearches.filter((t) => t !== term);
+                            setRecentSearches(next);
+                            try {
+                              localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          className="pr-2 pl-0.5 py-1.5 text-[#76768C] hover:text-[#111118] dark:hover:text-white cursor-pointer"
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Trending Hashtags + People & Mtaa Hub shortcuts */}
               <div className="no-scrollbar flex items-center gap-2 overflow-x-auto px-4 pb-1">
                 <button
                   type="button"
@@ -780,6 +937,14 @@ export function Explore() {
                   className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border border-[#F59E0B]/40 bg-[#F59E0B]/12 px-3.5 text-xs font-extrabold text-[#D97706] dark:text-[#FBBF24] hover:border-[#F59E0B] cursor-pointer"
                 >
                   <span>🌟 People</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('/mtaa')}
+                  className="flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-3.5 text-xs font-extrabold text-emerald-700 dark:text-emerald-300 hover:border-emerald-500 cursor-pointer"
+                >
+                  <Store size={13} />
+                  <span>Mtaa Hub</span>
                 </button>
                 {trendingTags.map((t) => (
                   <button
@@ -962,6 +1127,7 @@ export function Explore() {
                     setPostResults((prev) => prev.filter((p) => p.user_id !== blockedId));
                   }}
                   onNotInterested={(id) => {
+                    persistHiddenPost(id);
                     setExplorePosts((prev) => prev.filter((p) => p.id !== id));
                     setPostResults((prev) => prev.filter((p) => p.id !== id));
                   }}

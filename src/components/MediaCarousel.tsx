@@ -299,8 +299,22 @@ export function MediaCarousel({
   const [showBigHeart, setShowBigHeart] = useState(false);
   const [brokenSlides, setBrokenSlides] = useState<Record<number, boolean>>({});
   const [containSlides, setContainSlides] = useState<Record<number, boolean>>({});
+  const [loadedSlides, setLoadedSlides] = useState<Record<number, boolean>>({});
   const lastTapRef = useRef(0);
   const heartTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setActiveIndex(0);
+    setBrokenSlides({});
+    setContainSlides({});
+    setLoadedSlides({});
+  }, [fallbackUrl, media]);
+
+  useEffect(() => {
+    return () => {
+      if (heartTimerRef.current) window.clearTimeout(heartTimerRef.current);
+    };
+  }, []);
 
   const triggerHeart = () => {
     setShowBigHeart(true);
@@ -337,7 +351,23 @@ export function MediaCarousel({
   };
 
   return (
-    <div className="relative aspect-[4/5] w-full overflow-hidden bg-[#15151F] select-none">
+    <div
+      tabIndex={slides.length > 1 ? 0 : undefined}
+      onKeyDown={
+        slides.length > 1
+          ? (e) => {
+              if (e.key === 'ArrowRight') {
+                e.preventDefault();
+                scrollToSlide(activeIndex + 1);
+              } else if (e.key === 'ArrowLeft') {
+                e.preventDefault();
+                scrollToSlide(activeIndex - 1);
+              }
+            }
+          : undefined
+      }
+      className="relative aspect-[4/5] w-full overflow-hidden bg-[#15151F] select-none focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#EC4899]"
+    >
       {/* Slide counter pill e.g. 1/5 */}
       {slides.length > 1 && (
         <div className="pointer-events-none absolute right-3 top-3 z-20 rounded-full bg-black/65 px-2.5 py-1 text-[11px] font-bold text-white backdrop-blur-md tabular-nums">
@@ -401,6 +431,12 @@ export function MediaCarousel({
                 />
               ) : !brokenSlides[idx] ? (
                 <div className="relative h-full w-full overflow-hidden bg-[#0E0E16]">
+                  {!loadedSlides[idx] && (
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 animate-pulse bg-gradient-to-br from-[#1A1A26] via-[#13131D] to-[#1E1A2A]"
+                    />
+                  )}
                   {containSlides[idx] && (
                     <img
                       src={item.url}
@@ -423,6 +459,7 @@ export function MediaCarousel({
                         4 / 5,
                         1.28
                       );
+                      setLoadedSlides((prev) => (prev[idx] ? prev : { ...prev, [idx]: true }));
                       setContainSlides((prev) =>
                         prev[idx] === needContain ? prev : { ...prev, [idx]: needContain }
                       );
@@ -431,15 +468,26 @@ export function MediaCarousel({
                       console.warn('MEDIA_LOAD_FAILED', item.url);
                       setBrokenSlides((prev) => ({ ...prev, [idx]: true }));
                     }}
-                    className={`relative h-full w-full ${
-                      containSlides[idx] ? 'object-contain' : 'object-cover object-[50%_28%]'
-                    }`}
+                    className={`relative h-full w-full transition-opacity duration-300 ${
+                      loadedSlides[idx] ? 'opacity-100' : 'opacity-0'
+                    } ${containSlides[idx] ? 'object-contain' : 'object-cover object-[50%_28%]'}`}
                   />
                 </div>
               ) : (
-                <div className="flex h-full w-full flex-col items-center justify-center gap-2 text-[#76768C]">
+                <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-[#15151F] text-[#9898B0]">
                   <ImageOff size={28} />
                   <span className="text-xs">Image unavailable</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setBrokenSlides((prev) => ({ ...prev, [idx]: false }));
+                      setLoadedSlides((prev) => ({ ...prev, [idx]: false }));
+                    }}
+                    className="mt-1 rounded-full border border-white/15 px-3 py-1 text-[11px] font-semibold text-white/90 hover:bg-white/10 cursor-pointer"
+                  >
+                    Retry
+                  </button>
                 </div>
               )}
             </div>
@@ -477,12 +525,18 @@ export function MediaCarousel({
 
       {/* Slide Dots */}
       {slides.length > 1 && (
-        <div className="pointer-events-none absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-black/40 px-2 py-1 backdrop-blur-sm">
+        <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1 rounded-full bg-black/45 px-2 py-1 backdrop-blur-sm">
           {slides.map((_, idx) => (
-            <span
+            <button
               key={idx}
-              className={`h-1.5 rounded-full transition-all ${
-                idx === activeIndex ? 'w-3 bg-[#EC4899]' : 'w-1.5 bg-white/55'
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                scrollToSlide(idx);
+              }}
+              aria-label={`Go to slide ${idx + 1} of ${slides.length}`}
+              className={`h-1.5 rounded-full transition-all cursor-pointer ${
+                idx === activeIndex ? 'w-3.5 bg-[#EC4899]' : 'w-1.5 bg-white/55 hover:bg-white/85'
               }`}
             />
           ))}

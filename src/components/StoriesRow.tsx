@@ -1,5 +1,5 @@
-import { Plus } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { ChevronLeft, ChevronRight, Plus, Star } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useLiveLobby } from '../hooks/useLiveLobby';
@@ -31,7 +31,11 @@ export function markStoryAsViewed(storyId: string) {
   if (current.has(storyId)) return;
   current.add(storyId);
   const trimmed = Array.from(current).slice(-300);
-  window.localStorage.setItem(VIEWED_STORAGE_KEY, JSON.stringify(trimmed));
+  try {
+    window.localStorage.setItem(VIEWED_STORAGE_KEY, JSON.stringify(trimmed));
+  } catch {
+    // ignore storage quota/access errors
+  }
 }
 
 interface StoriesRowProps {
@@ -58,11 +62,37 @@ export function StoriesRow({ onOpenStories, refreshTrigger = 0 }: StoriesRowProp
   const [loading, setLoading] = useState(true);
   const [viewedIds, setViewedIds] = useState<Set<string>>(() => getViewedStoryIds());
   const [creatorOpen, setCreatorOpen] = useState(false);
+  const [canScrollLeft, setCanScrollLeft] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const updateScrollButtons = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    setCanScrollLeft(el.scrollLeft > 4);
+    setCanScrollRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  const scrollStoriesBy = (dir: -1 | 1) => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * 260, behavior: 'smooth' });
+  };
 
   const loadStories = useCallback(async () => {
     if (!userId || !isSupabaseConfigured) {
-      setFollowingGroups(getSeedStoryGroups().slice(0, 12));
-      setLoading(false);
+      if (mountedRef.current) {
+        setFollowingGroups(getSeedStoryGroups().slice(0, 12));
+        setLoading(false);
+      }
       return;
     }
 
@@ -143,20 +173,31 @@ export function StoriesRow({ onOpenStories, refreshTrigger = 0 }: StoriesRowProp
         (a, b) => Number(b.hasUnviewed) - Number(a.hasUnviewed)
       );
 
+      if (!mountedRef.current) return;
       requestSuperProgressBatch(sortedGroups.map((g) => g.user_id));
       setFollowingGroups(
         sortedGroups.length > 0 ? sortedGroups : getSeedStoryGroups().slice(0, 12)
       );
     } catch {
+      if (!mountedRef.current) return;
       setFollowingGroups((prev) => (prev.length > 0 ? prev : getSeedStoryGroups().slice(0, 12)));
     } finally {
-      setLoading(false);
+      if (mountedRef.current) setLoading(false);
     }
   }, [userId]);
 
   useEffect(() => {
     loadStories();
   }, [loadStories, refreshTrigger]);
+
+  useEffect(() => {
+    const id = window.setTimeout(updateScrollButtons, 80);
+    window.addEventListener('resize', updateScrollButtons);
+    return () => {
+      window.clearTimeout(id);
+      window.removeEventListener('resize', updateScrollButtons);
+    };
+  }, [loading, followingGroups.length, activeLives.length, updateScrollButtons]);
 
   const openViewerForGroup = (clickedIndex: number) => {
     const myHasUnviewed = myStories.some((s) => !s.seen_by_me && !viewedIds.has(s.id));
@@ -188,8 +229,33 @@ export function StoriesRow({ onOpenStories, refreshTrigger = 0 }: StoriesRowProp
     <>
       <section
         aria-label="Stories"
-        className="border-b border-black/6 dark:border-white/8 py-3 px-4 overflow-x-auto no-scrollbar"
+        className="group/stories relative border-b border-black/6 dark:border-white/8"
       >
+        {canScrollLeft && (
+          <button
+            type="button"
+            onClick={() => scrollStoriesBy(-1)}
+            aria-label="Scroll stories left"
+            className="hidden md:flex absolute left-2 top-1/2 -translate-y-1/2 z-10 h-8 w-8 items-center justify-center rounded-full border border-black/10 dark:border-white/15 bg-white/92 dark:bg-[#1A1A26]/92 text-[#111118] dark:text-white shadow-md backdrop-blur-sm opacity-90 hover:opacity-100 transition-opacity cursor-pointer"
+          >
+            <ChevronLeft size={16} />
+          </button>
+        )}
+        {canScrollRight && (
+          <button
+            type="button"
+            onClick={() => scrollStoriesBy(1)}
+            aria-label="Scroll stories right"
+            className="hidden md:flex absolute right-2 top-1/2 -translate-y-1/2 z-10 h-8 w-8 items-center justify-center rounded-full border border-black/10 dark:border-white/15 bg-white/92 dark:bg-[#1A1A26]/92 text-[#111118] dark:text-white shadow-md backdrop-blur-sm opacity-90 hover:opacity-100 transition-opacity cursor-pointer"
+          >
+            <ChevronRight size={16} />
+          </button>
+        )}
+        <div
+          ref={scrollContainerRef}
+          onScroll={updateScrollButtons}
+          className="overflow-x-auto no-scrollbar py-3 px-4"
+        >
         <div className="flex items-start gap-3.5">
           {/* Your story bubble */}
           <div className="flex w-16 shrink-0 flex-col items-center gap-1.5">
@@ -291,12 +357,6 @@ export function StoriesRow({ onOpenStories, refreshTrigger = 0 }: StoriesRowProp
               );
               const groupIndex = myStories.length > 0 ? idx + 1 : idx;
 
-              const ringClass = hasCloseFriendsUnseen
-                ? 'bg-gradient-to-tr from-emerald-400 via-green-500 to-teal-400 shadow-sm'
-                : hasUnseen
-                ? 'bg-brand-gradient shadow-brand-glow'
-                : 'bg-black/15 dark:bg-white/20';
-
               return (
                 <StoryBubbleItem
                   key={group.user_id}
@@ -307,6 +367,7 @@ export function StoriesRow({ onOpenStories, refreshTrigger = 0 }: StoriesRowProp
                 />
               );
             })}
+        </div>
         </div>
       </section>
 
@@ -362,14 +423,21 @@ function StoryBubbleItem({
             />
           </div>
         </div>
-        {superFrame && (
+        {superFrame ? (
           <span
             aria-label={`${superFrame.name} Super Story`}
             className="absolute -right-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/80 text-[10px] shadow-md ring-1 ring-amber-300/70"
           >
             {superFrame.emoji}
           </span>
-        )}
+        ) : hasCloseFriendsUnseen ? (
+          <span
+            aria-label="Close friends story"
+            className="absolute -right-0.5 -bottom-0.5 flex h-5 w-5 items-center justify-center rounded-full border-2 border-[#F6F6FA] dark:border-[#0B0B12] bg-emerald-500 text-white shadow-sm"
+          >
+            <Star size={10} className="fill-white" />
+          </span>
+        ) : null}
       </div>
 
       <span className="w-full truncate text-center text-[11px] font-medium text-[#111118] dark:text-[#E8E8F2]">

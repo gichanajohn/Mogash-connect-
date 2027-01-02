@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from 'react';
+import { copyTextSafe } from '../../lib/clipboard';
 import { uploadMedia } from '../../lib/mediaUpload';
 import {
   deleteSecretChatMessage,
@@ -215,12 +216,10 @@ export function SecretChillChat({
   };
 
   const handleCopy = async (msg: SecretRoomChatMessage) => {
-    try {
-      await navigator.clipboard.writeText(msg.body || msg.link_preview?.url || '');
+    const ok = await copyTextSafe(msg.body || msg.link_preview?.url || '');
+    if (ok) {
       setCopiedId(msg.id);
       window.setTimeout(() => setCopiedId(null), 1500);
-    } catch {
-      // ignore clipboard errors
     }
   };
 

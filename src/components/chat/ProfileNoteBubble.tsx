@@ -3,6 +3,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
+import { notifyInboxRefresh } from '../../hooks/useConversations';
 import { useToast } from '../../hooks/useToast';
 import {
   formatNoteTimeLeft,
@@ -55,6 +56,18 @@ export function ProfileNoteBubble({
     });
   }, []);
 
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (note && activeAudioKey === `note-${note.userId}`) stopAllMusic();
+        setSheetOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeAudioKey, note, sheetOpen]);
+
   if (!note && !isOwnProfile) return null;
 
   const audioKey = note ? `note-${note.userId}` : '';
@@ -88,16 +101,17 @@ export function ProfileNoteBubble({
     setSending(true);
     try {
       const { data: cid, error: dmErr } = await supabase.rpc('get_or_create_dm', {
-        other_user: note.userId,
+        other: note.userId,
       });
       if (dmErr || !cid) throw dmErr || new Error('DM unavailable');
       const context = note.text ? `"${note.text}"` : note.songTitle ? `🎵 ${note.songTitle}` : 'your note';
-      await supabase.from('messages').insert({
-        conversation_id: cid,
+      const { error: msgErr } = await supabase.from('messages').insert({
+        conversation_id: String(cid),
         sender_id: user.id,
-        kind: 'text',
         body: `Replied to your note (${context}): ${messageBody.trim()}`,
       });
+      if (msgErr) throw msgErr;
+      notifyInboxRefresh();
       setReplyText('');
       if (isPlaying) stopAllMusic();
       setSheetOpen(false);

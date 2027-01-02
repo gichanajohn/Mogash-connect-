@@ -1,4 +1,4 @@
-import { Check, LogOut, Pencil, Search, UserPlus, Users, X } from 'lucide-react';
+import { Check, Loader2, LogOut, Pencil, Search, UserPlus, Users, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -51,13 +51,45 @@ export function GroupInfoSheet({
 
   const [confirmLeaveOpen, setConfirmLeaveOpen] = useState(false);
   const [leaving, setLeaving] = useState(false);
+  const [memberSearch, setMemberSearch] = useState('');
 
   useEffect(() => {
     setTitleInput(title);
     setEditingTitle(false);
     setAddOpen(false);
     setSelectedIds([]);
+    setMemberSearch('');
+    setConfirmLeaveOpen(false);
   }, [open, title]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmLeaveOpen) {
+        if (!leaving) setConfirmLeaveOpen(false);
+      } else if (editingTitle) {
+        if (!savingTitle) {
+          setTitleInput(title);
+          setEditingTitle(false);
+        }
+      } else if (addOpen) {
+        if (!addingMembers) setAddOpen(false);
+      } else {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [addOpen, addingMembers, confirmLeaveOpen, editingTitle, leaving, onClose, open, savingTitle, title]);
+
+  const filteredMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    if (!q) return members;
+    return members.filter(
+      (m) => m.display_name.toLowerCase().includes(q) || m.username.toLowerCase().includes(q)
+    );
+  }, [memberSearch, members]);
 
   const memberIdsSet = useMemo(() => new Set(members.map((m) => m.user_id)), [members]);
 
@@ -191,17 +223,37 @@ export function GroupInfoSheet({
                 <input
                   type="text"
                   maxLength={50}
+                  autoFocus
                   value={titleInput}
                   onChange={(e) => setTitleInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleRename();
+                    }
+                  }}
                   className="min-h-[38px] flex-1 rounded-xl border border-[#EC4899] bg-[#F6F6FA] dark:bg-[#0B0B12] px-3 text-sm font-bold focus:outline-none"
                 />
                 <button
                   type="button"
                   disabled={savingTitle || !titleInput.trim()}
                   onClick={handleRename}
-                  className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-gradient text-white cursor-pointer"
+                  aria-label="Save group name"
+                  className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-gradient text-white cursor-pointer disabled:opacity-60"
                 >
-                  <Check size={15} />
+                  {savingTitle ? <Loader2 size={14} className="animate-spin" /> : <Check size={15} />}
+                </button>
+                <button
+                  type="button"
+                  disabled={savingTitle}
+                  onClick={() => {
+                    setTitleInput(title);
+                    setEditingTitle(false);
+                  }}
+                  aria-label="Cancel rename"
+                  className="flex h-9 w-9 items-center justify-center rounded-full border border-black/10 dark:border-white/15 text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <X size={14} />
                 </button>
               </div>
             ) : (
@@ -361,32 +413,71 @@ export function GroupInfoSheet({
 
           {/* Members list */}
           <div className="space-y-2">
-            {members.map((member) => (
-              <button
-                key={member.user_id}
-                type="button"
-                onClick={() => {
-                  onClose();
-                  navigate(`/profile/${member.user_id}`);
-                }}
-                className="flex min-h-[56px] w-full items-center gap-3 rounded-2xl border border-black/6 dark:border-white/8 px-3 py-2 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-pointer"
-              >
-                <Avatar
-                  src={member.avatar_url}
-                  name={member.display_name || member.username}
-                  size="md"
+            {members.length > 5 && (
+              <div className="flex items-center rounded-full border border-black/10 dark:border-white/10 bg-[#F6F6FA] dark:bg-[#0B0B12] px-3 focus-within:border-[#EC4899]">
+                <Search size={14} className="shrink-0 text-[#76768C]" />
+                <input
+                  type="search"
+                  placeholder="Search members..."
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  className="min-h-[38px] flex-1 bg-transparent px-2 text-xs focus:outline-none"
                 />
-                <div className="min-w-0 flex-1">
-                  <p className="flex items-center gap-1 truncate text-sm font-bold">
-                    <span className="truncate">{member.display_name}</span>
-                    {member.is_verified && <VerifiedBadge size={13} />}
-                  </p>
-                  <p className="truncate text-xs text-[#76768C] dark:text-[#9898B0]">
-                    @{member.username}
-                  </p>
-                </div>
-              </button>
-            ))}
+                {memberSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setMemberSearch('')}
+                    aria-label="Clear member search"
+                    className="flex h-7 w-7 items-center justify-center rounded-full text-[#76768C] hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                  >
+                    <X size={13} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            {filteredMembers.length === 0 ? (
+              <p className="py-5 text-center text-xs text-[#76768C]">
+                No members match &ldquo;{memberSearch.trim()}&rdquo;.
+              </p>
+            ) : (
+              filteredMembers.map((member) => {
+                const isMe = Boolean(user && member.user_id === user.id);
+                return (
+                  <button
+                    key={member.user_id}
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      navigate(`/profile/${member.user_id}`);
+                    }}
+                    className={`flex min-h-[56px] w-full items-center gap-3 rounded-2xl border px-3 py-2 text-left hover:bg-black/[0.03] dark:hover:bg-white/[0.04] cursor-pointer ${
+                      isMe
+                        ? 'border-[#EC4899]/35 bg-[#EC4899]/6'
+                        : 'border-black/6 dark:border-white/8'
+                    }`}
+                  >
+                    <Avatar
+                      src={member.avatar_url}
+                      name={member.display_name || member.username}
+                      size="md"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-1 truncate text-sm font-bold">
+                        <span className="truncate">
+                          {member.display_name}
+                          {isMe ? ' (You)' : ''}
+                        </span>
+                        {member.is_verified && <VerifiedBadge size={13} />}
+                      </p>
+                      <p className="truncate text-xs text-[#76768C] dark:text-[#9898B0]">
+                        @{member.username}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })
+            )}
           </div>
         </div>
       </motion.div>
@@ -397,7 +488,7 @@ export function GroupInfoSheet({
           role="dialog"
           aria-modal="true"
           aria-label="Leave group"
-          onClick={() => setConfirmLeaveOpen(false)}
+          onClick={() => !leaving && setConfirmLeaveOpen(false)}
           className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
         >
           <div

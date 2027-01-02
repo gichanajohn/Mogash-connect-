@@ -112,6 +112,14 @@ export function ChallengeFriendSheet({
     );
   }, [people, searchText]);
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, submitting]);
+
   const handleSubmit = async () => {
     if (!selectedId || submitting) return;
     setSubmitting(true);

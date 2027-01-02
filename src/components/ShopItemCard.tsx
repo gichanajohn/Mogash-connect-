@@ -12,6 +12,7 @@ interface ShopItemCardProps {
   onBuy: (item: ShopItem) => void;
   onEquipRing: (slug: RingStyle | null) => void;
   onEditTitle: () => void;
+  onEarnMore?: () => void;
 }
 
 function getRingSlugFromItemId(id: string): RingStyle | null {
@@ -31,6 +32,7 @@ export function ShopItemCard({
   onBuy,
   onEquipRing,
   onEditTitle,
+  onEarnMore,
 }: ShopItemCardProps) {
   const isCosmetic = item.kind === 'cosmetic';
   const isOwned = isCosmetic && wallet.owned.includes(item.id);
@@ -159,8 +161,12 @@ export function ShopItemCard({
           ) : !canAfford ? (
             <button
               type="button"
-              disabled
-              className="min-h-[40px] rounded-full border border-black/10 dark:border-white/10 bg-black/[0.03] dark:bg-white/[0.04] px-3.5 text-xs font-bold text-[#76768C] dark:text-[#9898B0] cursor-not-allowed tabular-nums"
+              disabled={!onEarnMore}
+              onClick={onEarnMore}
+              title={onEarnMore ? 'Complete challenges to earn more gems' : undefined}
+              className={`min-h-[40px] rounded-full border border-[#EC4899]/30 bg-[#EC4899]/8 px-3.5 text-xs font-bold text-[#EC4899] tabular-nums transition-colors ${
+                onEarnMore ? 'hover:bg-[#EC4899]/15 cursor-pointer' : 'cursor-not-allowed opacity-75'
+              }`}
             >
               Need {shortfall.toLocaleString()} more 💎
             </button>

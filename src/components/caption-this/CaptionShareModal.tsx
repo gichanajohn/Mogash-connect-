@@ -1,9 +1,11 @@
 import { Check, Copy, Download, Send, Share2, Trophy, X } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useState } from 'react';
+import { useEscapeKey } from '../../hooks/useEscapeKey';
 import { useToast } from '../../hooks/useToast';
 import { buildAppShareUrl } from '../../lib/cache';
 import { generateCaptionShareCardBlob, type ShareCardPayload } from '../../lib/captionShareCard';
+import { copyTextSafe } from '../../lib/clipboard';
 import { SendToFriendSheet } from '../SendToFriendSheet';
 
 interface CaptionShareModalProps {
@@ -25,6 +27,8 @@ export function CaptionShareModal({
   const [generating, setGenerating] = useState(true);
   const [copied, setCopied] = useState(false);
   const [friendSheetOpen, setFriendSheetOpen] = useState(false);
+
+  useEscapeKey(!friendSheetOpen, onClose);
 
   // Never expose private member data or private community content in external links
   const shareUrl = isPrivateScope
@@ -65,12 +69,12 @@ export function CaptionShareModal({
   }, [payload]);
 
   const handleCopyText = async () => {
-    try {
-      await navigator.clipboard.writeText(shareText);
+    const ok = await copyTextSafe(shareText);
+    if (ok) {
       setCopied(true);
       showToast('Share caption copied!', 'success');
       window.setTimeout(() => setCopied(false), 1800);
-    } catch {
+    } else {
       showToast('Could not copy to clipboard.', 'error');
     }
   };

@@ -1,4 +1,6 @@
-const CACHE_NAME = 'tc-shell-v3';
+const CACHE_NAME = 'tc-shell-v4';
+const MEDIA_CACHE_NAME = 'tc-media-v1';
+const MAX_MEDIA_ENTRIES = 140;
 const PUSH_ONLY_MODE =
   typeof self !== 'undefined' &&
   self.location &&
@@ -48,11 +50,23 @@ const OFFLINE_HTML = `<!doctype html>
   <body>
     <div class="card">
       <h1>You're offline 📡</h1>
-      <p>Reconnect to keep vibing with your friends across Kenya.</p>
+      <p>Reconnect to refresh live posts and sync any queued actions.</p>
       <button onclick="window.location.reload()">Try again</button>
     </div>
   </body>
 </html>`;
+
+async function trimCache(cacheName, maxEntries) {
+  try {
+    const cache = await caches.open(cacheName);
+    const keys = await cache.keys();
+    if (keys.length <= maxEntries) return;
+    const toDelete = keys.slice(0, keys.length - maxEntries);
+    await Promise.all(toDelete.map((req) => cache.delete(req)));
+  } catch {
+    // ignore cache eviction errors
+  }
+}
 
 self.addEventListener('install', (event) => {
   if (PUSH_ONLY_MODE) {
@@ -68,7 +82,10 @@ self.addEventListener('install', (event) => {
             '/',
             '/index.html',
             '/manifest.webmanifest',
+            '/apple-touch-icon.png',
             '/icons/icon-192.png',
+            '/icons/icon-512.png',
+            '/icons/icon-maskable-512.png',
             '/icons/badge-72.png',
           ])
           .catch(() => {})
@@ -80,6 +97,9 @@ self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
   }
+  if (event.data && event.data.type === 'CLEAR_MEDIA_CACHE') {
+    event.waitUntil(caches.delete(MEDIA_CACHE_NAME).catch(() => {}));
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -87,12 +107,11 @@ self.addEventListener('activate', (event) => {
     event.waitUntil(self.clients.claim());
     return;
   }
+  const keep = new Set([CACHE_NAME, MEDIA_CACHE_NAME]);
   event.waitUntil(
     caches
       .keys()
-      .then((keys) =>
-        Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-      )
+      .then((keys) => Promise.all(keys.filter((k) => !keep.has(k)).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -237,14 +256,24 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Never cache or intercept Supabase API / Auth / Storage / Functions calls
+  // Never cache or intercept Supabase API / Auth / Functions / private signed media calls
+  const isPublicStorageImage =
+    url.pathname.includes('/storage/v1/object/public/') &&
+    (req.destination === 'image' || /\.(png|jpe?g|webp|gif|svg|avif)(\?|$)/i.test(url.pathname));
+
   if (
-    url.hostname.includes('supabase.co') ||
-    url.pathname.startsWith('/rest/') ||
-    url.pathname.startsWith('/auth/') ||
-    url.pathname.startsWith('/storage/') ||
-    url.pathname.startsWith('/functions/')
+    !isPublicStorageImage &&
+    (url.hostname.includes('supabase.co') ||
+      url.pathname.startsWith('/rest/') ||
+      url.pathname.startsWith('/auth/') ||
+      url.pathname.startsWith('/storage/') ||
+      url.pathname.startsWith('/functions/'))
   ) {
+    return;
+  }
+
+  // Skip partial byte-range requests (audio/video streaming)
+  if (req.headers.get('range')) {
     return;
   }
 
@@ -269,6 +298,42 @@ self.addEventListener('fetch', (event) => {
               })
           )
         )
+    );
+    return;
+  }
+
+  // Runtime image cache (avatars, post photos, thumbnails) — CacheFirst with bounded eviction
+  const isImageRequest =
+    isPublicStorageImage ||
+    req.destination === 'image' ||
+    (url.origin === self.location.origin &&
+      /\.(png|jpe?g|webp|gif|svg|ico|avif)(\?|$)/i.test(url.pathname));
+
+  if (isImageRequest && !url.pathname.startsWith('/icons/')) {
+    event.respondWith(
+      caches.open(MEDIA_CACHE_NAME).then((cache) =>
+        cache.match(req).then((cached) => {
+          if (cached) return cached;
+          return fetch(req)
+            .then((res) => {
+              const ct = res.headers.get('content-type') || '';
+              const canCache =
+                (res.ok || res.type === 'opaque') &&
+                !ct.includes('text/html') &&
+                !ct.startsWith('video/') &&
+                !ct.startsWith('audio/');
+              if (canCache) {
+                const clone = res.clone();
+                cache
+                  .put(req, clone)
+                  .then(() => trimCache(MEDIA_CACHE_NAME, MAX_MEDIA_ENTRIES))
+                  .catch(() => {});
+              }
+              return res;
+            })
+            .catch(() => cached || Response.error());
+        })
+      )
     );
     return;
   }

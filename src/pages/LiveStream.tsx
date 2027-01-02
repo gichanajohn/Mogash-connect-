@@ -188,6 +188,9 @@ export function LiveStream() {
   const [guestRemoteStreams, setGuestRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [micEnabled, setMicEnabled] = useState(true);
   const [camEnabled, setCamEnabled] = useState(true);
+  const [peerMediaStates, setPeerMediaStates] = useState<
+    Record<string, { micOff: boolean; camOff: boolean }>
+  >({});
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [mutedPlayback, setMutedPlayback] = useState(false);
   const [mediaError, setMediaError] = useState<string | null>(null);
@@ -288,12 +291,14 @@ export function LiveStream() {
   const activePollRef = useRef<LivePoll | null>(null);
   const mutedPlaybackRef = useRef(mutedPlayback);
   const micEnabledRef = useRef(micEnabled);
+  const camEnabledRef = useRef(camEnabled);
   const seenMsgIdsRef = useRef<Set<string>>(new Set());
   const seenGiftIdsRef = useRef<Set<string>>(new Set());
   const shownMilestonesRef = useRef<Set<number>>(new Set());
   const milestoneTimerRef = useRef<number | null>(null);
   const takeoverTimerRef = useRef<number | null>(null);
   const comboTimerRef = useRef<number | null>(null);
+  const transientTimersRef = useRef<Set<number>>(new Set());
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const lastTapRef = useRef(0);
 
@@ -339,8 +344,18 @@ export function LiveStream() {
   activePollRef.current = activePoll;
   mutedPlaybackRef.current = mutedPlayback;
   micEnabledRef.current = micEnabled;
+  camEnabledRef.current = camEnabled;
 
   // Helpers
+  const scheduleTimer = useCallback((fn: () => void, ms: number) => {
+    const id = window.setTimeout(() => {
+      transientTimersRef.current.delete(id);
+      fn();
+    }, ms);
+    transientTimersRef.current.add(id);
+    return id;
+  }, []);
+
   const pushMessage = useCallback((msg: LiveChatMessage) => {
     if (seenMsgIdsRef.current.has(msg.id)) return;
     seenMsgIdsRef.current.add(msg.id);
@@ -351,10 +366,10 @@ export function LiveStream() {
     const id = `b-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const xPct = 12 + Math.random() * 76;
     setBursts((prev) => [...prev.slice(-18), { id, emoji, xPct, createdAtMs: Date.now() }]);
-    window.setTimeout(() => {
+    scheduleTimer(() => {
       setBursts((prev) => prev.filter((b) => b.id !== id));
     }, 2300);
-  }, []);
+  }, [scheduleTimer]);
 
   const applyGiftEvent = useCallback(
     (evt: LiveGiftEvent) => {
@@ -406,7 +421,7 @@ export function LiveStream() {
         if (justReached) {
           setGoalCelebrationTitle(prev.title);
           playGoalReachedSound(mutedPlaybackRef.current);
-          window.setTimeout(() => setGoalCelebrationTitle(null), 4200);
+          scheduleTimer(() => setGoalCelebrationTitle(null), 4200);
           return { ...prev, current: nextCurrent, reachedAnnounced: true };
         }
         return { ...prev, current: nextCurrent };
@@ -433,7 +448,7 @@ export function LiveStream() {
           { bannerKey, event: evt, updatedAtMs: Date.now() },
         ];
       });
-      window.setTimeout(() => {
+      scheduleTimer(() => {
         setGiftBanners((prev) =>
           prev.filter((b) => !(b.bannerKey === bannerKey && Date.now() - b.updatedAtMs >= 3600))
         );
@@ -487,7 +502,7 @@ export function LiveStream() {
         notifyWalletRefresh();
       }
     },
-    [myId, pushMessage, spawnBurst]
+    [myId, pushMessage, scheduleTimer, spawnBurst]
   );
 
   // Host resolves PK Battle when timer finishes
@@ -656,6 +671,22 @@ export function LiveStream() {
     };
   }, [acquireCameraMic, isSetupRoute, stopLocalMedia]);
 
+  const broadcastMediaState = useCallback(
+    (nextMicEnabled: boolean, nextCamEnabled: boolean) => {
+      if (!myId || (roleRef.current !== 'host' && roleRef.current !== 'cohost')) return;
+      void roomChannelRef.current?.send({
+        type: 'broadcast',
+        event: 'media-state',
+        payload: {
+          userId: myId,
+          micOff: !nextMicEnabled,
+          camOff: !nextCamEnabled,
+        },
+      });
+    },
+    [myId]
+  );
+
   // Toggle Mic / Cam / Flip
   const handleToggleMic = () => {
     const next = !micEnabled;
@@ -663,6 +694,7 @@ export function LiveStream() {
     localStreamRef.current?.getAudioTracks().forEach((t) => {
       t.enabled = next;
     });
+    broadcastMediaState(next, camEnabledRef.current);
   };
 
   const handleToggleCam = () => {
@@ -671,6 +703,7 @@ export function LiveStream() {
     localStreamRef.current?.getVideoTracks().forEach((t) => {
       t.enabled = next;
     });
+    broadcastMediaState(micEnabledRef.current, next);
   };
 
   const handleFlipCamera = async () => {
@@ -772,7 +805,7 @@ export function LiveStream() {
           document.body.appendChild(a);
           a.click();
           a.remove();
-          window.setTimeout(() => URL.revokeObjectURL(url), 4000);
+          scheduleTimer(() => URL.revokeObjectURL(url), 4000);
           showToast('Saved full-screen live replay with overlays!', 'success');
         },
         (errMsg) => {
@@ -966,7 +999,7 @@ export function LiveStream() {
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'failed') {
           if (sendRole === 'sender' && localStreamRef.current && roomChannelRef.current === channel) {
-            window.setTimeout(() => {
+            scheduleTimer(() => {
               if (
                 pcsRef.current.get(peerId) === pc &&
                 stageRef.current === 'live' &&
@@ -988,7 +1021,7 @@ export function LiveStream() {
 
       return pc;
     },
-    [myId]
+    [myId, scheduleTimer]
   );
 
   const sendOfferToPeer = useCallback(
@@ -1308,6 +1341,12 @@ export function LiveStream() {
             if (uid) {
               closePeerConnection(uid);
               setActiveGuests((prev) => prev.filter((g) => g.userId !== uid));
+              setPeerMediaStates((prev) => {
+                if (!(uid in prev)) return prev;
+                const next = { ...prev };
+                delete next[uid];
+                return next;
+              });
               setGuestRemoteStreams((prev) => {
                 if (!(uid in prev)) return prev;
                 const next = { ...prev };
@@ -1338,7 +1377,27 @@ export function LiveStream() {
           if (!viewerId || viewerId === myId) return;
           if (roleRef.current === 'host' || roleRef.current === 'cohost') {
             void sendOfferToPeer(viewerId, channel, Boolean(payload?.force));
+            void channel.send({
+              type: 'broadcast',
+              event: 'media-state',
+              payload: {
+                userId: myId,
+                micOff: !micEnabledRef.current,
+                camOff: !camEnabledRef.current,
+              },
+            });
           }
+        })
+        .on('broadcast', { event: 'media-state' }, ({ payload }) => {
+          const uid = String(payload?.userId || '');
+          if (!uid || uid === myId) return;
+          setPeerMediaStates((prev) => ({
+            ...prev,
+            [uid]: {
+              micOff: Boolean(payload?.micOff),
+              camOff: Boolean(payload?.camOff),
+            },
+          }));
         })
         .on('broadcast', { event: 'rtc-offer' }, async ({ payload }) => {
           if (String(payload?.to || '') !== myId) return;
@@ -2311,19 +2370,77 @@ export function LiveStream() {
   const handleCopyShareLink = async () => {
     const shareUrl = `${window.location.origin}/live/${encodeURIComponent(activeRoomId)}`;
     try {
-      await navigator.clipboard.writeText(shareUrl);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareUrl);
+      } else {
+        throw new Error('Clipboard API unavailable');
+      }
       setCopiedLink(true);
       showToast('Live link copied!', 'success');
-      window.setTimeout(() => setCopiedLink(false), 1800);
+      scheduleTimer(() => setCopiedLink(false), 1800);
     } catch {
-      showToast('Could not copy link right now.', 'error');
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = shareUrl;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        setCopiedLink(true);
+        showToast('Live link copied!', 'success');
+        scheduleTimer(() => setCopiedLink(false), 1800);
+      } catch {
+        showToast('Could not copy link right now.', 'error');
+      }
     }
   };
 
+  // Close open live sheets/modals with Escape key
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmEndOpen) setConfirmEndOpen(false);
+      else if (shareSheetOpen) setShareSheetOpen(false);
+      else if (giftDrawerOpen) setGiftDrawerOpen(false);
+      else if (viewersSheetOpen) setViewersSheetOpen(false);
+      else if (supportersSheetOpen) setSupportersSheetOpen(false);
+      else if (goalSheetOpen) setGoalSheetOpen(false);
+      else if (pollSheetOpen) setPollSheetOpen(false);
+      else if (battleSheetOpen) setBattleSheetOpen(false);
+      else if (requestsSheetOpen) setRequestsSheetOpen(false);
+      else if (toolsSheetOpen) setToolsSheetOpen(false);
+      else if (askQuestionOpen) setAskQuestionOpen(false);
+      else if (layoutSheetOpen) setLayoutSheetOpen(false);
+      else if (showFilters) setShowFilters(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    askQuestionOpen,
+    battleSheetOpen,
+    confirmEndOpen,
+    giftDrawerOpen,
+    goalSheetOpen,
+    layoutSheetOpen,
+    pollSheetOpen,
+    requestsSheetOpen,
+    shareSheetOpen,
+    showFilters,
+    supportersSheetOpen,
+    toolsSheetOpen,
+    viewersSheetOpen,
+  ]);
+
   // Cleanup if host navigates away
   useEffect(() => {
+    const timers = transientTimersRef.current;
     return () => {
       if (milestoneTimerRef.current) window.clearTimeout(milestoneTimerRef.current);
+      timers.forEach((id) => window.clearTimeout(id));
+      timers.clear();
       stopRecording();
       closeAllPeerConnections();
       if (lobbyChannelRef.current) {
@@ -2353,6 +2470,7 @@ export function LiveStream() {
         connecting: false,
       };
     }
+    const hostMedia = meta?.hostId ? peerMediaStates[meta.hostId] : undefined;
     return {
       userId: meta?.hostId ?? '',
       stream: hostRemoteStream,
@@ -2360,8 +2478,8 @@ export function LiveStream() {
       avatar: meta?.hostAvatarUrl ?? null,
       isLocal: false,
       mirrored: false,
-      camOff: false,
-      micOff: false,
+      camOff: Boolean(hostMedia?.camOff),
+      micOff: Boolean(hostMedia?.micOff),
       connecting: !hostRemoteStream,
     };
   }, [
@@ -2376,6 +2494,7 @@ export function LiveStream() {
     myAvatarUrl,
     myDisplayName,
     myId,
+    peerMediaStates,
     role,
   ]);
 
@@ -2398,6 +2517,7 @@ export function LiveStream() {
           };
         }
         const remote = guestRemoteStreams[g.userId] ?? null;
+        const guestMedia = peerMediaStates[g.userId];
         return {
           userId: g.userId,
           username: g.username,
@@ -2406,8 +2526,8 @@ export function LiveStream() {
           avatar: g.avatarUrl,
           isLocal: false,
           mirrored: false,
-          camOff: false,
-          micOff: Boolean(g.micMuted),
+          camOff: Boolean(guestMedia?.camOff),
+          micOff: Boolean(g.micMuted || guestMedia?.micOff),
           connecting: !remote,
         };
       }),
@@ -2422,6 +2542,7 @@ export function LiveStream() {
       myDisplayName,
       myId,
       myUsername,
+      peerMediaStates,
       role,
     ]
   );
@@ -2959,7 +3080,11 @@ export function LiveStream() {
                 type="button"
                 onClick={() => {
                   stopLocalMedia();
-                  navigate(-1);
+                  if (window.history.length > 1) {
+                    navigate(-1);
+                  } else {
+                    navigate('/live');
+                  }
                 }}
                 aria-label="Close live setup"
                 className="flex h-11 w-11 items-center justify-center rounded-full bg-black/45 text-white backdrop-blur-md cursor-pointer"
